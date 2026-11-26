@@ -1,0 +1,303 @@
+import { Show, createSignal } from "solid-js";
+import {
+  Dialog,
+  DialogBackdrop,
+  DialogClose,
+  DialogContent,
+  DialogDescription,
+  DialogTitle,
+} from "@ui-sdk/solid/dialog";
+import {
+  SegmentedControl,
+  SegmentedControlIndicator,
+  SegmentedControlItem,
+} from "@ui-sdk/solid/segmented-control";
+import {
+  inferArtifactType,
+  type ArtifactDetail,
+  type ArtifactSummary,
+  type ArtifactType,
+  type ArtifactVisibility,
+} from "@artifacts/shared";
+import { api } from "../lib/api.js";
+import { notify } from "../lib/toast.js";
+import { CloseIcon } from "./Icons.js";
+
+export interface ArtifactFormDialogProps {
+  open: boolean;
+  editing?: ArtifactDetail | null;
+  onOpenChange: (open: boolean) => void;
+  onSaved: (artifact: ArtifactSummary) => void;
+}
+
+const SAMPLE_MD = `# System Architecture
+
+A quick technical note published with **Artifacts**.
+
+\`\`\`mermaid
+flowchart LR
+  Agent["Coding Agent"] -->|artifacts push| Worker["Cloudflare Worker"]
+  Worker --> D1["D1 Metadata"]
+  Worker --> R2["R2 Blobs"]
+\`\`\`
+`;
+
+const SAMPLE_HTML = `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Interactive Prototype</title>
+  <style>
+    body { font-family: system-ui, sans-serif; display: grid; place-items: center; min-height: 100vh; margin: 0; background: #faf9f5; color: #181715; }
+    .card { padding: 2rem 2.5rem; border-radius: 14px; background: #fff; border: 1px solid #e5e2d8; text-align: center; box-shadow: 0 8px 24px rgba(0,0,0,.06); }
+    button { margin-top: 1rem; padding: .6rem 1.2rem; border-radius: 8px; border: none; background: #1d5fa7; color: #fff; font-weight: 600; cursor: pointer; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>Hello from a Sandboxed Artifact</h1>
+    <p id="count">Clicks: 0</p>
+    <button onclick="window.__c = (window.__c || 0) + 1; document.getElementById('count').textContent = 'Clicks: ' + window.__c;">Click me</button>
+  </div>
+</body>
+</html>
+`;
+
+function ArtifactFormBody(props: {
+  editing?: ArtifactDetail | null;
+  onCancel: () => void;
+  onSaved: (artifact: ArtifactSummary) => void;
+}) {
+  const initial = props.editing;
+  const [title, setTitle] = createSignal(initial?.title ?? "");
+  const [type, setType] = createSignal<ArtifactType>(initial?.type ?? "markdown");
+  const [visibility, setVisibility] = createSignal<ArtifactVisibility>(
+    initial?.visibility ?? "public"
+  );
+  const [content, setContent] = createSignal(initial?.content ?? "");
+  const [saving, setSaving] = createSignal(false);
+  const [error, setError] = createSignal<string | null>(null);
+
+  async function handleFileSelect(file: File | undefined) {
+    if (!file) return;
+    const text = await file.text();
+    setContent(text);
+    const inferred = inferArtifactType(file.name);
+    if (inferred) setType(inferred);
+    if (!title().trim()) {
+      setTitle(file.name.replace(/\.(html?|md|markdown|mdx|txt)$/i, ""));
+    }
+  }
+
+  async function handleSubmit(e: SubmitEvent) {
+    e.preventDefault();
+    setError(null);
+    const cleanTitle = title().trim();
+    const rawContent = content();
+    if (!cleanTitle) {
+      setError("Please enter a title.");
+      return;
+    }
+    if (!rawContent.trim()) {
+      setError("Please paste or upload HTML or Markdown content.");
+      return;
+    }
+
+    setSaving(true);
+    try {
+      const saved = props.editing
+        ? await api.updateArtifact(props.editing.id, {
+            title: cleanTitle,
+            type: type(),
+            visibility: visibility(),
+            content: rawContent,
+          })
+        : await api.createArtifact({
+            title: cleanTitle,
+            type: type(),
+            visibility: visibility(),
+            content: rawContent,
+          });
+      notify(props.editing ? "Artifact updated" : "Artifact published");
+      props.onSaved(saved);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to save artifact");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <form class="space-y-4 mt-4" onSubmit={(e) => void handleSubmit(e)}>
+      <div class="space-y-1.5">
+        <label for="artifact-title" class="block text-xs font-medium text-[var(--text-secondary)]">
+          Title
+        </label>
+        <input
+          id="artifact-title"
+          type="text"
+          class="art-input"
+          placeholder="e.g. Q4 API Architecture RFC or Pricing Calculator"
+          value={title()}
+          onInput={(e) => setTitle(e.currentTarget.value)}
+        />
+      </div>
+
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+        <div class="space-y-1.5">
+          <span class="block text-xs font-medium text-[var(--text-secondary)]">
+            Artifact Type
+          </span>
+          <SegmentedControl
+            class="art-segmented w-full"
+            value={type()}
+            onValueChange={(val) => {
+              if (val === "markdown" || val === "html") setType(val);
+            }}
+          >
+            <SegmentedControlIndicator class="art-segmented-indicator" />
+            <SegmentedControlItem value="markdown" class="art-segmented-item flex-1">
+              Markdown
+            </SegmentedControlItem>
+            <SegmentedControlItem value="html" class="art-segmented-item flex-1">
+              HTML
+            </SegmentedControlItem>
+          </SegmentedControl>
+        </div>
+
+        <div class="space-y-1.5">
+          <span class="block text-xs font-medium text-[var(--text-secondary)]">
+            Visibility
+          </span>
+          <SegmentedControl
+            class="art-segmented w-full"
+            value={visibility()}
+            onValueChange={(val) => {
+              if (val === "public" || val === "private") setVisibility(val);
+            }}
+          >
+            <SegmentedControlIndicator class="art-segmented-indicator" />
+            <SegmentedControlItem value="public" class="art-segmented-item flex-1">
+              Unlisted link
+            </SegmentedControlItem>
+            <SegmentedControlItem value="private" class="art-segmented-item flex-1">
+              Private
+            </SegmentedControlItem>
+          </SegmentedControl>
+        </div>
+      </div>
+
+      <div class="space-y-1.5">
+        <div class="flex items-center justify-between gap-2">
+          <label for="artifact-content" class="text-xs font-medium text-[var(--text-secondary)]">
+            Content
+          </label>
+          <div class="flex items-center gap-2">
+            <Show when={!props.editing}>
+              <button
+                type="button"
+                class="text-xs text-[var(--accent)] hover:underline cursor-pointer bg-transparent border-0 p-0"
+                onClick={() => {
+                  const t = type();
+                  setContent(t === "html" ? SAMPLE_HTML : SAMPLE_MD);
+                  if (!title().trim()) {
+                    setTitle(t === "html" ? "Interactive Prototype" : "System Architecture");
+                  }
+                }}
+              >
+                Insert template
+              </button>
+              <span class="text-[var(--border-strong)]">·</span>
+            </Show>
+            <label class="text-xs text-[var(--accent)] hover:underline cursor-pointer">
+              Upload file
+              <input
+                type="file"
+                accept=".md,.markdown,.mdx,.html,.htm,.txt"
+                class="hidden"
+                onChange={(e) => void handleFileSelect(e.currentTarget.files?.[0])}
+              />
+            </label>
+          </div>
+        </div>
+        <textarea
+          id="artifact-content"
+          rows={11}
+          class="art-textarea"
+          placeholder={
+            type() === "html"
+              ? "<!doctype html>\n<html>...</html>"
+              : "# Heading\n\nWrite Markdown or ```mermaid blocks..."
+          }
+          value={content()}
+          onInput={(e) => setContent(e.currentTarget.value)}
+        />
+      </div>
+
+      <Show when={error()}>
+        {(msg) => (
+          <p class="text-xs text-[var(--danger)] bg-[var(--danger-soft)] px-3 py-2 rounded-lg">
+            {msg()}
+          </p>
+        )}
+      </Show>
+
+      <div class="flex items-center justify-end gap-2 pt-2 border-t border-[var(--border)]">
+        <button type="button" class="art-btn" onClick={() => props.onCancel()}>
+          Cancel
+        </button>
+        <button
+          type="submit"
+          class="art-btn art-btn-primary"
+          disabled={saving()}
+        >
+          {saving()
+            ? "Saving..."
+            : props.editing
+              ? "Save changes"
+              : "Publish artifact"}
+        </button>
+      </div>
+    </form>
+  );
+}
+
+export function ArtifactFormDialog(props: ArtifactFormDialogProps) {
+  return (
+    <Dialog
+      open={props.open}
+      onOpenChange={(open) => props.onOpenChange(open)}
+    >
+      <DialogBackdrop class="art-dialog-backdrop" />
+      <DialogContent class="art-dialog-content">
+        <div class="flex items-start justify-between gap-4">
+          <div>
+            <DialogTitle class="text-lg font-semibold tracking-tight">
+              {props.editing ? "Edit Artifact" : "Publish New Artifact"}
+            </DialogTitle>
+            <DialogDescription class="text-xs text-[var(--text-secondary)] mt-1">
+              {props.editing
+                ? "Updates preserve your existing shareable URL."
+                : "Upload or paste Markdown (with Pele Mermaid support) or self-contained HTML."}
+            </DialogDescription>
+          </div>
+          <DialogClose class="art-btn art-btn-ghost art-btn-sm" aria-label="Close">
+            <CloseIcon />
+          </DialogClose>
+        </div>
+
+        <Show when={props.open}>
+          <ArtifactFormBody
+            editing={props.editing}
+            onCancel={() => props.onOpenChange(false)}
+            onSaved={(saved) => {
+              props.onSaved(saved);
+              props.onOpenChange(false);
+            }}
+          />
+        </Show>
+      </DialogContent>
+    </Dialog>
+  );
+}

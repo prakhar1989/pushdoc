@@ -1,0 +1,364 @@
+import { For, Show, createMemo, createSignal, onSettled } from "solid-js";
+import {
+  SegmentedControl,
+  SegmentedControlIndicator,
+  SegmentedControlItem,
+} from "@ui-sdk/solid/segmented-control";
+import { Switch, SwitchThumb } from "@ui-sdk/solid/switch";
+import {
+  formatBytes,
+  formatRelativeTime,
+  type ArtifactDetail,
+  type ArtifactSummary,
+  type UserSummary,
+} from "@artifacts/shared";
+import { ArtifactFormDialog } from "../components/ArtifactFormDialog.js";
+import { Header } from "../components/Header.js";
+import {
+  CheckIcon,
+  CopyIcon,
+  EditIcon,
+  ExternalLinkIcon,
+  GlobeIcon,
+  LockIcon,
+  PlusIcon,
+  SearchIcon,
+  TrashIcon,
+} from "../components/Icons.js";
+import { TokensDialog } from "../components/TokensDialog.js";
+import { api } from "../lib/api.js";
+import { navigate } from "../lib/router.js";
+import { notify } from "../lib/toast.js";
+
+export interface DashboardPageProps {
+  user: UserSummary;
+  onSignOut: () => void;
+}
+
+export function DashboardPage(props: DashboardPageProps) {
+  const [artifacts, setArtifacts] = createSignal<ArtifactSummary[]>([]);
+  const [loading, setLoading] = createSignal(true);
+  const [search, setSearch] = createSignal("");
+  const [typeFilter, setTypeFilter] = createSignal<"all" | "markdown" | "html">("all");
+  const [formOpen, setFormOpen] = createSignal(false);
+  const [editing, setEditing] = createSignal<ArtifactDetail | null>(null);
+  const [tokensOpen, setTokensOpen] = createSignal(false);
+  const [copiedId, setCopiedId] = createSignal<string | null>(null);
+
+  async function loadArtifacts() {
+    setLoading(true);
+    try {
+      const res = await api.listArtifacts();
+      setArtifacts(res.artifacts);
+    } catch {
+      notify("Failed to load artifacts");
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  onSettled(() => {
+    void loadArtifacts();
+  });
+
+  const filtered = createMemo(() => {
+    const q = search().trim().toLowerCase();
+    const tf = typeFilter();
+    return artifacts().filter((a) => {
+      if (tf !== "all" && a.type !== tf) return false;
+      if (q && !a.title.toLowerCase().includes(q) && !a.id.toLowerCase().includes(q)) {
+        return false;
+      }
+      return true;
+    });
+  });
+
+  async function handleCopyLink(item: ArtifactSummary) {
+    try {
+      await navigator.clipboard.writeText(item.url);
+      setCopiedId(item.id);
+      notify("Shareable link copied", item.url);
+      setTimeout(() => {
+        if (copiedId() === item.id) setCopiedId(null);
+      }, 1800);
+    } catch {
+      notify("Unable to copy link");
+    }
+  }
+
+  async function handleToggleVisibility(item: ArtifactSummary, nextPublic: boolean) {
+    const nextVis = nextPublic ? "public" : "private";
+    try {
+      const updated = await api.updateArtifact(item.id, { visibility: nextVis });
+      setArtifacts((prev) => prev.map((a) => (a.id === item.id ? updated : a)));
+      notify(
+        nextVis === "public" ? "Artifact is now unlisted (shareable)" : "Artifact set to private"
+      );
+    } catch {
+      notify("Failed to update visibility");
+    }
+  }
+
+  async function handleOpenEdit(item: ArtifactSummary) {
+    try {
+      const detail = await api.getArtifact(item.id, { includeContent: true });
+      setEditing(detail);
+      setFormOpen(true);
+    } catch {
+      notify("Failed to load artifact for editing");
+    }
+  }
+
+  async function handleDelete(item: ArtifactSummary) {
+    if (!window.confirm(`Delete "${item.title}" permanently?`)) return;
+    try {
+      await api.deleteArtifact(item.id);
+      setArtifacts((prev) => prev.filter((a) => a.id !== item.id));
+      notify("Artifact deleted");
+    } catch {
+      notify("Failed to delete artifact");
+    }
+  }
+
+  return (
+    <div class="min-h-screen flex flex-col">
+      <Header
+        user={props.user}
+        onNewArtifact={() => {
+          setEditing(null);
+          setFormOpen(true);
+        }}
+        onOpenTokens={() => setTokensOpen(true)}
+        onSignOut={() => props.onSignOut()}
+      />
+
+      <main class="flex-1 max-w-5xl w-full mx-auto px-5 py-8 space-y-6">
+        <div class="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+          <div>
+            <h1 class="text-2xl font-semibold tracking-tight">Your Artifacts</h1>
+            <p class="text-sm text-[var(--text-secondary)] mt-1">
+              Unlisted links and private HTML or Markdown snapshots.
+            </p>
+          </div>
+
+          <div class="flex flex-wrap items-center gap-2.5">
+            <div class="relative w-full sm:w-60">
+              <SearchIcon class="w-4 h-4 text-[var(--text-muted)] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="search"
+                class="art-input pl-9"
+                placeholder="Search artifacts..."
+                value={search()}
+                onInput={(e) => setSearch(e.currentTarget.value)}
+              />
+            </div>
+
+            <SegmentedControl
+              class="art-segmented"
+              value={typeFilter()}
+              onValueChange={(val) => {
+                if (val === "all" || val === "markdown" || val === "html") {
+                  setTypeFilter(val);
+                }
+              }}
+            >
+              <SegmentedControlIndicator class="art-segmented-indicator" />
+              <SegmentedControlItem value="all" class="art-segmented-item">
+                All
+              </SegmentedControlItem>
+              <SegmentedControlItem value="markdown" class="art-segmented-item">
+                Markdown
+              </SegmentedControlItem>
+              <SegmentedControlItem value="html" class="art-segmented-item">
+                HTML
+              </SegmentedControlItem>
+            </SegmentedControl>
+          </div>
+        </div>
+
+        <Show
+          when={!loading()}
+          fallback={
+            <div class="space-y-3">
+              <div class="h-20 rounded-xl bg-[var(--surface)] border border-[var(--border)] animate-pulse" />
+              <div class="h-20 rounded-xl bg-[var(--surface)] border border-[var(--border)] animate-pulse" />
+            </div>
+          }
+        >
+          <Show
+            when={filtered().length > 0}
+            fallback={
+              <div class="rounded-2xl border border-dashed border-[var(--border-strong)] bg-[var(--surface)] px-6 py-14 text-center space-y-4">
+                <div class="space-y-1">
+                  <h2 class="text-base font-medium">
+                    {artifacts().length === 0
+                      ? "No artifacts published yet"
+                      : "No artifacts match your filter"}
+                  </h2>
+                  <p class="text-sm text-[var(--text-secondary)] max-w-md mx-auto">
+                    {artifacts().length === 0
+                      ? "Publish an HTML prototype or Markdown doc from the web UI, or connect your coding agent via CLI."
+                      : "Try clearing your search query or switching type filters."}
+                  </p>
+                </div>
+                <Show when={artifacts().length === 0}>
+                  <div class="flex items-center justify-center gap-2.5 pt-1">
+                    <button
+                      type="button"
+                      class="art-btn art-btn-primary"
+                      onClick={() => {
+                        setEditing(null);
+                        setFormOpen(true);
+                      }}
+                    >
+                      <PlusIcon class="w-4 h-4" />
+                      <span>Publish your first artifact</span>
+                    </button>
+                    <button
+                      type="button"
+                      class="art-btn"
+                      onClick={() => setTokensOpen(true)}
+                    >
+                      <span>CLI & Agent setup</span>
+                    </button>
+                  </div>
+                </Show>
+              </div>
+            }
+          >
+            <div class="divide-y divide-[var(--border)] rounded-xl border border-[var(--border)] bg-[var(--surface)] shadow-[var(--shadow-sm)] overflow-hidden">
+              <For each={filtered()}>
+                {(item) => (
+                  <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4 px-5 py-4 hover:bg-[var(--surface-hover)] transition-colors">
+                    <div class="min-w-0 flex-1 space-y-1">
+                      <div class="flex items-center gap-2.5 min-w-0">
+                        <span
+                          class={[
+                            "shrink-0 font-mono text-[10.5px] font-medium uppercase px-1.5 py-0.5 rounded border",
+                            {
+                              "border-[var(--accent)]/30 bg-[var(--accent-soft)] text-[var(--accent)]":
+                                item.type === "html",
+                              "border-[var(--border-strong)] bg-[var(--bg-subtle)] text-[var(--text-secondary)]":
+                                item.type === "markdown",
+                            },
+                          ]}
+                        >
+                          {item.type === "html" ? "HTML" : "MD"}
+                        </span>
+                        <a
+                          href={`/a/${item.id}`}
+                          class="font-medium text-[15px] text-[var(--text)] hover:text-[var(--accent)] truncate transition-colors"
+                          onClick={(e) => {
+                            e.preventDefault();
+                            navigate(`/a/${item.id}`);
+                          }}
+                        >
+                          {item.title}
+                        </a>
+                      </div>
+
+                      <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[var(--text-muted)]">
+                        <span class="font-mono">/a/{item.id}</span>
+                        <span>·</span>
+                        <span>{formatBytes(item.sizeBytes)}</span>
+                        <span>·</span>
+                        <span>Updated {formatRelativeTime(item.updatedAt)}</span>
+                      </div>
+                    </div>
+
+                    <div class="flex flex-wrap items-center gap-2 shrink-0">
+                      <label class="inline-flex items-center gap-2 text-xs text-[var(--text-secondary)] mr-2 cursor-pointer select-none">
+                        <span class="inline-flex items-center gap-1 min-w-[4.6rem] justify-end">
+                          {item.visibility === "public" ? (
+                            <>
+                              <GlobeIcon class="w-3.5 h-3.5 text-[var(--success)]" />
+                              <span>Unlisted</span>
+                            </>
+                          ) : (
+                            <>
+                              <LockIcon class="w-3.5 h-3.5 text-[var(--text-muted)]" />
+                              <span>Private</span>
+                            </>
+                          )}
+                        </span>
+                        <Switch
+                          class="art-switch"
+                          checked={item.visibility === "public"}
+                          aria-label={`Toggle public link for ${item.title}`}
+                          onCheckedChange={(checked) =>
+                            void handleToggleVisibility(item, checked)
+                          }
+                        >
+                          <SwitchThumb class="art-switch-thumb" />
+                        </Switch>
+                      </label>
+
+                      <button
+                        type="button"
+                        class="art-btn art-btn-sm"
+                        onClick={() => void handleCopyLink(item)}
+                      >
+                        {copiedId() === item.id ? <CheckIcon /> : <CopyIcon />}
+                        <span>{copiedId() === item.id ? "Copied" : "Copy link"}</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        class="art-btn art-btn-ghost art-btn-sm"
+                        aria-label={`Edit ${item.title}`}
+                        onClick={() => void handleOpenEdit(item)}
+                      >
+                        <EditIcon />
+                      </button>
+
+                      <a
+                        href={`/a/${item.id}`}
+                        class="art-btn art-btn-ghost art-btn-sm"
+                        aria-label={`Open ${item.title}`}
+                        onClick={(e) => {
+                          e.preventDefault();
+                          navigate(`/a/${item.id}`);
+                        }}
+                      >
+                        <ExternalLinkIcon />
+                      </a>
+
+                      <button
+                        type="button"
+                        class="art-btn art-btn-danger art-btn-sm"
+                        aria-label={`Delete ${item.title}`}
+                        onClick={() => void handleDelete(item)}
+                      >
+                        <TrashIcon />
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </For>
+            </div>
+          </Show>
+        </Show>
+      </main>
+
+      <ArtifactFormDialog
+        open={formOpen()}
+        editing={editing()}
+        onOpenChange={(open) => setFormOpen(open)}
+        onSaved={(saved) => {
+          setArtifacts((prev) => {
+            const exists = prev.some((a) => a.id === saved.id);
+            if (exists) {
+              return prev.map((a) => (a.id === saved.id ? saved : a));
+            }
+            return [saved, ...prev];
+          });
+        }}
+      />
+
+      <TokensDialog
+        open={tokensOpen()}
+        onOpenChange={(open) => setTokensOpen(open)}
+      />
+    </div>
+  );
+}

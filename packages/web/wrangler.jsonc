@@ -1,0 +1,33 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "artifacts",
+  "main": "./src/worker.ts",
+  "compatibility_date": "2026-04-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": true,
+  "observability": {
+    "enabled": true
+  },
+  "assets": {
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*", "/raw/*", "/a/*"]
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "artifacts-db",
+      "database_id": "00000000-0000-0000-0000-000000000000",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "r2_buckets": [
+    {
+      "binding": "BUCKET",
+      "bucket_name": "artifacts-blobs"
+    }
+  ],
+  "vars": {
+    "GITHUB_CLIENT_ID": "Ov23ctEwNfi5meemyL3C"
+  }
+}

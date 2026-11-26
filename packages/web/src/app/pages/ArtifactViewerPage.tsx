@@ -1,0 +1,432 @@
+import { Show, createEffect, createSignal } from "solid-js";
+import {
+  SegmentedControl,
+  SegmentedControlIndicator,
+  SegmentedControlItem,
+} from "@ui-sdk/solid/segmented-control";
+import { Switch, SwitchThumb } from "@ui-sdk/solid/switch";
+import {
+  formatBytes,
+  formatRelativeTime,
+  type ArtifactDetail,
+  type UserSummary,
+} from "@artifacts/shared";
+import { ArtifactFormDialog } from "../components/ArtifactFormDialog.js";
+import {
+  ArrowLeftIcon,
+  CheckIcon,
+  CopyIcon,
+  EditIcon,
+  ExternalLinkIcon,
+  GitHubIcon,
+  GlobeIcon,
+  LockIcon,
+  LogoIcon,
+  MoonIcon,
+  SunIcon,
+  TrashIcon,
+} from "../components/Icons.js";
+import { MarkdownRenderer } from "../components/MarkdownRenderer.js";
+import { SourceViewer } from "../components/SourceViewer.js";
+import { ApiError, api, type AuthProviders } from "../lib/api.js";
+import { navigate } from "../lib/router.js";
+import { useTheme } from "../lib/theme.js";
+import { notify } from "../lib/toast.js";
+
+export interface ArtifactViewerPageProps {
+  artifactId: string;
+  user: UserSummary | null;
+  providers: AuthProviders;
+}
+
+export function ArtifactViewerPage(props: ArtifactViewerPageProps) {
+  const { theme, toggleTheme } = useTheme();
+  const [artifact, setArtifact] = createSignal<ArtifactDetail | null>(null);
+  const [loading, setLoading] = createSignal(true);
+  const [error, setError] = createSignal<{ message: string; status: number } | null>(null);
+  const [viewMode, setViewMode] = createSignal<"preview" | "source">("preview");
+  const [htmlViewport, setHtmlViewport] = createSignal<"full" | "tablet" | "mobile">("full");
+  const [sourceCode, setSourceCode] = createSignal<string | null>(null);
+  const [loadingSource, setLoadingSource] = createSignal(false);
+  const [copied, setCopied] = createSignal(false);
+  const [editOpen, setEditOpen] = createSignal(false);
+  const [editingDetail, setEditingDetail] = createSignal<ArtifactDetail | null>(null);
+
+  async function fetchArtifact(id: string) {
+    setLoading(true);
+    setError(null);
+    setSourceCode(null);
+    setViewMode("preview");
+    try {
+      const data = await api.getArtifact(id);
+      setArtifact(data);
+      if (data.content !== undefined) {
+        setSourceCode(data.content);
+      }
+      document.title = `${data.title} — Artifacts`;
+    } catch (err) {
+      if (err instanceof ApiError) {
+        setError({ message: err.message, status: err.status });
+      } else {
+        setError({ message: "Failed to load artifact", status: 500 });
+      }
+      setArtifact(null);
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  createEffect(
+    () => props.artifactId,
+    (id) => {
+      void fetchArtifact(id);
+    }
+  );
+
+  async function handleViewModeChange(next: "preview" | "source") {
+    setViewMode(next);
+    const current = artifact();
+    if (next === "source" && current && sourceCode() === null) {
+      setLoadingSource(true);
+      try {
+        const withContent = await api.getArtifact(current.id, { includeContent: true });
+        setSourceCode(withContent.content ?? "");
+      } catch {
+        notify("Unable to load source code");
+      } finally {
+        setLoadingSource(false);
+      }
+    }
+  }
+
+  async function handleCopyUrl() {
+    const current = artifact();
+    if (!current) return;
+    try {
+      await navigator.clipboard.writeText(current.url);
+      setCopied(true);
+      notify("Shareable link copied");
+      setTimeout(() => setCopied(false), 1800);
+    } catch {
+      notify("Failed to copy URL");
+    }
+  }
+
+  async function handleToggleVisibility(nextPublic: boolean) {
+    const current = artifact();
+    if (!current) return;
+    try {
+      await api.updateArtifact(current.id, {
+        visibility: nextPublic ? "public" : "private",
+      });
+      await fetchArtifact(current.id);
+      notify(nextPublic ? "Link is now unlisted & shareable" : "Artifact set to private");
+    } catch {
+      notify("Failed to change visibility");
+    }
+  }
+
+  async function handleOpenEdit() {
+    const current = artifact();
+    if (!current) return;
+    try {
+      const full =
+        sourceCode() !== null
+          ? { ...current, content: sourceCode()! }
+          : await api.getArtifact(current.id, { includeContent: true });
+      setEditingDetail(full);
+      setEditOpen(true);
+    } catch {
+      notify("Failed to load artifact content");
+    }
+  }
+
+  async function handleDelete() {
+    const current = artifact();
+    if (!current) return;
+    if (!window.confirm(`Delete "${current.title}" permanently?`)) return;
+    try {
+      await api.deleteArtifact(current.id);
+      notify("Artifact deleted");
+      navigate("/");
+    } catch {
+      notify("Failed to delete artifact");
+    }
+  }
+
+  return (
+    <div class="min-h-screen flex flex-col bg-[var(--bg)]">
+      {/* Slim editorial viewer bar */}
+      <header class="sticky top-0 z-30 border-b border-[var(--border)] bg-[var(--bg)]/90 backdrop-blur-md">
+        <div class="max-w-7xl mx-auto px-4 h-13 flex items-center justify-between gap-3">
+          <div class="flex items-center gap-2.5 min-w-0">
+            <a
+              href="/"
+              class="art-btn art-btn-ghost art-btn-sm shrink-0"
+              aria-label="Back to Artifacts"
+              onClick={(e) => {
+                e.preventDefault();
+                navigate("/");
+              }}
+            >
+              {props.user ? (
+                <ArrowLeftIcon class="w-4 h-4" />
+              ) : (
+                <LogoIcon class="w-4 h-4 text-[var(--accent)]" />
+              )}
+            </a>
+
+            <Show when={artifact()}>
+              {(a) => (
+                <div class="flex items-center gap-2 min-w-0">
+                  <span class="shrink-0 font-mono text-[10.5px] font-medium uppercase px-1.5 py-0.5 rounded border border-[var(--border-strong)] bg-[var(--bg-subtle)] text-[var(--text-secondary)]">
+                    {a().type === "html" ? "HTML" : "MD"}
+                  </span>
+                  <h1 class="text-sm font-semibold truncate">{a().title}</h1>
+                  <span class="hidden md:inline-flex items-center gap-1 text-xs text-[var(--text-muted)] shrink-0">
+                    {a().visibility === "public" ? (
+                      <GlobeIcon class="w-3 h-3" />
+                    ) : (
+                      <LockIcon class="w-3 h-3" />
+                    )}
+                    <span>{a().visibility === "public" ? "Unlisted" : "Private"}</span>
+                  </span>
+                </div>
+              )}
+            </Show>
+          </div>
+
+          <div class="flex items-center gap-2 shrink-0">
+            <Show when={artifact()}>
+              {(a) => (
+                <>
+                  <SegmentedControl
+                    class="art-segmented"
+                    value={viewMode()}
+                    onValueChange={(val) => {
+                      if (val === "preview" || val === "source") {
+                        void handleViewModeChange(val);
+                      }
+                    }}
+                  >
+                    <SegmentedControlIndicator class="art-segmented-indicator" />
+                    <SegmentedControlItem value="preview" class="art-segmented-item">
+                      Preview
+                    </SegmentedControlItem>
+                    <SegmentedControlItem value="source" class="art-segmented-item">
+                      Source
+                    </SegmentedControlItem>
+                  </SegmentedControl>
+
+                  <Show when={a().type === "html" && viewMode() === "preview"}>
+                    <div class="hidden lg:block">
+                      <SegmentedControl
+                        class="art-segmented"
+                        value={htmlViewport()}
+                        onValueChange={(val) => {
+                          if (val === "full" || val === "tablet" || val === "mobile") {
+                            setHtmlViewport(val);
+                          }
+                        }}
+                      >
+                        <SegmentedControlIndicator class="art-segmented-indicator" />
+                        <SegmentedControlItem value="full" class="art-segmented-item">
+                          Full
+                        </SegmentedControlItem>
+                        <SegmentedControlItem value="tablet" class="art-segmented-item">
+                          Tablet
+                        </SegmentedControlItem>
+                        <SegmentedControlItem value="mobile" class="art-segmented-item">
+                          Mobile
+                        </SegmentedControlItem>
+                      </SegmentedControl>
+                    </div>
+                  </Show>
+
+                  <Show when={a().isOwner}>
+                    <label class="hidden sm:inline-flex items-center gap-1.5 text-xs text-[var(--text-secondary)] cursor-pointer select-none px-1">
+                      <Switch
+                        class="art-switch"
+                        checked={a().visibility === "public"}
+                        aria-label="Toggle unlisted public access"
+                        onCheckedChange={(checked) => void handleToggleVisibility(checked)}
+                      >
+                        <SwitchThumb class="art-switch-thumb" />
+                      </Switch>
+                    </label>
+                    <button
+                      type="button"
+                      class="art-btn art-btn-ghost art-btn-sm"
+                      aria-label="Edit artifact"
+                      onClick={() => void handleOpenEdit()}
+                    >
+                      <EditIcon />
+                    </button>
+                    <button
+                      type="button"
+                      class="art-btn art-btn-danger art-btn-sm"
+                      aria-label="Delete artifact"
+                      onClick={() => void handleDelete()}
+                    >
+                      <TrashIcon />
+                    </button>
+                  </Show>
+
+                  <button
+                    type="button"
+                    class="art-btn art-btn-sm"
+                    onClick={() => void handleCopyUrl()}
+                  >
+                    {copied() ? <CheckIcon /> : <CopyIcon />}
+                    <span class="hidden sm:inline">{copied() ? "Copied" : "Copy link"}</span>
+                  </button>
+
+                  <Show when={a().rawUrl}>
+                    {(rawUrl) => (
+                      <a
+                        href={rawUrl()}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        class="art-btn art-btn-ghost art-btn-sm"
+                        title="Open raw artifact"
+                      >
+                        <ExternalLinkIcon />
+                      </a>
+                    )}
+                  </Show>
+                </>
+              )}
+            </Show>
+
+            <button
+              type="button"
+              class="art-btn art-btn-ghost art-btn-sm"
+              aria-label="Toggle theme"
+              onClick={() => toggleTheme()}
+            >
+              {theme() === "dark" ? <SunIcon /> : <MoonIcon />}
+            </button>
+          </div>
+        </div>
+      </header>
+
+      {/* Main Content Area */}
+      <main class="flex-1 flex flex-col">
+        <Show when={loading()}>
+          <div class="max-w-3xl w-full mx-auto px-5 py-16 space-y-4">
+            <div class="h-8 w-1/2 rounded bg-[var(--surface)] border border-[var(--border)] animate-pulse" />
+            <div class="h-4 w-full rounded bg-[var(--surface)] border border-[var(--border)] animate-pulse" />
+            <div class="h-4 w-5/6 rounded bg-[var(--surface)] border border-[var(--border)] animate-pulse" />
+          </div>
+        </Show>
+
+        <Show when={!loading() && error()}>
+          {(err) => (
+            <div class="max-w-md w-full mx-auto px-5 py-20 text-center space-y-4">
+              <div class="w-11 h-11 rounded-full bg-[var(--bg-subtle)] border border-[var(--border)] mx-auto flex items-center justify-center text-[var(--text-secondary)]">
+                <LockIcon class="w-5 h-5" />
+              </div>
+              <div class="space-y-1.5">
+                <h2 class="text-lg font-semibold">
+                  {err().status === 401
+                    ? "Private Artifact"
+                    : err().status === 403
+                      ? "Access Denied"
+                      : "Artifact Not Found"}
+                </h2>
+                <p class="text-sm text-[var(--text-secondary)]">{err().message}</p>
+              </div>
+              <Show when={err().status === 401 && props.providers.github}>
+                <button
+                  type="button"
+                  class="art-btn art-btn-primary"
+                  onClick={() => void api.signInWithProvider("github", window.location.href)}
+                >
+                  <GitHubIcon class="w-4 h-4" />
+                  <span>Sign in with GitHub</span>
+                </button>
+              </Show>
+            </div>
+          )}
+        </Show>
+
+        <Show when={!loading() && artifact()}>
+          {(a) => (
+            <Show
+              when={viewMode() === "preview"}
+              fallback={
+                <div class="max-w-5xl w-full mx-auto px-5 py-8">
+                  <Show
+                    when={!loadingSource() && sourceCode() !== null}
+                    fallback={
+                      <div class="text-sm text-[var(--text-muted)] py-12 text-center">
+                        Loading source...
+                      </div>
+                    }
+                  >
+                    <SourceViewer
+                      code={sourceCode() ?? ""}
+                      lang={a().type === "html" ? "html" : "markdown"}
+                    />
+                  </Show>
+                </div>
+              }
+            >
+              <Show
+                when={a().type === "html"}
+                fallback={
+                  <div class="max-w-[48rem] w-full mx-auto px-5 sm:px-8 py-10 sm:py-14">
+                    <div class="mb-8 pb-5 border-b border-[var(--border)] flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--text-muted)]">
+                      <span>
+                        {a().authorName ? `Published by ${a().authorName}` : "Published artifact"}
+                      </span>
+                      <div class="flex items-center gap-2 font-mono">
+                        <span>{formatBytes(a().sizeBytes)}</span>
+                        <span>·</span>
+                        <span>Updated {formatRelativeTime(a().updatedAt)}</span>
+                      </div>
+                    </div>
+                    <MarkdownRenderer content={a().content ?? ""} />
+                  </div>
+                }
+              >
+                <div class="flex-1 flex justify-center bg-[var(--bg-subtle)] p-0 lg:p-4">
+                  <div
+                    class={[
+                      "w-full bg-white transition-all duration-200 overflow-hidden",
+                      {
+                        "min-h-[calc(100vh-3.3rem)] lg:min-h-[calc(100vh-5.3rem)] lg:rounded-xl lg:border lg:border-[var(--border)] lg:shadow-[var(--shadow-sm)]":
+                          htmlViewport() === "full",
+                        "max-w-[768px] min-h-[calc(100vh-5.3rem)] rounded-xl border border-[var(--border)] shadow-[var(--shadow-md)]":
+                          htmlViewport() === "tablet",
+                        "max-w-[390px] min-h-[calc(100vh-5.3rem)] rounded-2xl border border-[var(--border)] shadow-[var(--shadow-md)]":
+                          htmlViewport() === "mobile",
+                      },
+                    ]}
+                  >
+                    <iframe
+                      title={a().title}
+                      src={a().rawUrl}
+                      sandbox="allow-scripts allow-forms allow-popups"
+                      referrerpolicy="no-referrer"
+                      class="w-full h-full min-h-[calc(100vh-3.3rem)] lg:min-h-[calc(100vh-5.3rem)] border-0 block"
+                    />
+                  </div>
+                </div>
+              </Show>
+            </Show>
+          )}
+        </Show>
+      </main>
+
+      <ArtifactFormDialog
+        open={editOpen()}
+        editing={editingDetail()}
+        onOpenChange={(open) => setEditOpen(open)}
+        onSaved={() => {
+          void fetchArtifact(props.artifactId);
+        }}
+      />
+    </div>
+  );
+}

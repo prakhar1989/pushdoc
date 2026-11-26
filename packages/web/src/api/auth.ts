@@ -1,0 +1,142 @@
+import { betterAuth } from "better-auth";
+import type { MiddlewareHandler } from "hono";
+import type { UserSummary } from "@artifacts/shared";
+import { sha256Hex } from "./crypto.js";
+import { getAppOrigin, type AppEnv, type Env } from "./env.js";
+
+export function getAuthProviders(env: Env) {
+  const github = Boolean(env.GITHUB_CLIENT_ID && env.GITHUB_CLIENT_SECRET);
+  const google = Boolean(env.GOOGLE_CLIENT_ID && env.GOOGLE_CLIENT_SECRET);
+  const email = !github && !google;
+  return { github, google, email };
+}
+
+export function createAuth(env: Env, origin: string) {
+  const providers = getAuthProviders(env);
+  const trustedOrigins = new Set<string>([origin]);
+  if (env.APP_ORIGIN) {
+    trustedOrigins.add(env.APP_ORIGIN.replace(/\/$/, ""));
+  }
+
+  return betterAuth({
+    database: env.DB,
+    baseURL: origin,
+    basePath: "/api/auth",
+    secret:
+      env.BETTER_AUTH_SECRET || "artifacts-local-dev-auth-secret-please-change",
+    trustedOrigins: [...trustedOrigins],
+    emailAndPassword: {
+      enabled: providers.email,
+    },
+    socialProviders: {
+      ...(providers.github
+        ? {
+            github: {
+              clientId: env.GITHUB_CLIENT_ID!,
+              clientSecret: env.GITHUB_CLIENT_SECRET!,
+            },
+          }
+        : {}),
+      ...(providers.google
+        ? {
+            google: {
+              clientId: env.GOOGLE_CLIENT_ID!,
+              clientSecret: env.GOOGLE_CLIENT_SECRET!,
+            },
+          }
+        : {}),
+    },
+    session: {
+      expiresIn: 60 * 60 * 24 * 30, // 30 days
+      updateAge: 60 * 60 * 24, // refresh daily
+    },
+  });
+}
+
+interface TokenUserRow {
+  token_id: string;
+  user_id: string;
+  email: string;
+  name: string | null;
+  image: string | null;
+}
+
+export const authMiddleware: MiddlewareHandler<AppEnv> = async (c, next) => {
+  c.set("user", null);
+  c.set("authSource", null);
+
+  const authHeader = c.req.header("Authorization");
+  if (authHeader && authHeader.startsWith("Bearer ")) {
+    const rawToken = authHeader.slice(7).trim();
+    if (rawToken.length > 0) {
+      const tokenHash = await sha256Hex(rawToken);
+      const row = await c.env.DB.prepare(
+        `SELECT t.id AS token_id, u.id AS user_id, u.email, u.name, u.image
+         FROM api_tokens t
+         JOIN user u ON u.id = t.user_id
+         WHERE t.token_hash = ?`
+      )
+        .bind(tokenHash)
+        .first<TokenUserRow>();
+
+      if (row) {
+        const user: UserSummary = {
+          id: row.user_id,
+          email: row.email,
+          name: row.name,
+          image: row.image,
+        };
+        c.set("user", user);
+        c.set("authSource", "token");
+
+        const updatePromise = c.env.DB.prepare(
+          `UPDATE api_tokens SET last_used_at = ? WHERE id = ?`
+        )
+          .bind(Date.now(), row.token_id)
+          .run()
+          .catch(() => undefined);
+
+        try {
+          c.executionCtx.waitUntil(updatePromise);
+        } catch {
+          await updatePromise;
+        }
+        return next();
+      }
+    }
+    return next();
+  }
+
+  // Fallback to Better Auth session cookie
+  const cookieHeader = c.req.header("Cookie");
+  if (cookieHeader) {
+    try {
+      const origin = getAppOrigin(c.env, c.req.raw);
+      const auth = createAuth(c.env, origin);
+      const session = await auth.api.getSession({
+        headers: c.req.raw.headers,
+      });
+      if (session?.user) {
+        c.set("user", {
+          id: session.user.id,
+          email: session.user.email,
+          name: session.user.name ?? null,
+          image: session.user.image ?? null,
+        });
+        c.set("authSource", "session");
+      }
+    } catch {
+      // Ignore invalid or expired session cookies
+    }
+  }
+
+  return next();
+};
+
+export const requireAuth: MiddlewareHandler<AppEnv> = async (c, next) => {
+  const user = c.get("user");
+  if (!user) {
+    return c.json({ error: "Authentication required" }, 401);
+  }
+  return next();
+};

@@ -1,0 +1,11 @@
+packages:
+  - "packages/*"
+
+minimumReleaseAgeExclude:
+  - "@cloudflare/vite-plugin@1.70.2"
+  - vite@8.4.0
+
+allowBuilds:
+  esbuild: true
+  workerd: true
+  sharp: false

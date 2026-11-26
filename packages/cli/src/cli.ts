@@ -1,0 +1,406 @@
+import { spawn } from "node:child_process";
+import { existsSync } from "node:fs";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { homedir } from "node:os";
+import { basename, dirname, extname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import {
+  formatBytes,
+  formatRelativeTime,
+  inferArtifactType,
+  type ArtifactSummary,
+  type ArtifactType,
+  type ArtifactVisibility,
+  type DevicePollResponse,
+  type DeviceStartResponse,
+  type UserSummary,
+} from "@artifacts/shared";
+import { getConfigPath, loadConfig, saveConfig } from "./config.js";
+
+const DEFAULT_URL = "https://artifacts.workers.dev";
+
+function printHelp() {
+  console.log(`artifacts — Publish and share HTML & Markdown artifacts
+
+Usage:
+  artifacts login [--url <url>]                     Sign in via browser device flow
+  artifacts whoami                                  Show signed-in account & endpoint
+  artifacts push <file|-> [options]                 Publish or update an artifact
+    --title <title>                                 Title (defaults to filename)
+    --type <html|markdown>                          Explicit type (auto-detected from extension)
+    --visibility <public|private>                   Visibility (default: public)
+    --id <existing-id>                              Update an existing artifact in-place
+    --json                                          Output JSON instead of plain URL
+  artifacts list [--json]                           List recent artifacts
+  artifacts delete <id>                             Delete an artifact
+  artifacts install-skill [--dir <path>]            Install SKILL.md for coding agents
+
+Environment variables:
+  ARTIFACTS_URL                                     Override API base URL
+  ARTIFACTS_TOKEN                                   Override Bearer API token`);
+}
+
+function parseFlags(args: string[]) {
+  const positionals: string[] = [];
+  const flags: Record<string, string | boolean> = {};
+
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (arg === "--") {
+      positionals.push(...args.slice(i + 1));
+      break;
+    }
+    if (arg.startsWith("--")) {
+      const eq = arg.indexOf("=");
+      if (eq !== -1) {
+        flags[arg.slice(2, eq)] = arg.slice(eq + 1);
+      } else {
+        const key = arg.slice(2);
+        const next = args[i + 1];
+        if (
+          key === "json" ||
+          key === "help" ||
+          !next ||
+          (next.startsWith("--") && next !== "-")
+        ) {
+          flags[key] = true;
+        } else {
+          flags[key] = next;
+          i++;
+        }
+      }
+    } else {
+      positionals.push(arg);
+    }
+  }
+  return { positionals, flags };
+}
+
+function tryOpenBrowser(url: string) {
+  const cmd =
+    process.platform === "darwin"
+      ? "open"
+      : process.platform === "win32"
+        ? "cmd"
+        : "xdg-open";
+  const args = process.platform === "win32" ? ["/c", "start", "", url] : [url];
+  try {
+    const child = spawn(cmd, args, { detached: true, stdio: "ignore" });
+    child.unref();
+  } catch {
+    // User can open URL manually
+  }
+}
+
+async function readStdin(): Promise<string> {
+  const chunks: Buffer[] = [];
+  for await (const chunk of process.stdin) {
+    chunks.push(typeof chunk === "string" ? Buffer.from(chunk) : chunk);
+  }
+  return Buffer.concat(chunks).toString("utf8");
+}
+
+async function apiRequest<T>(
+  baseUrl: string,
+  path: string,
+  options: { method?: string; token?: string; body?: unknown } = {}
+): Promise<T> {
+  const res = await fetch(`${baseUrl.replace(/\/$/, "")}${path}`, {
+    method: options.method || "GET",
+    headers: {
+      ...(options.token ? { Authorization: `Bearer ${options.token}` } : {}),
+      ...(options.body !== undefined
+        ? { "Content-Type": "application/json" }
+        : {}),
+    },
+    body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+  });
+
+  const data = (await res.json().catch(() => ({}))) as { error?: string } & T;
+  if (!res.ok) {
+    throw new Error(data.error || `HTTP ${res.status}: ${res.statusText}`);
+  }
+  return data;
+}
+
+async function requireSession(urlOverride?: string) {
+  const cfg = await loadConfig();
+  const url = (urlOverride || cfg.url || "").replace(/\/$/, "");
+  const token = cfg.token || "";
+  if (!url || !token) {
+    throw new Error(
+      "Not logged in. Run `artifacts login --url <your-artifacts-url>` or set ARTIFACTS_URL & ARTIFACTS_TOKEN."
+    );
+  }
+  return { url, token };
+}
+
+async function cmdLogin(flags: Record<string, string | boolean>) {
+  const cfg = await loadConfig();
+  const baseUrl = (
+    (typeof flags.url === "string" ? flags.url : "") ||
+    cfg.url ||
+    DEFAULT_URL
+  ).replace(/\/$/, "");
+
+  const start = await apiRequest<DeviceStartResponse>(
+    baseUrl,
+    "/api/auth/device/start",
+    { method: "POST" }
+  );
+
+  console.error(`\nOpen this URL in your browser to authorize Artifacts CLI:\n`);
+  console.error(`  ${start.verificationUrl}`);
+  console.error(`\nVerification code: ${start.userCode}\n`);
+  tryOpenBrowser(start.verificationUrl);
+
+  const deadline = Date.now() + start.expiresIn * 1000;
+  const intervalMs = Math.max(start.interval || 2, 2) * 1000;
+
+  while (Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, intervalMs));
+    const poll = await apiRequest<DevicePollResponse>(
+      baseUrl,
+      "/api/auth/device/poll",
+      {
+        method: "POST",
+        body: { deviceCode: start.deviceCode },
+      }
+    );
+
+    if (poll.status === "approved") {
+      await saveConfig({ url: baseUrl, token: poll.token });
+      console.error(
+        `Signed in as ${poll.user.email} (${baseUrl}). Saved to ${getConfigPath()}`
+      );
+      return;
+    }
+    if (poll.status === "expired") {
+      throw new Error("Device login expired. Please run `artifacts login` again.");
+    }
+  }
+
+  throw new Error("Timed out waiting for browser authorization.");
+}
+
+async function cmdWhoami(flags: Record<string, string | boolean>) {
+  const { url, token } = await requireSession(
+    typeof flags.url === "string" ? flags.url : undefined
+  );
+  const res = await apiRequest<{ user: UserSummary | null }>(url, "/api/me", {
+    token,
+  });
+  if (!res.user) {
+    throw new Error("Token is invalid or revoked. Run `artifacts login` again.");
+  }
+  if (flags.json) {
+    console.log(JSON.stringify({ url, user: res.user }, null, 2));
+  } else {
+    console.log(`${res.user.email}${res.user.name ? ` (${res.user.name})` : ""}`);
+    console.log(`Endpoint: ${url}`);
+  }
+}
+
+async function cmdPush(
+  positionals: string[],
+  flags: Record<string, string | boolean>
+) {
+  const fileArg = positionals[0];
+  if (!fileArg) {
+    throw new Error("Usage: artifacts push <file|-> [--title ...] [--type html|markdown]");
+  }
+
+  const { url, token } = await requireSession(
+    typeof flags.url === "string" ? flags.url : undefined
+  );
+
+  const isStdin = fileArg === "-";
+  const content = isStdin
+    ? await readStdin()
+    : await readFile(resolve(fileArg), "utf8");
+
+  if (!content.trim()) {
+    throw new Error("Input file is empty.");
+  }
+
+  let type: ArtifactType | null =
+    typeof flags.type === "string"
+      ? (flags.type as ArtifactType)
+      : isStdin
+        ? null
+        : inferArtifactType(fileArg);
+
+  if (type !== "html" && type !== "markdown") {
+    const trimmed = content.trimStart().toLowerCase();
+    type =
+      trimmed.startsWith("<!doctype html") || trimmed.startsWith("<html")
+        ? "html"
+        : "markdown";
+  }
+
+  const defaultTitle = isStdin
+    ? `Untitled ${type === "html" ? "Prototype" : "Document"}`
+    : basename(fileArg, extname(fileArg));
+
+  const title =
+    typeof flags.title === "string" && flags.title.trim()
+      ? flags.title.trim()
+      : defaultTitle;
+
+  const visibility: ArtifactVisibility =
+    flags.visibility === "private" ? "private" : "public";
+
+  const existingId = typeof flags.id === "string" ? flags.id.trim() : "";
+
+  const artifact = existingId
+    ? await apiRequest<ArtifactSummary>(
+        url,
+        `/api/artifacts/${encodeURIComponent(existingId)}`,
+        {
+          method: "PUT",
+          token,
+          body: {
+            title: typeof flags.title === "string" ? title : undefined,
+            type,
+            visibility:
+              typeof flags.visibility === "string" ? visibility : undefined,
+            content,
+          },
+        }
+      )
+    : await apiRequest<ArtifactSummary>(url, "/api/artifacts", {
+        method: "POST",
+        token,
+        body: { title, type, visibility, content },
+      });
+
+  if (flags.json) {
+    console.log(JSON.stringify(artifact, null, 2));
+  } else {
+    console.log(artifact.url);
+  }
+}
+
+async function cmdList(flags: Record<string, string | boolean>) {
+  const { url, token } = await requireSession(
+    typeof flags.url === "string" ? flags.url : undefined
+  );
+  const res = await apiRequest<{ artifacts: ArtifactSummary[] }>(
+    url,
+    "/api/artifacts",
+    { token }
+  );
+
+  if (flags.json) {
+    console.log(JSON.stringify(res.artifacts, null, 2));
+    return;
+  }
+
+  if (res.artifacts.length === 0) {
+    console.log("No artifacts yet.");
+    return;
+  }
+
+  for (const a of res.artifacts) {
+    const badge = a.type === "html" ? "HTML" : "MD  ";
+    const vis = a.visibility === "public" ? "unlisted" : "private ";
+    console.log(
+      `${a.id}  [${badge}]  ${vis}  ${formatBytes(a.sizeBytes).padStart(8)}  ${formatRelativeTime(a.updatedAt).padEnd(8)}  ${a.title}`
+    );
+    console.log(`              ${a.url}`);
+  }
+}
+
+async function cmdDelete(
+  positionals: string[],
+  flags: Record<string, string | boolean>
+) {
+  const id = positionals[0];
+  if (!id) {
+    throw new Error("Usage: artifacts delete <id>");
+  }
+  const { url, token } = await requireSession(
+    typeof flags.url === "string" ? flags.url : undefined
+  );
+  await apiRequest<{ ok: true }>(
+    url,
+    `/api/artifacts/${encodeURIComponent(id)}`,
+    { method: "DELETE", token }
+  );
+  console.log(`Deleted ${id}`);
+}
+
+async function cmdInstallSkill(flags: Record<string, string | boolean>) {
+  const thisDir = dirname(fileURLToPath(import.meta.url));
+  const candidates = [
+    resolve(thisDir, "../skill/SKILL.md"),
+    resolve(thisDir, "../../skill/SKILL.md"),
+  ];
+  const skillSrcPath = candidates.find((p) => existsSync(p));
+  if (!skillSrcPath) {
+    throw new Error("Bundled skill/SKILL.md not found.");
+  }
+  const skillContent = await readFile(skillSrcPath, "utf8");
+
+  const home = homedir();
+  const targets =
+    typeof flags.dir === "string"
+      ? [resolve(flags.dir)]
+      : [
+          join(home, ".claude", "skills", "artifacts"),
+          join(home, ".gemini", "antigravity", "skills", "artifacts"),
+          join(home, ".codex", "skills", "artifacts"),
+        ];
+
+  for (const dir of targets) {
+    await mkdir(dir, { recursive: true });
+    const dest = join(dir, "SKILL.md");
+    await writeFile(dest, skillContent, "utf8");
+    console.log(`Installed skill -> ${dest}`);
+  }
+}
+
+async function main() {
+  const [, , cmd, ...rest] = process.argv;
+  if (!cmd || cmd === "-h" || cmd === "--help" || cmd === "help") {
+    printHelp();
+    return;
+  }
+
+  const { positionals, flags } = parseFlags(rest);
+  if (flags.help) {
+    printHelp();
+    return;
+  }
+
+  switch (cmd) {
+    case "login":
+      await cmdLogin(flags);
+      break;
+    case "whoami":
+      await cmdWhoami(flags);
+      break;
+    case "push":
+      await cmdPush(positionals, flags);
+      break;
+    case "list":
+    case "ls":
+      await cmdList(flags);
+      break;
+    case "delete":
+    case "rm":
+      await cmdDelete(positionals, flags);
+      break;
+    case "install-skill":
+      await cmdInstallSkill(flags);
+      break;
+    default:
+      throw new Error(`Unknown command: ${cmd}. Run \`artifacts --help\`.`);
+  }
+}
+
+main().catch((err: unknown) => {
+  const message = err instanceof Error ? err.message : String(err);
+  console.error(`Error: ${message}`);
+  process.exitCode = 1;
+});

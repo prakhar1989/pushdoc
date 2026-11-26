@@ -1,0 +1,91 @@
+name: Deploy to Cloudflare Workers
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Typecheck & Test
+        run: pnpm typecheck && pnpm test
+
+      - name: Ensure Cloudflare D1 database & R2 bucket exist
+        working-directory: packages/web
+        run: |
+          set -euo pipefail
+
+          # 1. Resolve or create D1 database "artifacts-db"
+          DB_ID=$(pnpm exec wrangler d1 list --json | jq -r '.[] | select(.name=="artifacts-db") | .uuid' | head -n 1)
+          if [ -z "$DB_ID" ]; then
+            echo "Creating D1 database artifacts-db..."
+            pnpm exec wrangler d1 create artifacts-db
+            DB_ID=$(pnpm exec wrangler d1 list --json | jq -r '.[] | select(.name=="artifacts-db") | .uuid' | head -n 1)
+          fi
+          if [ -z "$DB_ID" ]; then
+            echo "::error::Failed to resolve D1 database UUID for artifacts-db"
+            exit 1
+          fi
+          echo "Using D1 database_id=$DB_ID"
+          node -e '
+            const fs = require("node:fs");
+            const p = "wrangler.jsonc";
+            const raw = fs.readFileSync(p, "utf8");
+            const next = raw.replace("00000000-0000-0000-0000-000000000000", process.argv[1]);
+            fs.writeFileSync(p, next);
+          ' "$DB_ID"
+
+          # 2. Ensure R2 bucket "artifacts-blobs" exists
+          if ! pnpm exec wrangler r2 bucket list | grep -q "artifacts-blobs"; then
+            echo "Creating R2 bucket artifacts-blobs..."
+            pnpm exec wrangler r2 bucket create artifacts-blobs
+          fi
+
+      - name: Apply remote D1 migrations
+        working-directory: packages/web
+        run: pnpm exec wrangler d1 migrations apply artifacts-db --remote
+
+      - name: Ensure required Worker secrets exist
+        working-directory: packages/web
+        run: |
+          set -euo pipefail
+          EXISTING=$(pnpm exec wrangler secret list --format json 2>/dev/null | jq -r '.[].name' || true)
+          if ! echo "$EXISTING" | grep -qx "BETTER_AUTH_SECRET"; then
+            echo "Generating BETTER_AUTH_SECRET..."
+            openssl rand -hex 32 | pnpm exec wrangler secret put BETTER_AUTH_SECRET
+          fi
+          if ! echo "$EXISTING" | grep -qx "SIGNING_SECRET"; then
+            echo "Generating SIGNING_SECRET..."
+            openssl rand -hex 32 | pnpm exec wrangler secret put SIGNING_SECRET
+          fi
+
+      - name: Build monorepo
+        run: pnpm build
+
+      - name: Deploy Worker
+        working-directory: packages/web
+        run: pnpm exec wrangler deploy
