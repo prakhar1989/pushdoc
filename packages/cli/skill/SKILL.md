@@ -1,36 +1,67 @@
 ---
 name: pushdoc
-description: Publish and share interactive HTML prototypes or Markdown documents (with Mermaid diagrams) as unlisted or private URLs using the Pushdoc CLI.
+description: Publish, organize into folders (max depth 2), and share interactive HTML prototypes or Markdown documents (with Mermaid diagrams) as unlisted or private URLs using the Pushdoc CLI.
 ---
 
-# Pushdoc Publishing Skill
+# Pushdoc Publishing & Organization Skill
 
-Use the `pushdoc` CLI to publish self-contained **HTML** prototypes or **Markdown** design docs, RFCs, and reports and immediately return a clean shareable URL to the user.
+Use the `pushdoc` CLI to publish self-contained **HTML** prototypes or **Markdown** design docs, RFCs, and reports, organize them into 2-level folders (`project/subfolder`), and return clean shareable URLs to the user.
 
 ## When to Use
 - The user asks to share, publish, or host a Markdown document, report, RFC, or architecture diagram.
 - The user asks to share an interactive HTML prototype, visualization, dashboard, or mini-app.
 - The user asks to update a previously published doc in-place.
+- The user asks to organize, sort, rename, or move Pushdoc artifacts into project folders.
 
 ## Publishing Workflow
 
-1. **Write the content locally** to a `.md` or `.html` file:
+1. **Check existing folders first** so you reuse the user's existing project/subfolder names instead of creating duplicates:
+   ```bash
+   pushdoc folders
+   ```
+2. **Write the content locally** to a `.md` or `.html` file:
    - **Markdown:** Standard GFM, fenced code blocks with language tags (syntax-highlighted via Shiki), and `mermaid` fenced code blocks (rendered synchronously as theme-aware SVG via Pele).
    - **HTML:** Self-contained `.html` file (inline CSS/JS or CDN links). Runs safely on the cookie-less `view.pushdoc.dev` sandbox origin.
-2. **Publish with `pushdoc push`**:
+3. **Publish with `pushdoc push`**:
    ```bash
    pushdoc push ./report.md --title "Architecture RFC" --folder myproject/specs --visibility public
    ```
    - Prints the shareable URL directly to stdout (e.g. `{{ORIGIN}}/a/x9K2mP7qR4vN`).
-   - Use `--folder <project>` or `--folder <project>/<subfolder>` (max depth 2) to organize artifacts across projects; missing folders are created automatically.
+   - Use `--folder <project>` or `--folder <project>/<subfolder>` (max depth 2); missing folders are created automatically.
    - Add `--json` for structured metadata including `id`.
    - Use `--visibility private` for an owner-only link.
    - If `pushdoc` isn't on `PATH`, run `~/.local/bin/pushdoc`.
-3. **Iterate in-place** using `--id` so the URL stays stable:
+4. **Iterate in-place** using `--id` so the URL stays stable:
    ```bash
    pushdoc push ./report.md --id x9K2mP7qR4vN
    ```
-4. **Return the URL** directly to the user.
+5. **Return the URL** directly to the user.
+
+## Organizing Docs with Folders (`n = 2`)
+
+Pushdoc organizes artifacts into up to **2 levels** (`project` or `project/subfolder`).
+
+- **Inspect existing folders & counts:**
+  ```bash
+  pushdoc folders [--json]
+  ```
+- **List docs by folder or find unfiled docs:**
+  ```bash
+  pushdoc list --unfiled
+  pushdoc list --folder myproject/specs
+  ```
+- **Move existing doc(s) without re-uploading content** (auto-creates missing folders):
+  ```bash
+  pushdoc move x9K2mP7qR4vN --folder myproject/specs
+  pushdoc move id1 id2 id3 --folder myproject/mockups
+  pushdoc move x9K2mP7qR4vN --unfiled
+  ```
+- **Create, rename, or delete folders** (deleting a folder safely moves docs inside to `Unfiled`, never deletes docs):
+  ```bash
+  pushdoc folder create myproject/specs
+  pushdoc folder rename myproject/specs rfcs
+  pushdoc folder delete myproject/old-folder
+  ```
 
 ## First-Time Install & Login
 
@@ -55,5 +86,5 @@ If `PUSHDOC_TOKEN` is available in an environment without the CLI:
 curl -sS -X POST "{{ORIGIN}}/api/artifacts" \
   -H "Authorization: Bearer $PUSHDOC_TOKEN" \
   -H "Content-Type: application/json" \
-  -d "$(jq -n --arg title "Doc" --arg type "markdown" --arg content "$(cat ./report.md)" '{title:$title,type:$type,visibility:"public",content:$content}')"
+  -d "$(jq -n --arg title "Doc" --arg type "markdown" --arg folderPath "myproject/specs" --arg content "$(cat ./report.md)" '{title:$title,type:$type,visibility:"public",folderPath:$folderPath,content:$content}')"
 ```
