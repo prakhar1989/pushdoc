@@ -40,6 +40,7 @@ import {
   GlobeIcon,
   InboxIcon,
   KeyIcon,
+  KeyboardIcon,
   LayersIcon,
   LockIcon,
   LogOutIcon,
@@ -56,6 +57,7 @@ import { SashayFrame } from "../components/Sashay.js";
 import { TokensDialog } from "../components/TokensDialog.js";
 import { api } from "../lib/api.js";
 import { navigate } from "../lib/router.js";
+import { hasOpenDialog, isEditableTarget } from "../lib/shortcuts.js";
 import { useTheme } from "../lib/theme.js";
 import { notify } from "../lib/toast.js";
 
@@ -73,6 +75,7 @@ const SourceViewer = lazy(() =>
 export interface DashboardPageProps {
   user: UserSummary;
   onSignOut: () => void;
+  onOpenShortcuts?: () => void;
 }
 
 type NavSelection =
@@ -157,7 +160,9 @@ export function DashboardPage(props: DashboardPageProps) {
   const [tokensOpen, setTokensOpen] = createSignal(false);
 
   let sashayHandle: SashayHandle | null = null;
+  let searchInputEl: HTMLInputElement | undefined;
   let detailRequestSeq = 0;
+  let suppressLayoutUrl = false;
 
   // Derived folder structures
   const folderById = createMemo(() => {
@@ -381,7 +386,115 @@ export function DashboardPage(props: DashboardPageProps) {
     };
     setIsMobile(mql.matches);
     mql.addEventListener("change", onMediaChange);
-    return () => mql.removeEventListener("change", onMediaChange);
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return;
+
+      // Cmd/Ctrl + K focuses search even from anywhere (unless a dialog is open)
+      if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === "k") {
+        if (hasOpenDialog()) return;
+        e.preventDefault();
+        focusSearch();
+        return;
+      }
+
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (isEditableTarget(e.target) || hasOpenDialog()) return;
+
+      if (e.key === "/") {
+        e.preventDefault();
+        focusSearch();
+        return;
+      }
+
+      const key = e.key.toLowerCase();
+
+      if (e.shiftKey) {
+        if (key === "n") {
+          e.preventDefault();
+          openNewFolderModal(
+            selectedFolder()?.depth === 1
+              ? selectedFolder()!.id
+              : (selectedFolder()?.parentId ?? null)
+          );
+        }
+        return;
+      }
+
+      if (key === "f") {
+        if (!isMobile()) {
+          e.preventDefault();
+          toggleFullWidth();
+        }
+      } else if (key === "w") {
+        e.preventDefault();
+        cyclePaneLayout();
+      } else if (key === "1") {
+        e.preventDefault();
+        if (isMobile()) {
+          setMobilePane("folders");
+        } else {
+          applySplit(DEFAULT_SPLIT);
+        }
+      } else if (key === "2") {
+        e.preventDefault();
+        if (isMobile()) {
+          setMobilePane("list");
+        } else {
+          applySplit(READER_SPLIT);
+        }
+      } else if (key === "3") {
+        e.preventDefault();
+        if (isMobile()) {
+          if (selectedSummary()) setMobilePane("preview");
+        } else {
+          applySplit(FULL_WIDTH_SPLIT);
+        }
+      } else if (key === "j" || e.key === "ArrowDown") {
+        e.preventDefault();
+        stepArtifact(1);
+      } else if (key === "k" || e.key === "ArrowUp") {
+        e.preventDefault();
+        stepArtifact(-1);
+      } else if (key === "h") {
+        e.preventDefault();
+        resetToHome();
+      } else if (key === "v") {
+        if (selectedDetail()) {
+          e.preventDefault();
+          void handleViewModeChange(viewMode() === "preview" ? "source" : "preview");
+        }
+      } else if (key === "c") {
+        const current = selectedSummary();
+        if (current) {
+          e.preventDefault();
+          void handleCopyLink(current);
+        }
+      } else if (key === "e") {
+        const current = selectedSummary();
+        if (current) {
+          e.preventDefault();
+          void handleOpenEdit(current);
+        }
+      } else if (key === "o") {
+        const current = selectedSummary();
+        if (current) {
+          e.preventDefault();
+          navigate(`/a/${current.id}`);
+        }
+      } else if (key === "n") {
+        e.preventDefault();
+        setMobileMenuOpen(false);
+        setEditing(null);
+        setFormOpen(true);
+      }
+    };
+
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      mql.removeEventListener("change", onMediaChange);
+      window.removeEventListener("keydown", onKeyDown);
+    };
   });
 
   // Load full artifact detail whenever selectedId changes
@@ -464,6 +577,79 @@ export function DashboardPage(props: DashboardPageProps) {
     } else {
       applySplit(FULL_WIDTH_SPLIT);
     }
+  }
+
+  function cyclePaneLayout() {
+    if (isMobile()) {
+      const current = mobilePane();
+      if (current === "folders") {
+        setMobilePane("list");
+      } else if (current === "list") {
+        setMobilePane(selectedSummary() ? "preview" : "folders");
+      } else {
+        setMobilePane("folders");
+      }
+      return;
+    }
+
+    if (isFullWidth()) {
+      applySplit(DEFAULT_SPLIT);
+    } else if (isTwoPane()) {
+      applySplit(FULL_WIDTH_SPLIT);
+    } else {
+      applySplit(READER_SPLIT);
+    }
+  }
+
+  function resetToHome() {
+    suppressLayoutUrl = true;
+    setSelection({ kind: "all" });
+    setSearch("");
+    setTypeFilter("all");
+    setSelectedId(null);
+    setPreviewClosed(false);
+    setLayoutCode("");
+    setMobileMenuOpen(false);
+    setMobileShareOpen(false);
+    if (isMobile()) {
+      setMobilePane("list");
+    } else {
+      sashayHandle?.reveal("preview");
+      sashayHandle?.fit(DEFAULT_SPLIT);
+    }
+    if (typeof document !== "undefined") {
+      document.title = "Pushdoc";
+    }
+    navigate("/");
+    queueMicrotask(() => {
+      suppressLayoutUrl = false;
+    });
+  }
+
+  function focusSearch() {
+    if (isMobile()) {
+      setMobilePane("list");
+    } else {
+      sashayHandle?.reveal("list");
+    }
+    queueMicrotask(() => {
+      searchInputEl?.focus();
+      searchInputEl?.select();
+    });
+  }
+
+  function stepArtifact(delta: 1 | -1) {
+    const list = filteredArtifacts();
+    if (list.length === 0) return;
+    const currentId = selectedId();
+    const idx = currentId ? list.findIndex((a) => a.id === currentId) : -1;
+    let nextIdx: number;
+    if (idx === -1) {
+      nextIdx = delta === 1 ? 0 : list.length - 1;
+    } else {
+      nextIdx = (idx + delta + list.length) % list.length;
+    }
+    selectArtifact(list[nextIdx]);
   }
 
   async function handleViewModeChange(next: "preview" | "source") {
@@ -1044,11 +1230,19 @@ export function DashboardPage(props: DashboardPageProps) {
           <div class="relative w-full">
             <SearchIcon class="w-3.5 h-3.5 text-[var(--text-muted)] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
+              ref={(el) => {
+                searchInputEl = el;
+              }}
               type="search"
               class="art-input h-9 md:h-8 pl-8 text-sm md:text-xs"
-              placeholder="Filter artifacts by title or folder..."
+              placeholder="Filter artifacts by title or folder... (/)"
               value={search()}
               onInput={(e) => setSearch(e.currentTarget.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Escape") {
+                  e.currentTarget.blur();
+                }
+              }}
             />
           </div>
         </div>
@@ -1257,31 +1451,6 @@ export function DashboardPage(props: DashboardPageProps) {
                 when={detail().type === "html"}
                 fallback={
                   <div class="max-w-[48rem] w-full mx-auto px-5 md:px-9 py-6 md:py-10 min-w-0">
-                    <div class="mb-5 md:mb-6 pb-3.5 md:pb-4 border-b border-[var(--border)] flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--text-muted)]">
-                      <div class="flex items-center gap-2 min-w-0">
-                        <span class="truncate">
-                          {detail().authorName
-                            ? `Published by ${detail().authorName}`
-                            : "Published artifact"}
-                        </span>
-                        <Show when={detail().folderPath}>
-                          {(fp) => (
-                            <span class="inline-flex items-center gap-1 font-mono px-1.5 py-0.5 rounded bg-[var(--bg-subtle)] text-[var(--text-secondary)] shrink-0">
-                              <FolderIcon class="w-3 h-3" />
-                              <span>{fp()}</span>
-                            </span>
-                          )}
-                        </Show>
-                      </div>
-                      <div class="flex items-center gap-2 font-mono text-[11px]">
-                        <span>/a/{detail().id}</span>
-                        <span>·</span>
-                        <span>{formatBytes(detail().sizeBytes)}</span>
-                        <span>·</span>
-                        <span>{formatRelativeTime(detail().updatedAt)}</span>
-                      </div>
-                    </div>
-
                     <Loading
                       fallback={
                         <div class="space-y-3 py-4">
@@ -1413,8 +1582,9 @@ export function DashboardPage(props: DashboardPageProps) {
               </div>
 
               <div class="flex items-center justify-between gap-2 pt-0.5">
-                <span class="font-mono text-[10.5px] text-[var(--text-muted)]">
-                  {formatBytes(item().sizeBytes)} ·{" "}
+                <span class="font-mono text-[10.5px] text-[var(--text-muted)] truncate">
+                  {item().authorName ? `${item().authorName} · ` : ""}
+                  {formatBytes(item().sizeBytes)} · Updated{" "}
                   {formatRelativeTime(item().updatedAt)}
                 </span>
                 <div class="flex items-center gap-1">
@@ -1462,23 +1632,20 @@ export function DashboardPage(props: DashboardPageProps) {
       {/* Slim Direction A Dark Ink Workspace Header */}
       <header class="art-sash-header shrink-0 h-12 px-3 sm:px-4 flex items-center justify-between gap-2 z-30 relative">
         <div class="flex items-center gap-2.5 min-w-0">
-          <button
-            type="button"
+          <a
+            href="/"
             class="flex items-center gap-2 text-inherit font-semibold tracking-tight bg-transparent border-0 p-0 cursor-pointer hover:opacity-90 shrink-0"
-            onClick={() => {
-              setSelection({ kind: "all" });
-              if (isMobile()) {
-                setMobilePane("list");
-              } else {
-                applySplit(DEFAULT_SPLIT);
-              }
+            title="Home (H)"
+            onClick={(e) => {
+              e.preventDefault();
+              resetToHome();
             }}
           >
             <LogoIcon class="w-5 h-5 shrink-0" />
             <span class="text-[15px] font-semibold tracking-[-0.02em]">
               pushdoc
             </span>
-          </button>
+          </a>
 
           <span class="opacity-30 hidden md:inline">/</span>
           <span class="hidden md:inline text-xs text-[#c7bfa9] truncate">
@@ -1492,6 +1659,7 @@ export function DashboardPage(props: DashboardPageProps) {
         <div class="hidden lg:flex items-center gap-1 bg-white/[0.06] p-0.5 rounded-lg border border-white/[0.08]">
           <button
             type="button"
+            title="3-Pane layout (1)"
             class={[
               "px-2 py-1 rounded-md text-[11px] font-medium cursor-pointer border-0 transition-colors",
               {
@@ -1507,6 +1675,7 @@ export function DashboardPage(props: DashboardPageProps) {
           </button>
           <button
             type="button"
+            title="Reader 2:1 layout (2)"
             class={[
               "px-2 py-1 rounded-md text-[11px] font-medium cursor-pointer border-0 transition-colors",
               {
@@ -1521,6 +1690,7 @@ export function DashboardPage(props: DashboardPageProps) {
           </button>
           <button
             type="button"
+            title="Full width reading (F or 3)"
             class={[
               "px-2 py-1 rounded-md text-[11px] font-medium cursor-pointer border-0 transition-colors",
               {
@@ -1541,6 +1711,7 @@ export function DashboardPage(props: DashboardPageProps) {
           <button
             type="button"
             class="art-sash-header-btn art-sash-header-btn-outline hidden md:inline-flex"
+            title="New folder (Shift+N)"
             onClick={() =>
               openNewFolderModal(
                 selectedFolder()?.depth === 1
@@ -1556,6 +1727,7 @@ export function DashboardPage(props: DashboardPageProps) {
           <button
             type="button"
             class="art-sash-header-btn art-sash-header-btn-cta"
+            title="Publish new artifact (N)"
             onClick={() => {
               setMobileMenuOpen(false);
               setEditing(null);
@@ -1577,10 +1749,23 @@ export function DashboardPage(props: DashboardPageProps) {
             <span class="hidden xl:inline">CLI &amp; Tokens</span>
           </button>
 
+          <Show when={props.onOpenShortcuts}>
+            <button
+              type="button"
+              class="art-sash-header-btn w-8 px-0 hidden md:inline-flex"
+              aria-label="Keyboard shortcuts"
+              title="Keyboard shortcuts (?)"
+              onClick={() => props.onOpenShortcuts?.()}
+            >
+              <KeyboardIcon class="w-3.5 h-3.5" />
+            </button>
+          </Show>
+
           <button
             type="button"
             class="art-sash-header-btn w-8 px-0 hidden md:inline-flex"
             aria-label="Toggle color theme"
+            title="Toggle color theme (T)"
             onClick={() => toggleTheme()}
           >
             {theme() === "dark" ? (
@@ -1746,7 +1931,13 @@ export function DashboardPage(props: DashboardPageProps) {
               onHandle={(h) => {
                 sashayHandle = h;
               }}
-              onChange={(code) => setLayoutCode(code)}
+              onChange={(code) => {
+                if (suppressLayoutUrl) {
+                  setLayoutCode("");
+                  return;
+                }
+                setLayoutCode(code);
+              }}
               onClose={(id) => {
                 if (id === "preview") setPreviewClosed(true);
               }}
@@ -1871,8 +2062,8 @@ export function DashboardPage(props: DashboardPageProps) {
                               class="art-btn art-btn-ghost art-btn-sm w-7 h-7 px-0 shrink-0"
                               title={
                                 isFullWidth()
-                                  ? "Restore sidebars"
-                                  : "Collapse both sidebars for full-width reading"
+                                  ? "Restore sidebars (F)"
+                                  : "Collapse both sidebars for full-width reading (F)"
                               }
                               aria-label={
                                 isFullWidth()

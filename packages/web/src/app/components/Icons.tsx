@@ -472,4 +472,41 @@ export function MinimizeIcon(props: { class?: string }) {
   );
 }
 
+export function KeyboardIcon(props: { class?: string }) {
+  return (
+    <svg
+      class={props.class || "w-3.5 h-3.5"}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.8"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+      aria-hidden="true"
+    >
+      <rect x="2" y="5" width="20" height="14" rx="2" />
+      <path d="M6 9h.01M10 9h.01M14 9h.01M18 9h.01M6 13h.01M10 13h.01M14 13h.01M18 13h.01M8 16h8" />
+    </svg>
+  );
+}
+
+export function InfoIcon(props: { class?: string }) {
+  return (
+    <svg
+      class={props.class || "w-3.5 h-3.5"}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.8"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+      aria-hidden="true"
+    >
+      <circle cx="12" cy="12" r="10" />
+      <path d="M12 16v-4" />
+      <path d="M12 8h.01" />
+    </svg>
+  );
+}
+
 

@@ -1,5 +1,11 @@
 import { Loading, Show, createEffect, createSignal, lazy, onSettled } from "solid-js";
 import {
+  Popover,
+  PopoverContent,
+  PopoverTitle,
+  PopoverTrigger,
+} from "@ui-sdk/solid/popover";
+import {
   SegmentedControl,
   SegmentedControlIndicator,
   SegmentedControlItem,
@@ -18,6 +24,8 @@ import {
   ExternalLinkIcon,
   GitHubIcon,
   GlobeIcon,
+  InfoIcon,
+  KeyboardIcon,
   LockIcon,
   LogoIcon,
   MoonIcon,
@@ -35,6 +43,7 @@ import {
   whenIdle,
 } from "../lib/data.js";
 import { navigate } from "../lib/router.js";
+import { hasOpenDialog, isEditableTarget } from "../lib/shortcuts.js";
 import { useTheme } from "../lib/theme.js";
 import { notify } from "../lib/toast.js";
 
@@ -57,6 +66,7 @@ export interface ArtifactViewerPageProps {
   artifactId: string;
   user: UserSummary | null;
   providers: AuthProviders;
+  onOpenShortcuts?: () => void;
 }
 
 export function ArtifactViewerPage(props: ArtifactViewerPageProps) {
@@ -133,7 +143,37 @@ export function ArtifactViewerPage(props: ArtifactViewerPageProps) {
     }
   }
 
-  onSettled(() => () => cancelIdlePreload?.());
+  onSettled(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return;
+      if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
+      if (isEditableTarget(e.target) || hasOpenDialog()) return;
+
+      const key = e.key.toLowerCase();
+      if (key === "h") {
+        e.preventDefault();
+        navigate("/");
+      } else if (key === "v" && artifact()) {
+        e.preventDefault();
+        void handleViewModeChange(viewMode() === "preview" ? "source" : "preview");
+      } else if (key === "c" && artifact()) {
+        e.preventDefault();
+        void handleCopyUrl();
+      } else if (key === "e" && artifact()?.isOwner) {
+        e.preventDefault();
+        void handleOpenEdit();
+      } else if (key === "o" && artifact()?.rawUrl) {
+        e.preventDefault();
+        window.open(artifact()!.rawUrl, "_blank", "noopener,noreferrer");
+      }
+    };
+
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      cancelIdlePreload?.();
+    };
+  });
 
   createEffect(
     () => props.artifactId,
@@ -216,6 +256,74 @@ export function ArtifactViewerPage(props: ArtifactViewerPageProps) {
     } catch {
       notify("Failed to delete artifact");
     }
+  }
+
+  function renderMetadataPopover(a: () => ArtifactDetail, triggerClass: string) {
+    return (
+      <Popover>
+        <PopoverTrigger
+          class={triggerClass}
+          aria-label="Artifact metadata"
+          title="Metadata"
+        >
+          <InfoIcon />
+        </PopoverTrigger>
+        <PopoverContent
+          class="art-popover-content"
+          side="bottom"
+          align="end"
+          sideOffset={8}
+        >
+          <PopoverTitle class="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)] mb-2.5">
+            Metadata
+          </PopoverTitle>
+          <dl class="space-y-1.5 text-xs">
+            <Show when={a().authorName}>
+              {(name) => (
+                <div class="flex items-center justify-between gap-3">
+                  <dt class="text-[var(--text-muted)]">Author</dt>
+                  <dd class="text-[var(--text)] truncate">{name()}</dd>
+                </div>
+              )}
+            </Show>
+            <div class="flex items-center justify-between gap-3">
+              <dt class="text-[var(--text-muted)]">Path</dt>
+              <dd class="font-mono text-[11px] text-[var(--text-secondary)] truncate">
+                /a/{a().id}
+              </dd>
+            </div>
+            <Show when={a().folderPath}>
+              {(fp) => (
+                <div class="flex items-center justify-between gap-3">
+                  <dt class="text-[var(--text-muted)]">Folder</dt>
+                  <dd class="font-mono text-[11px] text-[var(--text-secondary)] truncate">
+                    {fp()}
+                  </dd>
+                </div>
+              )}
+            </Show>
+            <div class="flex items-center justify-between gap-3">
+              <dt class="text-[var(--text-muted)]">Size</dt>
+              <dd class="font-mono text-[11px] text-[var(--text-secondary)]">
+                {formatBytes(a().sizeBytes)}
+              </dd>
+            </div>
+            <div class="flex items-center justify-between gap-3">
+              <dt class="text-[var(--text-muted)]">Updated</dt>
+              <dd class="text-[var(--text-secondary)]">
+                {formatRelativeTime(a().updatedAt)}
+              </dd>
+            </div>
+            <div class="flex items-center justify-between gap-3">
+              <dt class="text-[var(--text-muted)]">Created</dt>
+              <dd class="text-[var(--text-secondary)]">
+                {formatRelativeTime(a().createdAt)}
+              </dd>
+            </div>
+          </dl>
+        </PopoverContent>
+      </Popover>
+    );
   }
 
   return (
@@ -332,6 +440,7 @@ export function ArtifactViewerPage(props: ArtifactViewerPageProps) {
                         <SwitchThumb class="art-switch-thumb" />
                       </Switch>
                     </label>
+                    {renderMetadataPopover(a, "hidden sm:inline-flex art-btn art-btn-ghost art-btn-sm")}
                     <button
                       type="button"
                       class="hidden sm:inline-flex art-btn art-btn-ghost art-btn-sm"
@@ -378,10 +487,23 @@ export function ArtifactViewerPage(props: ArtifactViewerPageProps) {
               )}
             </Show>
 
+            <Show when={props.onOpenShortcuts}>
+              <button
+                type="button"
+                class="hidden sm:inline-flex art-btn art-btn-ghost art-btn-sm w-9 px-0 sm:w-auto sm:px-[0.65rem]"
+                aria-label="Keyboard shortcuts"
+                title="Keyboard shortcuts (?)"
+                onClick={() => props.onOpenShortcuts?.()}
+              >
+                <KeyboardIcon class="w-4 h-4" />
+              </button>
+            </Show>
+
             <button
               type="button"
               class="art-btn art-btn-ghost art-btn-sm w-9 px-0 sm:w-auto sm:px-[0.65rem]"
               aria-label="Toggle theme"
+              title="Toggle theme (T)"
               onClick={() => toggleTheme()}
             >
               {theme() === "dark" ? <SunIcon /> : <MoonIcon />}
@@ -436,6 +558,7 @@ export function ArtifactViewerPage(props: ArtifactViewerPageProps) {
                       <SwitchThumb class="art-switch-thumb" />
                     </Switch>
                   </label>
+                  {renderMetadataPopover(a, "art-btn art-btn-ghost art-btn-sm w-9 px-0")}
                   <button
                     type="button"
                     class="art-btn art-btn-ghost art-btn-sm w-9 px-0"
@@ -533,16 +656,6 @@ export function ArtifactViewerPage(props: ArtifactViewerPageProps) {
                 when={a().type === "html"}
                 fallback={
                   <div class="max-w-[48rem] w-full mx-auto px-5 sm:px-8 py-10 sm:py-14">
-                    <div class="mb-8 pb-5 border-b border-[var(--border)] flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--text-muted)]">
-                      <span>
-                        {a().authorName ? `Published by ${a().authorName}` : "Published artifact"}
-                      </span>
-                      <div class="flex items-center gap-2 font-mono">
-                        <span>{formatBytes(a().sizeBytes)}</span>
-                        <span>·</span>
-                        <span>Updated {formatRelativeTime(a().updatedAt)}</span>
-                      </div>
-                    </div>
                     <Loading
                       fallback={
                         <div class="space-y-3 py-4">
