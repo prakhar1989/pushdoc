@@ -422,6 +422,8 @@
   font-size: 1.03rem;
   line-height: 1.75;
   color: var(--text);
+  min-width: 0;
+  overflow-wrap: break-word;
 }
 
 .art-prose h1,
@@ -661,6 +663,12 @@
 
   .art-prose h1 {
     font-size: 1.75rem;
+  }
+
+  .art-prose table {
+    display: block;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
   }
 }
 

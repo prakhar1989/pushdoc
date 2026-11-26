@@ -27,9 +27,11 @@ import { AgentOnboardingCard } from "../components/AgentOnboardingCard.js";
 import { ArtifactFormDialog } from "../components/ArtifactFormDialog.js";
 import { FolderDialog } from "../components/FolderDialog.js";
 import {
+  ArrowLeftIcon,
   CheckIcon,
   ChevronDownIcon,
   ChevronRightIcon,
+  CloseIcon,
   CopyIcon,
   EditIcon,
   ExternalLinkIcon,
@@ -79,6 +81,8 @@ type NavSelection =
   | { kind: "public" }
   | { kind: "folder"; folderId: string };
 
+type MobilePane = "folders" | "list" | "preview";
+
 const DEFAULT_SPLIT: number[] = [0.2, 0.5];
 const READER_SPLIT: number[] = [0, 0.333];
 const FULL_WIDTH_SPLIT: number[] = [0, 0];
@@ -95,9 +99,13 @@ function readInitialQuery() {
   };
 }
 
+function readIsMobile(): boolean {
+  if (typeof window === "undefined") return false;
+  return window.matchMedia("(max-width: 767px)").matches;
+}
+
 function isFullWidthCode(code: string): boolean {
   if (!code) return false;
-  // In Sashay, `00` (or `00.x`) means dividers 0 and 1 are both at 0 => both sidebars collapsed
   const head = code.split(".")[0] ?? "";
   return head === "00" || head.endsWith("-00") || head === "2-";
 }
@@ -111,6 +119,13 @@ function isReaderTwoPaneCode(code: string): boolean {
 export function DashboardPage(props: DashboardPageProps) {
   const { theme, toggleTheme } = useTheme();
   const initialQuery = readInitialQuery();
+
+  const [isMobile, setIsMobile] = createSignal(readIsMobile());
+  const [mobilePane, setMobilePane] = createSignal<MobilePane>(
+    initialQuery.doc ? "preview" : "list"
+  );
+  const [mobileMenuOpen, setMobileMenuOpen] = createSignal(false);
+  const [mobileShareOpen, setMobileShareOpen] = createSignal(false);
 
   const [artifacts, setArtifacts] = createSignal<ArtifactSummary[]>([]);
   const [folders, setFolders] = createSignal<FolderSummary[]>([]);
@@ -173,7 +188,6 @@ export function DashboardPage(props: DashboardPageProps) {
     return folderById().get(sel.folderId) ?? null;
   });
 
-  // Live artifact counts computed client-side so moves/deletes stay instantaneously in sync
   const unfiledCount = createMemo(
     () => artifacts().filter((a) => !a.folderId).length
   );
@@ -302,7 +316,7 @@ export function DashboardPage(props: DashboardPageProps) {
     const docId = selectedId();
     if (docId && !previewClosed()) params.set("doc", docId);
     const code = layoutCode();
-    if (code) params.set("layout", code);
+    if (code && !isMobile()) params.set("layout", code);
     const qs = params.toString();
     const nextUrl = qs ? `/?${qs}` : "/";
     if (`${window.location.pathname}${window.location.search}` !== nextUrl) {
@@ -320,14 +334,12 @@ export function DashboardPage(props: DashboardPageProps) {
       setArtifacts(artRes.artifacts);
       setFolders(folderRes.folders);
 
-      // Expand all root folders by default
       const exp: Record<string, boolean> = {};
       for (const f of folderRes.folders) {
         if (f.depth === 1) exp[f.id] = true;
       }
       setExpandedProjects(exp);
 
-      // Apply initial ?folder= query param if present
       if (initialQuery.folder) {
         const match = folderRes.folders.find(
           (f) => f.path.toLowerCase() === initialQuery.folder.toLowerCase()
@@ -337,7 +349,6 @@ export function DashboardPage(props: DashboardPageProps) {
         }
       }
 
-      // Pick initial selected artifact
       const existingSelected = selectedId();
       if (
         existingSelected &&
@@ -358,6 +369,19 @@ export function DashboardPage(props: DashboardPageProps) {
 
   onSettled(() => {
     void loadWorkspace();
+
+    if (typeof window === "undefined") return;
+    const mql = window.matchMedia("(max-width: 767px)");
+    const onMediaChange = (e: MediaQueryListEvent) => {
+      setIsMobile(e.matches);
+      if (!e.matches) {
+        setMobileMenuOpen(false);
+        setMobileShareOpen(false);
+      }
+    };
+    setIsMobile(mql.matches);
+    mql.addEventListener("change", onMediaChange);
+    return () => mql.removeEventListener("change", onMediaChange);
   });
 
   // Load full artifact detail whenever selectedId changes
@@ -395,19 +419,37 @@ export function DashboardPage(props: DashboardPageProps) {
     }
   );
 
-  // Sync URL when selection or layout changes
   createEffect(
-    () => ({ sel: selection(), code: layoutCode(), closed: previewClosed() }),
+    () => ({
+      sel: selection(),
+      code: layoutCode(),
+      closed: previewClosed(),
+      mobile: isMobile(),
+    }),
     () => {
       syncUrl();
     },
     { defer: true }
   );
 
+  function selectNav(next: NavSelection) {
+    setSelection(next);
+    if (isMobile()) {
+      setMobilePane("list");
+    } else {
+      sashayHandle?.reveal("list");
+    }
+  }
+
   function selectArtifact(item: ArtifactSummary) {
     setSelectedId(item.id);
     setPreviewClosed(false);
-    sashayHandle?.reveal("preview");
+    setMobileShareOpen(false);
+    if (isMobile()) {
+      setMobilePane("preview");
+    } else {
+      sashayHandle?.reveal("preview");
+    }
   }
 
   function applySplit(fractions: number[]) {
@@ -520,6 +562,7 @@ export function DashboardPage(props: DashboardPageProps) {
   }
 
   async function handleOpenEdit(item: ArtifactSummary) {
+    setMobileShareOpen(false);
     try {
       const detail = await api.getArtifact(item.id, { includeContent: true });
       setEditing(detail);
@@ -531,12 +574,14 @@ export function DashboardPage(props: DashboardPageProps) {
 
   async function handleDeleteArtifact(item: ArtifactSummary) {
     if (!window.confirm(`Delete "${item.title}" permanently?`)) return;
+    setMobileShareOpen(false);
     try {
       await api.deleteArtifact(item.id);
       const remaining = artifacts().filter((a) => a.id !== item.id);
       setArtifacts(remaining);
       if (selectedId() === item.id) {
         setSelectedId(remaining[0]?.id ?? null);
+        if (isMobile()) setMobilePane("list");
       }
       notify("Artifact deleted");
     } catch {
@@ -578,11 +623,11 @@ export function DashboardPage(props: DashboardPageProps) {
   }
 
   function openNewFolderModal(parentId: string | null) {
+    setMobileMenuOpen(false);
     setFolderDialogParentId(parentId);
     setFolderDialogOpen(true);
   }
 
-  // Helper for Pane 3 bottom bar 2-step folder picker
   const selectedArtifactRootFolderId = createMemo(() => {
     const detail = selectedDetail();
     if (!detail?.folderId) return "";
@@ -614,17 +659,819 @@ export function DashboardPage(props: DashboardPageProps) {
     };
   });
 
+  // ---------------------------------------------------------------------------
+  // Shared pane builders (reused identically by desktop Sashay & mobile drill-down)
+  // ---------------------------------------------------------------------------
+
+  function renderFoldersTree() {
+    return (
+      <div class="flex-1 overflow-y-auto art-thin-scroll p-3 space-y-4">
+        {/* Smart Views */}
+        <div class="space-y-0.5">
+          <div class="px-2 pb-1 text-[10.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+            Views
+          </div>
+
+          <button
+            type="button"
+            class={[
+              "w-full px-2.5 py-2 md:py-1.5 rounded-md flex items-center justify-between gap-2 text-sm md:text-xs border-0 cursor-pointer text-left transition-colors",
+              {
+                "bg-[var(--surface)] text-[var(--text)] font-semibold shadow-[var(--shadow-sm)]":
+                  selection().kind === "all",
+                "bg-transparent text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)]":
+                  selection().kind !== "all",
+              },
+            ]}
+            onClick={() => selectNav({ kind: "all" })}
+          >
+            <span class="flex items-center gap-2 truncate">
+              <LayersIcon class="w-3.5 h-3.5 opacity-75 shrink-0" />
+              <span class="truncate">All Docs</span>
+            </span>
+            <span class="font-mono text-[11px] text-[var(--text-muted)]">
+              {artifacts().length}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            class={[
+              "w-full px-2.5 py-2 md:py-1.5 rounded-md flex items-center justify-between gap-2 text-sm md:text-xs border-0 cursor-pointer text-left transition-colors",
+              {
+                "bg-[var(--surface)] text-[var(--text)] font-semibold shadow-[var(--shadow-sm)]":
+                  selection().kind === "unfiled",
+                "bg-transparent text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)]":
+                  selection().kind !== "unfiled",
+              },
+            ]}
+            onClick={() => selectNav({ kind: "unfiled" })}
+          >
+            <span class="flex items-center gap-2 truncate">
+              <InboxIcon class="w-3.5 h-3.5 opacity-75 shrink-0" />
+              <span class="truncate">Unfiled</span>
+            </span>
+            <span
+              class={[
+                "font-mono text-[11px] px-1.5 py-0.5 rounded",
+                {
+                  "bg-[var(--accent-soft)] text-[var(--accent)] font-medium":
+                    unfiledCount() > 0,
+                  "text-[var(--text-muted)]": unfiledCount() === 0,
+                },
+              ]}
+            >
+              {unfiledCount()}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            class={[
+              "w-full px-2.5 py-2 md:py-1.5 rounded-md flex items-center justify-between gap-2 text-sm md:text-xs border-0 cursor-pointer text-left transition-colors",
+              {
+                "bg-[var(--surface)] text-[var(--text)] font-semibold shadow-[var(--shadow-sm)]":
+                  selection().kind === "public",
+                "bg-transparent text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)]":
+                  selection().kind !== "public",
+              },
+            ]}
+            onClick={() => selectNav({ kind: "public" })}
+          >
+            <span class="flex items-center gap-2 truncate">
+              <GlobeIcon class="w-3.5 h-3.5 text-[var(--success)] shrink-0" />
+              <span class="truncate">Unlisted Links</span>
+            </span>
+            <span class="font-mono text-[11px] text-[var(--text-muted)]">
+              {publicCount()}
+            </span>
+          </button>
+        </div>
+
+        <div class="border-t border-[var(--border)]" />
+
+        {/* Projects & Nested Subfolders (max depth n = 2) */}
+        <div class="space-y-1">
+          <div class="flex items-center justify-between px-2 pb-1">
+            <span class="text-[10.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+              Projects · n = 2
+            </span>
+            <button
+              type="button"
+              class="text-xs md:text-[11px] font-medium text-[var(--accent)] hover:underline bg-transparent border-0 p-0 cursor-pointer"
+              onClick={() => openNewFolderModal(null)}
+            >
+              + New
+            </button>
+          </div>
+
+          <Show
+            when={rootFolders().length > 0}
+            fallback={
+              <div class="rounded-lg border border-dashed border-[var(--border-strong)] p-3.5 text-center space-y-2.5">
+                <p class="text-xs text-[var(--text-secondary)] leading-relaxed m-0">
+                  Organize agent docs into projects and subfolders.
+                </p>
+                <button
+                  type="button"
+                  class="art-btn art-btn-sm w-full"
+                  onClick={() => openNewFolderModal(null)}
+                >
+                  <FolderPlusIcon class="w-3.5 h-3.5" />
+                  <span>New project folder</span>
+                </button>
+              </div>
+            }
+          >
+            <For each={rootFolders()}>
+              {(project) => {
+                const isExpanded = () => expandedProjects()[project.id] ?? true;
+                const isProjectSelected = () =>
+                  selection().kind === "folder" &&
+                  (selection() as { kind: "folder"; folderId: string })
+                    .folderId === project.id;
+                const children = () =>
+                  subfoldersByParent().get(project.id) ?? [];
+
+                return (
+                  <div class="space-y-0.5">
+                    <div
+                      class={[
+                        "group flex items-center gap-1 px-1.5 py-1.5 md:py-1 rounded-md transition-colors",
+                        {
+                          "bg-[var(--surface)] shadow-[var(--shadow-sm)]":
+                            isProjectSelected(),
+                          "hover:bg-[var(--surface-hover)]":
+                            !isProjectSelected(),
+                        },
+                      ]}
+                    >
+                      <button
+                        type="button"
+                        class="w-5 h-5 md:w-4 md:h-4 flex items-center justify-center bg-transparent border-0 p-0 cursor-pointer text-[var(--text-muted)] shrink-0"
+                        aria-label={`Toggle ${project.name}`}
+                        onClick={() =>
+                          setExpandedProjects((prev) => ({
+                            ...prev,
+                            [project.id]: !isExpanded(),
+                          }))
+                        }
+                      >
+                        {isExpanded() ? (
+                          <ChevronDownIcon />
+                        ) : (
+                          <ChevronRightIcon />
+                        )}
+                      </button>
+
+                      <button
+                        type="button"
+                        class={[
+                          "flex-1 min-w-0 flex items-center gap-2 bg-transparent border-0 p-0 cursor-pointer text-left text-sm md:text-[12.5px]",
+                          {
+                            "font-semibold text-[var(--text)]":
+                              isProjectSelected(),
+                            "font-medium text-[var(--text)]":
+                              !isProjectSelected(),
+                          },
+                        ]}
+                        onClick={() =>
+                          selectNav({ kind: "folder", folderId: project.id })
+                        }
+                      >
+                        <span
+                          class="w-2 h-2 rounded-full shrink-0"
+                          style={{
+                            background: project.color || "var(--accent)",
+                          }}
+                        />
+                        <span class="truncate">{project.name}</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        class="md:opacity-0 md:group-hover:opacity-100 focus:opacity-100 w-6 h-6 md:w-5 md:h-5 rounded flex items-center justify-center bg-transparent border-0 cursor-pointer text-[var(--text-muted)] hover:text-[var(--text)] transition-opacity"
+                        title={`Add subfolder inside ${project.name}`}
+                        aria-label={`Add subfolder inside ${project.name}`}
+                        onClick={() => openNewFolderModal(project.id)}
+                      >
+                        <PlusIcon class="w-3.5 h-3.5 md:w-3 md:h-3" />
+                      </button>
+
+                      <button
+                        type="button"
+                        class="md:opacity-0 md:group-hover:opacity-100 focus:opacity-100 w-6 h-6 md:w-5 md:h-5 rounded flex items-center justify-center bg-transparent border-0 cursor-pointer text-[var(--text-muted)] hover:text-[var(--danger)] transition-opacity"
+                        title={`Delete ${project.name}`}
+                        aria-label={`Delete ${project.name}`}
+                        onClick={() => void handleDeleteFolder(project)}
+                      >
+                        <TrashIcon class="w-3.5 h-3.5 md:w-3 md:h-3" />
+                      </button>
+
+                      <span class="font-mono text-[11px] text-[var(--text-muted)] pr-0.5 shrink-0">
+                        {folderCounts().total.get(project.id) ?? 0}
+                      </span>
+                    </div>
+
+                    <Show when={isExpanded() && children().length > 0}>
+                      <div class="pl-4 ml-3 border-l border-[var(--border)] space-y-0.5">
+                        <For each={children()}>
+                          {(sub) => {
+                            const isSubSelected = () =>
+                              selection().kind === "folder" &&
+                              (
+                                selection() as {
+                                  kind: "folder";
+                                  folderId: string;
+                                }
+                              ).folderId === sub.id;
+
+                            return (
+                              <div
+                                class={[
+                                  "group flex items-center justify-between gap-1 px-2 py-1.5 md:py-1 rounded-md transition-colors",
+                                  {
+                                    "bg-[var(--surface)] shadow-[var(--shadow-sm)]":
+                                      isSubSelected(),
+                                    "hover:bg-[var(--surface-hover)]":
+                                      !isSubSelected(),
+                                  },
+                                ]}
+                              >
+                                <button
+                                  type="button"
+                                  class={[
+                                    "flex-1 min-w-0 text-left text-[13px] md:text-[12px] bg-transparent border-0 p-0 cursor-pointer truncate",
+                                    {
+                                      "font-semibold text-[var(--text)]":
+                                        isSubSelected(),
+                                      "text-[var(--text-secondary)]":
+                                        !isSubSelected(),
+                                    },
+                                  ]}
+                                  onClick={() =>
+                                    selectNav({
+                                      kind: "folder",
+                                      folderId: sub.id,
+                                    })
+                                  }
+                                >
+                                  {sub.name}
+                                </button>
+
+                                <button
+                                  type="button"
+                                  class="md:opacity-0 md:group-hover:opacity-100 focus:opacity-100 w-5 h-5 md:w-4 md:h-4 rounded flex items-center justify-center bg-transparent border-0 cursor-pointer text-[var(--text-muted)] hover:text-[var(--danger)] transition-opacity"
+                                  title={`Delete ${sub.path}`}
+                                  aria-label={`Delete ${sub.path}`}
+                                  onClick={() => void handleDeleteFolder(sub)}
+                                >
+                                  <TrashIcon class="w-3 h-3" />
+                                </button>
+
+                                <span class="font-mono text-[10.5px] text-[var(--text-muted)] shrink-0">
+                                  {folderCounts().direct.get(sub.id) ?? 0}
+                                </span>
+                              </div>
+                            );
+                          }}
+                        </For>
+                      </div>
+                    </Show>
+                  </div>
+                );
+              }}
+            </For>
+          </Show>
+        </div>
+
+        {/* Inline CLI helper card on mobile Folders view */}
+        <Show when={isMobile()}>
+          <div class="pt-2">
+            <div class="rounded-lg border border-[var(--border)] bg-[var(--surface)] p-3 space-y-2">
+              <div class="flex items-center justify-between gap-2">
+                <span class="text-[10.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                  Push via CLI
+                </span>
+                <button
+                  type="button"
+                  class="art-btn art-btn-sm h-7 px-2.5 text-xs"
+                  onClick={() => void handleCopyCli()}
+                >
+                  {cliCopied() ? (
+                    <CheckIcon class="w-3 h-3" />
+                  ) : (
+                    <CopyIcon class="w-3 h-3" />
+                  )}
+                  <span>{cliCopied() ? "Copied" : "Copy"}</span>
+                </button>
+              </div>
+              <pre class="m-0 p-2 rounded bg-[var(--bg-subtle)] border border-[var(--border)] font-mono text-[11px] overflow-x-auto text-[var(--text)]">
+                <code>{cliSnippet()}</code>
+              </pre>
+            </div>
+          </div>
+        </Show>
+      </div>
+    );
+  }
+
+  function renderArtifactsList() {
+    return (
+      <>
+        <div class="shrink-0 p-3 border-b border-[var(--border)] space-y-2">
+          <div class="flex items-center justify-between gap-2">
+            <div class="min-w-0">
+              <div class="flex items-center gap-1.5">
+                <h2 class="text-sm font-semibold truncate m-0">
+                  {activeListTitle()}
+                </h2>
+                <span class="font-mono text-[10.5px] px-1.5 py-0.5 rounded bg-[var(--bg-subtle)] text-[var(--text-muted)]">
+                  {filteredArtifacts().length}
+                </span>
+              </div>
+              <div class="text-[11px] font-mono text-[var(--text-muted)] truncate mt-0.5">
+                {activeListSubtitle()}
+              </div>
+            </div>
+
+            <div class="flex items-center gap-1.5 shrink-0">
+              <SegmentedControl
+                class="art-segmented"
+                value={typeFilter()}
+                onValueChange={(val) => {
+                  if (val === "all" || val === "markdown" || val === "html") {
+                    setTypeFilter(val);
+                  }
+                }}
+              >
+                <SegmentedControlIndicator class="art-segmented-indicator" />
+                <SegmentedControlItem
+                  value="all"
+                  class="art-segmented-item px-2 text-[11px]"
+                >
+                  All
+                </SegmentedControlItem>
+                <SegmentedControlItem
+                  value="markdown"
+                  class="art-segmented-item px-2 text-[11px]"
+                >
+                  MD
+                </SegmentedControlItem>
+                <SegmentedControlItem
+                  value="html"
+                  class="art-segmented-item px-2 text-[11px]"
+                >
+                  HTML
+                </SegmentedControlItem>
+              </SegmentedControl>
+
+              <Show when={!isMobile() && previewClosed() && selectedSummary()}>
+                <button
+                  type="button"
+                  class="art-btn art-btn-sm h-7 px-2 text-[11px]"
+                  onClick={() => {
+                    setPreviewClosed(false);
+                    sashayHandle?.reveal("preview");
+                  }}
+                >
+                  Preview →
+                </button>
+              </Show>
+            </div>
+          </div>
+
+          <div class="relative w-full">
+            <SearchIcon class="w-3.5 h-3.5 text-[var(--text-muted)] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="search"
+              class="art-input h-9 md:h-8 pl-8 text-sm md:text-xs"
+              placeholder="Filter artifacts by title or folder..."
+              value={search()}
+              onInput={(e) => setSearch(e.currentTarget.value)}
+            />
+          </div>
+        </div>
+
+        <div class="flex-1 overflow-y-auto art-thin-scroll">
+          <Show
+            when={!loading()}
+            fallback={
+              <div class="p-3 space-y-2.5">
+                <div class="h-16 rounded-lg bg-[var(--surface)] border border-[var(--border)] animate-pulse" />
+                <div class="h-16 rounded-lg bg-[var(--surface)] border border-[var(--border)] animate-pulse" />
+                <div class="h-16 rounded-lg bg-[var(--surface)] border border-[var(--border)] animate-pulse" />
+              </div>
+            }
+          >
+            <Show
+              when={filteredArtifacts().length > 0}
+              fallback={
+                <div class="p-6 text-center space-y-3">
+                  <div class="space-y-1">
+                    <div class="text-sm font-medium text-[var(--text)]">
+                      {artifacts().length === 0
+                        ? "No artifacts published yet"
+                        : "No matching artifacts"}
+                    </div>
+                    <p class="text-xs text-[var(--text-secondary)] m-0">
+                      {artifacts().length === 0
+                        ? "Publish HTML or Markdown from the web UI or connect your coding agent."
+                        : "Try a different filter or push a doc into this folder."}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    class="art-btn art-btn-primary art-btn-sm"
+                    onClick={() => {
+                      setEditing(null);
+                      setFormOpen(true);
+                    }}
+                  >
+                    <PlusIcon class="w-3.5 h-3.5" />
+                    <span>Publish artifact</span>
+                  </button>
+                </div>
+              }
+            >
+              <div class="divide-y divide-[var(--border)]">
+                <For each={filteredArtifacts()}>
+                  {(item) => {
+                    const isSelected = () => selectedId() === item.id;
+                    return (
+                      <div
+                        role="button"
+                        tabindex={0}
+                        class={[
+                          "group px-3.5 py-3 cursor-pointer transition-colors border-l-[3px]",
+                          {
+                            "bg-[var(--surface)] border-l-[#e85a40] dark:border-l-[#f2b65a]":
+                              isSelected() && !isMobile(),
+                            "border-l-transparent hover:bg-[var(--surface-hover)]":
+                              !isSelected() || isMobile(),
+                          },
+                        ]}
+                        onClick={() => selectArtifact(item)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" || e.key === " ") {
+                            e.preventDefault();
+                            selectArtifact(item);
+                          }
+                        }}
+                      >
+                        <div class="flex items-start justify-between gap-2">
+                          <div class="flex items-center gap-1.5 min-w-0">
+                            <span
+                              class={[
+                                "shrink-0 font-mono text-[9.5px] font-semibold uppercase px-1.5 py-0.5 rounded border",
+                                {
+                                  "border-[var(--accent)]/30 bg-[var(--accent-soft)] text-[var(--accent)]":
+                                    item.type === "html",
+                                  "border-[var(--border-strong)] bg-[var(--bg-subtle)] text-[var(--text-secondary)]":
+                                    item.type === "markdown",
+                                },
+                              ]}
+                            >
+                              {item.type === "html" ? "HTML" : "MD"}
+                            </span>
+                            <span class="text-[14px] md:text-[13px] font-semibold text-[var(--text)] truncate">
+                              {item.title}
+                            </span>
+                          </div>
+                          <span class="shrink-0 font-mono text-[11px] md:text-[10.5px] text-[var(--text-muted)]">
+                            {formatRelativeTime(item.updatedAt)}
+                          </span>
+                        </div>
+
+                        <div class="mt-2 flex items-center justify-between gap-2 text-[11.5px] md:text-[11px]">
+                          <div class="flex items-center gap-1.5 min-w-0 font-mono text-[var(--text-muted)]">
+                            <Show when={item.folderPath}>
+                              {(path) => (
+                                <span class="px-1.5 py-0.5 rounded bg-[var(--bg-subtle)] text-[var(--text-secondary)] truncate max-w-[11rem]">
+                                  {path()}
+                                </span>
+                              )}
+                            </Show>
+                            <span class="shrink-0">
+                              {formatBytes(item.sizeBytes)}
+                            </span>
+                          </div>
+
+                          <div class="flex items-center gap-1.5 shrink-0">
+                            <span
+                              class={[
+                                "inline-flex items-center gap-1 text-[11px] md:text-[10.5px] font-medium",
+                                {
+                                  "text-[var(--success)]":
+                                    item.visibility === "public",
+                                  "text-[var(--text-muted)]":
+                                    item.visibility === "private",
+                                },
+                              ]}
+                            >
+                              {item.visibility === "public" ? (
+                                <GlobeIcon class="w-3 h-3" />
+                              ) : (
+                                <LockIcon class="w-3 h-3" />
+                              )}
+                              <span>
+                                {item.visibility === "public"
+                                  ? "Unlisted"
+                                  : "Private"}
+                              </span>
+                            </span>
+
+                            <button
+                              type="button"
+                              class="md:opacity-0 md:group-hover:opacity-100 focus:opacity-100 p-1 rounded hover:bg-[var(--bg-subtle)] text-[var(--text-secondary)] bg-transparent border-0 cursor-pointer transition-opacity"
+                              title="Copy shareable link"
+                              aria-label={`Copy link for ${item.title}`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void handleCopyLink(item);
+                              }}
+                            >
+                              {copiedId() === item.id ? (
+                                <CheckIcon class="w-3.5 h-3.5 md:w-3 md:h-3 text-[var(--success)]" />
+                              ) : (
+                                <CopyIcon class="w-3.5 h-3.5 md:w-3 md:h-3" />
+                              )}
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  }}
+                </For>
+              </div>
+            </Show>
+          </Show>
+        </div>
+      </>
+    );
+  }
+
+  function renderPreviewContent() {
+    return (
+      <div class="flex-1 min-h-0 overflow-y-auto overflow-x-hidden art-thin-scroll flex flex-col">
+        <Show
+          when={!loadingDetail() && selectedDetail()}
+          fallback={
+            <div class="max-w-3xl w-full mx-auto px-5 md:px-6 py-8 md:py-10 space-y-4">
+              <div class="h-7 w-1/2 rounded bg-[var(--bg-subtle)] animate-pulse" />
+              <div class="h-4 w-full rounded bg-[var(--bg-subtle)] animate-pulse" />
+              <div class="h-4 w-4/5 rounded bg-[var(--bg-subtle)] animate-pulse" />
+            </div>
+          }
+        >
+          {(detail) => (
+            <Show
+              when={viewMode() === "preview"}
+              fallback={
+                <div class="p-4 md:p-5 max-w-5xl w-full mx-auto min-w-0">
+                  <Show
+                    when={!loadingSource() && sourceCode() !== null}
+                    fallback={
+                      <div class="text-xs text-[var(--text-muted)] py-10 text-center">
+                        Loading source...
+                      </div>
+                    }
+                  >
+                    <Loading
+                      fallback={
+                        <div class="text-xs text-[var(--text-muted)] py-10 text-center">
+                          Highlighting source...
+                        </div>
+                      }
+                    >
+                      <SourceViewer
+                        code={sourceCode() ?? ""}
+                        lang={detail().type === "html" ? "html" : "markdown"}
+                      />
+                    </Loading>
+                  </Show>
+                </div>
+              }
+            >
+              <Show
+                when={detail().type === "html"}
+                fallback={
+                  <div class="max-w-[48rem] w-full mx-auto px-5 md:px-9 py-6 md:py-10 min-w-0">
+                    <div class="mb-5 md:mb-6 pb-3.5 md:pb-4 border-b border-[var(--border)] flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--text-muted)]">
+                      <div class="flex items-center gap-2 min-w-0">
+                        <span class="truncate">
+                          {detail().authorName
+                            ? `Published by ${detail().authorName}`
+                            : "Published artifact"}
+                        </span>
+                        <Show when={detail().folderPath}>
+                          {(fp) => (
+                            <span class="inline-flex items-center gap-1 font-mono px-1.5 py-0.5 rounded bg-[var(--bg-subtle)] text-[var(--text-secondary)] shrink-0">
+                              <FolderIcon class="w-3 h-3" />
+                              <span>{fp()}</span>
+                            </span>
+                          )}
+                        </Show>
+                      </div>
+                      <div class="flex items-center gap-2 font-mono text-[11px]">
+                        <span>/a/{detail().id}</span>
+                        <span>·</span>
+                        <span>{formatBytes(detail().sizeBytes)}</span>
+                        <span>·</span>
+                        <span>{formatRelativeTime(detail().updatedAt)}</span>
+                      </div>
+                    </div>
+
+                    <Loading
+                      fallback={
+                        <div class="space-y-3 py-4">
+                          <div class="h-6 w-2/3 rounded bg-[var(--bg-subtle)] animate-pulse" />
+                          <div class="h-4 w-full rounded bg-[var(--bg-subtle)] animate-pulse" />
+                          <div class="h-4 w-4/5 rounded bg-[var(--bg-subtle)] animate-pulse" />
+                        </div>
+                      }
+                    >
+                      <MarkdownRenderer content={detail().content ?? ""} />
+                    </Loading>
+                  </div>
+                }
+              >
+                <div class="flex-1 flex justify-center bg-[var(--bg-subtle)] p-0 md:p-4 min-h-full">
+                  <div
+                    class={[
+                      "w-full bg-white transition-all duration-200 overflow-hidden md:border md:border-[var(--border)] md:rounded-lg md:shadow-[var(--shadow-sm)]",
+                      {
+                        "max-w-[768px] shadow-[var(--shadow-md)]":
+                          !isMobile() && htmlViewport() === "tablet",
+                        "max-w-[390px] rounded-2xl shadow-[var(--shadow-md)]":
+                          !isMobile() && htmlViewport() === "mobile",
+                      },
+                    ]}
+                  >
+                    <iframe
+                      title={detail().title}
+                      src={detail().rawUrl}
+                      sandbox="allow-scripts allow-forms allow-popups"
+                      referrerpolicy="no-referrer"
+                      class="w-full h-full min-h-[520px] border-0 block"
+                    />
+                  </div>
+                </div>
+              </Show>
+            </Show>
+          )}
+        </Show>
+      </div>
+    );
+  }
+
+  function renderShareFolderPanel() {
+    return (
+      <Show
+        when={selectedSummary()}
+        fallback={
+          <p class="text-xs text-[var(--text-muted)] m-0">
+            Select an artifact to manage sharing, folder placement, and editing.
+          </p>
+        }
+      >
+        {(item) => (
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+            {/* Move Folder (n = 2) */}
+            <div class="p-2.5 rounded-lg border border-[var(--border)] bg-[var(--bg-subtle)] space-y-2">
+              <div class="flex items-center justify-between gap-2">
+                <span class="text-[10.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                  Folder (n = 2)
+                </span>
+                <span class="font-mono text-[11px] text-[var(--accent)] truncate">
+                  {item().folderPath ?? "Unfiled"}
+                </span>
+              </div>
+              <div class="grid grid-cols-2 gap-1.5">
+                <select
+                  class="art-input h-9 md:h-8 px-2 text-xs font-mono"
+                  aria-label="Project folder (Level 1)"
+                  value={selectedArtifactRootFolderId()}
+                  onChange={(e) => {
+                    const nextRootId = e.currentTarget.value || null;
+                    void handleMoveArtifact(item(), nextRootId);
+                  }}
+                >
+                  <option value="">Unfiled</option>
+                  <For each={rootFolders()}>
+                    {(root) => <option value={root.id}>{root.name}</option>}
+                  </For>
+                </select>
+
+                <select
+                  class="art-input h-9 md:h-8 px-2 text-xs font-mono"
+                  aria-label="Subfolder (Level 2)"
+                  disabled={!selectedArtifactRootFolderId()}
+                  value={selectedArtifactSubfolderId()}
+                  onChange={(e) => {
+                    const subId = e.currentTarget.value;
+                    const targetId =
+                      subId || selectedArtifactRootFolderId() || null;
+                    void handleMoveArtifact(item(), targetId);
+                  }}
+                >
+                  <option value="">
+                    {selectedArtifactRootFolderId() ? "(project root)" : "—"}
+                  </option>
+                  <For each={selectedArtifactAvailableSubfolders()}>
+                    {(sub) => <option value={sub.id}>{sub.name}</option>}
+                  </For>
+                </select>
+              </div>
+            </div>
+
+            {/* Visibility, Share & Edit/Delete */}
+            <div class="p-2.5 rounded-lg border border-[var(--border)] bg-[var(--bg-subtle)] space-y-2">
+              <div class="flex items-center justify-between gap-2">
+                <span class="text-[10.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                  Visibility &amp; Actions
+                </span>
+                <label class="inline-flex items-center gap-1.5 text-xs text-[var(--text-secondary)] cursor-pointer select-none">
+                  <span>
+                    {item().visibility === "public" ? "Unlisted" : "Private"}
+                  </span>
+                  <Switch
+                    class="art-switch"
+                    checked={item().visibility === "public"}
+                    aria-label={`Toggle public link for ${item().title}`}
+                    onCheckedChange={(checked) =>
+                      void handleToggleVisibility(item(), checked)
+                    }
+                  >
+                    <SwitchThumb class="art-switch-thumb" />
+                  </Switch>
+                </label>
+              </div>
+
+              <div class="font-mono text-[11px] text-[var(--text-secondary)] truncate">
+                {item().url}
+              </div>
+
+              <div class="flex items-center justify-between gap-2 pt-0.5">
+                <span class="font-mono text-[10.5px] text-[var(--text-muted)]">
+                  {formatBytes(item().sizeBytes)} ·{" "}
+                  {formatRelativeTime(item().updatedAt)}
+                </span>
+                <div class="flex items-center gap-1">
+                  <Show when={isMobile()}>
+                    <a
+                      href={`/a/${item().id}`}
+                      class="art-btn art-btn-sm h-8 px-2.5 text-xs"
+                      onClick={(e) => {
+                        e.preventDefault();
+                        setMobileShareOpen(false);
+                        navigate(`/a/${item().id}`);
+                      }}
+                    >
+                      <ExternalLinkIcon class="w-3.5 h-3.5" />
+                      <span>Open</span>
+                    </a>
+                  </Show>
+                  <button
+                    type="button"
+                    class="art-btn art-btn-sm h-8 md:h-7 px-2.5 md:px-2 text-xs md:text-[11px]"
+                    onClick={() => void handleOpenEdit(item())}
+                  >
+                    <EditIcon class="w-3 h-3" />
+                    <span>Edit</span>
+                  </button>
+                  <button
+                    type="button"
+                    class="art-btn art-btn-danger art-btn-sm h-8 md:h-7 px-2.5 md:px-2 text-xs md:text-[11px]"
+                    onClick={() => void handleDeleteArtifact(item())}
+                  >
+                    <TrashIcon class="w-3 h-3" />
+                    <span>Delete</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+      </Show>
+    );
+  }
+
   return (
     <div class="h-dvh w-screen overflow-hidden flex flex-col bg-[var(--bg)]">
       {/* Slim Direction A Dark Ink Workspace Header */}
-      <header class="art-sash-header shrink-0 h-12 px-3 sm:px-4 flex items-center justify-between gap-2 z-30">
+      <header class="art-sash-header shrink-0 h-12 px-3 sm:px-4 flex items-center justify-between gap-2 z-30 relative">
         <div class="flex items-center gap-2.5 min-w-0">
           <button
             type="button"
             class="flex items-center gap-2 text-inherit font-semibold tracking-tight bg-transparent border-0 p-0 cursor-pointer hover:opacity-90 shrink-0"
             onClick={() => {
               setSelection({ kind: "all" });
-              applySplit(DEFAULT_SPLIT);
+              if (isMobile()) {
+                setMobilePane("list");
+              } else {
+                applySplit(DEFAULT_SPLIT);
+              }
             }}
           >
             <LogoIcon class="w-5 h-5 shrink-0" />
@@ -633,9 +1480,11 @@ export function DashboardPage(props: DashboardPageProps) {
             </span>
           </button>
 
-          <span class="opacity-30 hidden sm:inline">/</span>
-          <span class="hidden sm:inline text-xs text-[#c7bfa9] truncate">
-            {selectedFolder() ? selectedFolder()!.path.replace("/", " / ") : activeListTitle()}
+          <span class="opacity-30 hidden md:inline">/</span>
+          <span class="hidden md:inline text-xs text-[#c7bfa9] truncate">
+            {selectedFolder()
+              ? selectedFolder()!.path.replace("/", " / ")
+              : activeListTitle()}
           </span>
         </div>
 
@@ -675,7 +1524,8 @@ export function DashboardPage(props: DashboardPageProps) {
             class={[
               "px-2 py-1 rounded-md text-[11px] font-medium cursor-pointer border-0 transition-colors",
               {
-                "bg-[#f6eedc] text-[#181715]": isFullWidth() && !previewClosed(),
+                "bg-[#f6eedc] text-[#181715]":
+                  isFullWidth() && !previewClosed(),
                 "bg-transparent text-[#cfc5b0] hover:text-white":
                   !isFullWidth() || previewClosed(),
               },
@@ -686,10 +1536,11 @@ export function DashboardPage(props: DashboardPageProps) {
           </button>
         </div>
 
+        {/* Right Header Actions: Clean 2-control mobile header vs full desktop header */}
         <div class="flex items-center gap-1.5 shrink-0">
           <button
             type="button"
-            class="art-sash-header-btn art-sash-header-btn-outline"
+            class="art-sash-header-btn art-sash-header-btn-outline hidden md:inline-flex"
             onClick={() =>
               openNewFolderModal(
                 selectedFolder()?.depth === 1
@@ -699,13 +1550,14 @@ export function DashboardPage(props: DashboardPageProps) {
             }
           >
             <FolderPlusIcon class="w-3.5 h-3.5" />
-            <span class="hidden sm:inline">Folder</span>
+            <span>Folder</span>
           </button>
 
           <button
             type="button"
             class="art-sash-header-btn art-sash-header-btn-cta"
             onClick={() => {
+              setMobileMenuOpen(false);
               setEditing(null);
               setFormOpen(true);
             }}
@@ -727,14 +1579,19 @@ export function DashboardPage(props: DashboardPageProps) {
 
           <button
             type="button"
-            class="art-sash-header-btn w-8 px-0"
+            class="art-sash-header-btn w-8 px-0 hidden md:inline-flex"
             aria-label="Toggle color theme"
             onClick={() => toggleTheme()}
           >
-            {theme() === "dark" ? <SunIcon class="w-3.5 h-3.5" /> : <MoonIcon class="w-3.5 h-3.5" />}
+            {theme() === "dark" ? (
+              <SunIcon class="w-3.5 h-3.5" />
+            ) : (
+              <MoonIcon class="w-3.5 h-3.5" />
+            )}
           </button>
 
-          <div class="flex items-center gap-1.5 pl-1.5 ml-0.5 border-l border-white/15">
+          {/* Desktop avatar + sign out */}
+          <div class="hidden md:flex items-center gap-1.5 pl-1.5 ml-0.5 border-l border-white/15">
             <Show
               when={props.user.image}
               fallback={
@@ -742,7 +1599,9 @@ export function DashboardPage(props: DashboardPageProps) {
                   class="w-6 h-6 rounded-full bg-[var(--accent)] text-white text-[11px] font-semibold inline-flex items-center justify-center shrink-0"
                   title={props.user.email}
                 >
-                  {(props.user.name || props.user.email).slice(0, 1).toUpperCase()}
+                  {(props.user.name || props.user.email)
+                    .slice(0, 1)
+                    .toUpperCase()}
                 </span>
               }
             >
@@ -764,1032 +1623,579 @@ export function DashboardPage(props: DashboardPageProps) {
               <LogOutIcon class="w-3.5 h-3.5" />
             </button>
           </div>
+
+          {/* Mobile compact avatar menu button */}
+          <button
+            type="button"
+            class="md:hidden inline-flex items-center justify-center w-8 h-8 rounded-full bg-transparent border border-white/15 p-0 cursor-pointer shrink-0"
+            aria-label="Account & workspace menu"
+            aria-expanded={mobileMenuOpen() ? "true" : "false"}
+            onClick={() => setMobileMenuOpen((v) => !v)}
+          >
+            <Show
+              when={props.user.image}
+              fallback={
+                <span class="w-7 h-7 rounded-full bg-[var(--accent)] text-white text-[11px] font-semibold inline-flex items-center justify-center">
+                  {(props.user.name || props.user.email)
+                    .slice(0, 1)
+                    .toUpperCase()}
+                </span>
+              }
+            >
+              {(img) => (
+                <img
+                  src={img()}
+                  alt={props.user.name || props.user.email}
+                  class="w-7 h-7 rounded-full object-cover"
+                />
+              )}
+            </Show>
+          </button>
         </div>
+
+        {/* Mobile Header Dropdown Menu */}
+        <Show when={isMobile() && mobileMenuOpen()}>
+          <div
+            class="fixed inset-0 z-40"
+            onClick={() => setMobileMenuOpen(false)}
+          />
+          <div class="absolute right-3 top-12 mt-1 w-56 rounded-xl border border-[var(--border)] bg-[var(--surface)] text-[var(--text)] shadow-[var(--shadow-md)] p-1.5 z-50 text-xs">
+            <div class="px-2.5 py-2 border-b border-[var(--border)] mb-1">
+              <div class="font-semibold truncate">
+                {props.user.name || "Signed in"}
+              </div>
+              <div class="text-[11px] text-[var(--text-muted)] truncate">
+                {props.user.email}
+              </div>
+            </div>
+
+            <button
+              type="button"
+              class="w-full px-2.5 py-2 rounded-lg flex items-center gap-2.5 text-left text-[var(--text)] hover:bg-[var(--surface-hover)] bg-transparent border-0 cursor-pointer"
+              onClick={() =>
+                openNewFolderModal(
+                  selectedFolder()?.depth === 1
+                    ? selectedFolder()!.id
+                    : (selectedFolder()?.parentId ?? null)
+                )
+              }
+            >
+              <FolderPlusIcon class="w-4 h-4 text-[var(--text-secondary)]" />
+              <span>New Folder</span>
+            </button>
+
+            <button
+              type="button"
+              class="w-full px-2.5 py-2 rounded-lg flex items-center gap-2.5 text-left text-[var(--text)] hover:bg-[var(--surface-hover)] bg-transparent border-0 cursor-pointer"
+              onClick={() => {
+                setMobileMenuOpen(false);
+                setTokensOpen(true);
+              }}
+            >
+              <KeyIcon class="w-4 h-4 text-[var(--text-secondary)]" />
+              <span>CLI &amp; Tokens</span>
+            </button>
+
+            <button
+              type="button"
+              class="w-full px-2.5 py-2 rounded-lg flex items-center gap-2.5 text-left text-[var(--text)] hover:bg-[var(--surface-hover)] bg-transparent border-0 cursor-pointer"
+              onClick={() => {
+                toggleTheme();
+                setMobileMenuOpen(false);
+              }}
+            >
+              {theme() === "dark" ? (
+                <SunIcon class="w-4 h-4 text-[var(--text-secondary)]" />
+              ) : (
+                <MoonIcon class="w-4 h-4 text-[var(--text-secondary)]" />
+              )}
+              <span>
+                {theme() === "dark" ? "Light theme" : "Dark theme"}
+              </span>
+            </button>
+
+            <div class="border-t border-[var(--border)] my-1" />
+
+            <button
+              type="button"
+              class="w-full px-2.5 py-2 rounded-lg flex items-center gap-2.5 text-left text-[var(--danger)] hover:bg-[var(--danger-soft)] bg-transparent border-0 cursor-pointer"
+              onClick={() => {
+                setMobileMenuOpen(false);
+                props.onSignOut();
+              }}
+            >
+              <LogOutIcon class="w-4 h-4" />
+              <span>Sign out</span>
+            </button>
+          </div>
+        </Show>
       </header>
 
-      {/* 3-Panel Sashay Sliding Workspace */}
-      <main class="flex-1 min-h-0 relative">
-        <SashayFrame
-          panes={sashayPanes()}
-          layout={initialQuery.layout || undefined}
-          defaultLayout={DEFAULT_SPLIT}
-          compactLayout={[0, 1]}
-          compactBelow="46rem"
-          theme="pushdoc-sash"
-          onHandle={(h) => {
-            sashayHandle = h;
-          }}
-          onChange={(code) => setLayoutCode(code)}
-          onClose={(id) => {
-            if (id === "preview") setPreviewClosed(true);
-          }}
-        >
-          {/* ==============================================================
-              PANE 1: FOLDERS (n = 2 Nested Projects & Subfolders)
-              ============================================================== */}
-          <div data-sashay-pane="folders">
-            <div class="art-pane-body">
-              <div class="flex-1 overflow-y-auto art-thin-scroll p-3 space-y-4">
-                {/* Smart Views */}
-                <div class="space-y-0.5">
-                  <div class="px-2 pb-1 text-[10.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                    Views
-                  </div>
+      {/* Main Workspace: Full-Width Drill-Down on Mobile (<768px) · 3-Panel Sashay on Desktop/Tablet (>=768px) */}
+      <main class="flex-1 min-h-0 relative flex flex-col">
+        <Show
+          when={isMobile()}
+          fallback={
+            <SashayFrame
+              panes={sashayPanes()}
+              layout={initialQuery.layout || undefined}
+              defaultLayout={DEFAULT_SPLIT}
+              compactLayout={[0, 1]}
+              compactBelow="40rem"
+              theme="pushdoc-sash"
+              onHandle={(h) => {
+                sashayHandle = h;
+              }}
+              onChange={(code) => setLayoutCode(code)}
+              onClose={(id) => {
+                if (id === "preview") setPreviewClosed(true);
+              }}
+            >
+              {/* PANE 1: FOLDERS */}
+              <div data-sashay-pane="folders">
+                <div class="art-pane-body">{renderFoldersTree()}</div>
+              </div>
 
-                  <button
-                    type="button"
-                    class={[
-                      "w-full px-2 py-1.5 rounded-md flex items-center justify-between gap-2 text-xs border-0 cursor-pointer text-left transition-colors",
-                      {
-                        "bg-[var(--surface)] text-[var(--text)] font-semibold shadow-[var(--shadow-sm)]":
-                          selection().kind === "all",
-                        "bg-transparent text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)]":
-                          selection().kind !== "all",
-                      },
-                    ]}
-                    onClick={() => {
-                      setSelection({ kind: "all" });
-                      sashayHandle?.reveal("list");
-                    }}
-                  >
-                    <span class="flex items-center gap-2 truncate">
-                      <LayersIcon class="w-3.5 h-3.5 opacity-75 shrink-0" />
-                      <span class="truncate">All Docs</span>
-                    </span>
-                    <span class="font-mono text-[10.5px] text-[var(--text-muted)]">
-                      {artifacts().length}
-                    </span>
-                  </button>
-
-                  <button
-                    type="button"
-                    class={[
-                      "w-full px-2 py-1.5 rounded-md flex items-center justify-between gap-2 text-xs border-0 cursor-pointer text-left transition-colors",
-                      {
-                        "bg-[var(--surface)] text-[var(--text)] font-semibold shadow-[var(--shadow-sm)]":
-                          selection().kind === "unfiled",
-                        "bg-transparent text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)]":
-                          selection().kind !== "unfiled",
-                      },
-                    ]}
-                    onClick={() => {
-                      setSelection({ kind: "unfiled" });
-                      sashayHandle?.reveal("list");
-                    }}
-                  >
-                    <span class="flex items-center gap-2 truncate">
-                      <InboxIcon class="w-3.5 h-3.5 opacity-75 shrink-0" />
-                      <span class="truncate">Unfiled</span>
-                    </span>
-                    <span
-                      class={[
-                        "font-mono text-[10.5px] px-1.5 py-0.5 rounded",
-                        {
-                          "bg-[#fef3c7] text-[#b45309] dark:bg-[#f2b65a]/15 dark:text-[#f2b65a]":
-                            unfiledCount() > 0,
-                          "text-[var(--text-muted)]": unfiledCount() === 0,
-                        },
-                      ]}
-                    >
-                      {unfiledCount()}
-                    </span>
-                  </button>
-
-                  <button
-                    type="button"
-                    class={[
-                      "w-full px-2 py-1.5 rounded-md flex items-center justify-between gap-2 text-xs border-0 cursor-pointer text-left transition-colors",
-                      {
-                        "bg-[var(--surface)] text-[var(--text)] font-semibold shadow-[var(--shadow-sm)]":
-                          selection().kind === "public",
-                        "bg-transparent text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)]":
-                          selection().kind !== "public",
-                      },
-                    ]}
-                    onClick={() => {
-                      setSelection({ kind: "public" });
-                      sashayHandle?.reveal("list");
-                    }}
-                  >
-                    <span class="flex items-center gap-2 truncate">
-                      <GlobeIcon class="w-3.5 h-3.5 text-[var(--success)] shrink-0" />
-                      <span class="truncate">Unlisted Links</span>
-                    </span>
-                    <span class="font-mono text-[10.5px] text-[var(--text-muted)]">
-                      {publicCount()}
-                    </span>
-                  </button>
-                </div>
-
-                <div class="border-t border-[var(--border)]" />
-
-                {/* Projects & Nested Subfolders (max depth n = 2) */}
-                <div class="space-y-1">
-                  <div class="flex items-center justify-between px-2 pb-1">
+              {/* PANE 1 BOTTOM BAR: CLI & AGENTS */}
+              <div data-sashay-bar="folders">
+                <div class="space-y-2.5 text-xs">
+                  <div class="flex items-center justify-between gap-2">
                     <span class="text-[10.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                      Projects · n = 2
+                      Push to {selectedFolder()?.path ?? "a folder"}
+                    </span>
+                    <button
+                      type="button"
+                      class="art-btn art-btn-sm h-6 px-2 text-[11px]"
+                      onClick={() => void handleCopyCli()}
+                    >
+                      {cliCopied() ? (
+                        <CheckIcon class="w-3 h-3" />
+                      ) : (
+                        <CopyIcon class="w-3 h-3" />
+                      )}
+                      <span>{cliCopied() ? "Copied" : "Copy"}</span>
+                    </button>
+                  </div>
+                  <pre class="m-0 p-2.5 rounded-md bg-[var(--bg-subtle)] border border-[var(--border)] font-mono text-[11px] overflow-x-auto text-[var(--text)]">
+                    <code>{cliSnippet()}</code>
+                  </pre>
+                  <div class="flex items-center justify-between pt-1">
+                    <span class="text-[11px] text-[var(--text-muted)]">
+                      Auto-creates missing folders (n ≤ 2)
                     </span>
                     <button
                       type="button"
                       class="text-[11px] font-medium text-[var(--accent)] hover:underline bg-transparent border-0 p-0 cursor-pointer"
-                      onClick={() => openNewFolderModal(null)}
+                      onClick={() => setTokensOpen(true)}
                     >
-                      + New
+                      CLI &amp; Tokens →
                     </button>
                   </div>
-
-                  <Show
-                    when={rootFolders().length > 0}
-                    fallback={
-                      <div class="rounded-lg border border-dashed border-[var(--border-strong)] p-3 text-center space-y-2">
-                        <p class="text-[11.5px] text-[var(--text-secondary)] leading-relaxed m-0">
-                          Organize agent docs into projects and subfolders.
-                        </p>
-                        <button
-                          type="button"
-                          class="art-btn art-btn-sm w-full"
-                          onClick={() => openNewFolderModal(null)}
-                        >
-                          <FolderPlusIcon class="w-3.5 h-3.5" />
-                          <span>New project folder</span>
-                        </button>
-                      </div>
-                    }
-                  >
-                    <For each={rootFolders()}>
-                      {(project) => {
-                        const isExpanded = () =>
-                          expandedProjects()[project.id] ?? true;
-                        const isProjectSelected = () =>
-                          selection().kind === "folder" &&
-                          (selection() as { kind: "folder"; folderId: string })
-                            .folderId === project.id;
-                        const children = () =>
-                          subfoldersByParent().get(project.id) ?? [];
-
-                        return (
-                          <div class="space-y-0.5">
-                            <div
-                              class={[
-                                "group flex items-center gap-1 px-1.5 py-1 rounded-md transition-colors",
-                                {
-                                  "bg-[var(--surface)] shadow-[var(--shadow-sm)]":
-                                    isProjectSelected(),
-                                  "hover:bg-[var(--surface-hover)]":
-                                    !isProjectSelected(),
-                                },
-                              ]}
-                            >
-                              <button
-                                type="button"
-                                class="w-4 h-4 flex items-center justify-center bg-transparent border-0 p-0 cursor-pointer text-[var(--text-muted)] shrink-0"
-                                aria-label={`Toggle ${project.name}`}
-                                onClick={() =>
-                                  setExpandedProjects((prev) => ({
-                                    ...prev,
-                                    [project.id]: !isExpanded(),
-                                  }))
-                                }
-                              >
-                                {isExpanded() ? (
-                                  <ChevronDownIcon />
-                                ) : (
-                                  <ChevronRightIcon />
-                                )}
-                              </button>
-
-                              <button
-                                type="button"
-                                class={[
-                                  "flex-1 min-w-0 flex items-center gap-2 bg-transparent border-0 p-0 cursor-pointer text-left text-[12.5px]",
-                                  {
-                                    "font-semibold text-[var(--text)]":
-                                      isProjectSelected(),
-                                    "font-medium text-[var(--text)]":
-                                      !isProjectSelected(),
-                                  },
-                                ]}
-                                onClick={() => {
-                                  setSelection({
-                                    kind: "folder",
-                                    folderId: project.id,
-                                  });
-                                  sashayHandle?.reveal("list");
-                                }}
-                              >
-                                <span
-                                  class="w-2 h-2 rounded-full shrink-0"
-                                  style={{
-                                    background: project.color || "var(--accent)",
-                                  }}
-                                />
-                                <span class="truncate">{project.name}</span>
-                              </button>
-
-                              <button
-                                type="button"
-                                class="opacity-0 group-hover:opacity-100 focus:opacity-100 w-5 h-5 rounded flex items-center justify-center bg-transparent border-0 cursor-pointer text-[var(--text-muted)] hover:text-[var(--text)] transition-opacity"
-                                title={`Add subfolder inside ${project.name}`}
-                                aria-label={`Add subfolder inside ${project.name}`}
-                                onClick={() => openNewFolderModal(project.id)}
-                              >
-                                <PlusIcon class="w-3 h-3" />
-                              </button>
-
-                              <button
-                                type="button"
-                                class="opacity-0 group-hover:opacity-100 focus:opacity-100 w-5 h-5 rounded flex items-center justify-center bg-transparent border-0 cursor-pointer text-[var(--text-muted)] hover:text-[var(--danger)] transition-opacity"
-                                title={`Delete ${project.name}`}
-                                aria-label={`Delete ${project.name}`}
-                                onClick={() => void handleDeleteFolder(project)}
-                              >
-                                <TrashIcon class="w-3 h-3" />
-                              </button>
-
-                              <span class="font-mono text-[10.5px] text-[var(--text-muted)] pr-0.5 shrink-0">
-                                {folderCounts().total.get(project.id) ?? 0}
-                              </span>
-                            </div>
-
-                            <Show when={isExpanded() && children().length > 0}>
-                              <div class="pl-4 ml-3 border-l border-[var(--border)] space-y-0.5">
-                                <For each={children()}>
-                                  {(sub) => {
-                                    const isSubSelected = () =>
-                                      selection().kind === "folder" &&
-                                      (
-                                        selection() as {
-                                          kind: "folder";
-                                          folderId: string;
-                                        }
-                                      ).folderId === sub.id;
-
-                                    return (
-                                      <div
-                                        class={[
-                                          "group flex items-center justify-between gap-1 px-2 py-1 rounded-md transition-colors",
-                                          {
-                                            "bg-[var(--surface)] shadow-[var(--shadow-sm)]":
-                                              isSubSelected(),
-                                            "hover:bg-[var(--surface-hover)]":
-                                              !isSubSelected(),
-                                          },
-                                        ]}
-                                      >
-                                        <button
-                                          type="button"
-                                          class={[
-                                            "flex-1 min-w-0 text-left text-[12px] bg-transparent border-0 p-0 cursor-pointer truncate",
-                                            {
-                                              "font-semibold text-[var(--text)]":
-                                                isSubSelected(),
-                                              "text-[var(--text-secondary)]":
-                                                !isSubSelected(),
-                                            },
-                                          ]}
-                                          onClick={() => {
-                                            setSelection({
-                                              kind: "folder",
-                                              folderId: sub.id,
-                                            });
-                                            sashayHandle?.reveal("list");
-                                          }}
-                                        >
-                                          {sub.name}
-                                        </button>
-
-                                        <button
-                                          type="button"
-                                          class="opacity-0 group-hover:opacity-100 focus:opacity-100 w-4 h-4 rounded flex items-center justify-center bg-transparent border-0 cursor-pointer text-[var(--text-muted)] hover:text-[var(--danger)] transition-opacity"
-                                          title={`Delete ${sub.path}`}
-                                          aria-label={`Delete ${sub.path}`}
-                                          onClick={() =>
-                                            void handleDeleteFolder(sub)
-                                          }
-                                        >
-                                          <TrashIcon class="w-3 h-3" />
-                                        </button>
-
-                                        <span class="font-mono text-[10px] text-[var(--text-muted)] shrink-0">
-                                          {folderCounts().direct.get(sub.id) ?? 0}
-                                        </span>
-                                      </div>
-                                    );
-                                  }}
-                                </For>
-                              </div>
-                            </Show>
-                          </div>
-                        );
-                      }}
-                    </For>
-                  </Show>
                 </div>
               </div>
-            </div>
-          </div>
 
-          {/* PANE 1 BOTTOM BAR: CLI & AGENTS */}
-          <div data-sashay-bar="folders">
-            <div class="space-y-2.5 text-xs">
-              <div class="flex items-center justify-between gap-2">
-                <span class="text-[10.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                  Push to {selectedFolder()?.path ?? "a folder"}
-                </span>
-                <button
-                  type="button"
-                  class="art-btn art-btn-sm h-6 px-2 text-[11px]"
-                  onClick={() => void handleCopyCli()}
-                >
-                  {cliCopied() ? <CheckIcon class="w-3 h-3" /> : <CopyIcon class="w-3 h-3" />}
-                  <span>{cliCopied() ? "Copied" : "Copy"}</span>
-                </button>
+              {/* PANE 2: ARTIFACTS LIST */}
+              <div data-sashay-pane="list">
+                <div class="art-pane-body">{renderArtifactsList()}</div>
               </div>
-              <pre class="m-0 p-2.5 rounded-md bg-[var(--bg-subtle)] border border-[var(--border)] font-mono text-[11px] overflow-x-auto text-[var(--text)]">
-                <code>{cliSnippet()}</code>
-              </pre>
-              <div class="flex items-center justify-between pt-1">
-                <span class="text-[11px] text-[var(--text-muted)]">
-                  Auto-creates missing folders (n ≤ 2)
-                </span>
-                <button
-                  type="button"
-                  class="text-[11px] font-medium text-[var(--accent)] hover:underline bg-transparent border-0 p-0 cursor-pointer"
-                  onClick={() => setTokensOpen(true)}
-                >
-                  CLI &amp; Tokens →
-                </button>
-              </div>
-            </div>
-          </div>
 
-          {/* ==============================================================
-              PANE 2: ARTIFACTS LIST
-              ============================================================== */}
-          <div data-sashay-pane="list">
-            <div class="art-pane-body">
-              <div class="shrink-0 p-3 border-b border-[var(--border)] space-y-2">
-                <div class="flex items-center justify-between gap-2">
-                  <div class="min-w-0">
-                    <div class="flex items-center gap-1.5">
-                      <h2 class="text-sm font-semibold truncate m-0">
-                        {activeListTitle()}
-                      </h2>
-                      <span class="font-mono text-[10.5px] px-1.5 py-0.5 rounded bg-[var(--bg-subtle)] text-[var(--text-muted)]">
-                        {filteredArtifacts().length}
-                      </span>
+              {/* PANE 2 BOTTOM BAR: FOLDER SUMMARY */}
+              <div data-sashay-bar="list">
+                <div class="space-y-2.5 text-xs">
+                  <div class="grid grid-cols-3 gap-2 text-center">
+                    <div class="p-2 rounded-md border border-[var(--border)] bg-[var(--bg-subtle)]">
+                      <div class="font-mono text-sm font-semibold">
+                        {listStats().md}
+                      </div>
+                      <div class="text-[10.5px] text-[var(--text-muted)]">
+                        Markdown
+                      </div>
                     </div>
-                    <div class="text-[11px] font-mono text-[var(--text-muted)] truncate mt-0.5">
-                      {activeListSubtitle()}
-                    </div>
-                  </div>
-
-                  <div class="flex items-center gap-1.5 shrink-0">
-                    <SegmentedControl
-                      class="art-segmented"
-                      value={typeFilter()}
-                      onValueChange={(val) => {
-                        if (val === "all" || val === "markdown" || val === "html") {
-                          setTypeFilter(val);
-                        }
-                      }}
-                    >
-                      <SegmentedControlIndicator class="art-segmented-indicator" />
-                      <SegmentedControlItem value="all" class="art-segmented-item px-2 text-[11px]">
-                        All
-                      </SegmentedControlItem>
-                      <SegmentedControlItem value="markdown" class="art-segmented-item px-2 text-[11px]">
-                        MD
-                      </SegmentedControlItem>
-                      <SegmentedControlItem value="html" class="art-segmented-item px-2 text-[11px]">
+                    <div class="p-2 rounded-md border border-[var(--border)] bg-[var(--bg-subtle)]">
+                      <div class="font-mono text-sm font-semibold">
+                        {listStats().html}
+                      </div>
+                      <div class="text-[10.5px] text-[var(--text-muted)]">
                         HTML
-                      </SegmentedControlItem>
-                    </SegmentedControl>
-
-                    <Show when={previewClosed() && selectedSummary()}>
-                      <button
-                        type="button"
-                        class="art-btn art-btn-sm h-7 px-2 text-[11px]"
-                        onClick={() => {
-                          setPreviewClosed(false);
-                          sashayHandle?.reveal("preview");
-                        }}
-                      >
-                        Preview →
-                      </button>
-                    </Show>
+                      </div>
+                    </div>
+                    <div class="p-2 rounded-md border border-[var(--border)] bg-[var(--bg-subtle)]">
+                      <div class="font-mono text-sm font-semibold text-[var(--success)]">
+                        {listStats().pub}
+                      </div>
+                      <div class="text-[10.5px] text-[var(--text-muted)]">
+                        Unlisted
+                      </div>
+                    </div>
                   </div>
-                </div>
-
-                <div class="relative w-full">
-                  <SearchIcon class="w-3.5 h-3.5 text-[var(--text-muted)] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                  <input
-                    type="search"
-                    class="art-input h-8 pl-8 text-xs"
-                    placeholder="Filter artifacts by title or folder..."
-                    value={search()}
-                    onInput={(e) => setSearch(e.currentTarget.value)}
-                  />
+                  <div class="font-mono text-[11px] px-2.5 py-1.5 rounded-md border border-[var(--border)] bg-[var(--bg-subtle)] text-[var(--text-secondary)] truncate">
+                    $ pushdoc list{" "}
+                    {selectedFolder()
+                      ? `--folder ${selectedFolder()!.path}`
+                      : selection().kind === "unfiled"
+                        ? "--unfiled"
+                        : ""}
+                  </div>
                 </div>
               </div>
 
-              <div class="flex-1 overflow-y-auto art-thin-scroll">
-                <Show
-                  when={!loading()}
-                  fallback={
-                    <div class="p-3 space-y-2.5">
-                      <div class="h-16 rounded-lg bg-[var(--surface)] border border-[var(--border)] animate-pulse" />
-                      <div class="h-16 rounded-lg bg-[var(--surface)] border border-[var(--border)] animate-pulse" />
-                      <div class="h-16 rounded-lg bg-[var(--surface)] border border-[var(--border)] animate-pulse" />
-                    </div>
-                  }
-                >
+              {/* PANE 3: ARTIFACT READER / LIVE HTML PREVIEW */}
+              <div data-sashay-pane="preview">
+                <div class="art-pane-body">
                   <Show
-                    when={filteredArtifacts().length > 0}
+                    when={selectedSummary()}
                     fallback={
-                      <div class="p-6 text-center space-y-3">
-                        <div class="space-y-1">
-                          <div class="text-sm font-medium text-[var(--text)]">
-                            {artifacts().length === 0
-                              ? "No artifacts published yet"
-                              : "No matching artifacts"}
+                      <div class="flex-1 overflow-y-auto art-thin-scroll p-6 sm:p-10">
+                        <div class="max-w-2xl mx-auto space-y-6">
+                          <div class="space-y-1.5">
+                            <h1 class="text-xl font-semibold tracking-tight m-0">
+                              Welcome to your Pushdoc workbench
+                            </h1>
+                            <p class="text-sm text-[var(--text-secondary)] m-0">
+                              Organize agent-generated HTML prototypes and
+                              Markdown docs across projects with 2-level
+                              folders, or drag any sash to read at full width.
+                            </p>
                           </div>
-                          <p class="text-xs text-[var(--text-secondary)] m-0">
-                            {artifacts().length === 0
-                              ? "Publish HTML or Markdown from the web UI or connect your coding agent."
-                              : "Try a different filter or push a doc into this folder."}
-                          </p>
+                          <AgentOnboardingCard onDismiss={() => {}} />
                         </div>
-                        <button
-                          type="button"
-                          class="art-btn art-btn-primary art-btn-sm"
-                          onClick={() => {
-                            setEditing(null);
-                            setFormOpen(true);
-                          }}
-                        >
-                          <PlusIcon class="w-3.5 h-3.5" />
-                          <span>Publish artifact</span>
-                        </button>
                       </div>
                     }
                   >
-                    <div class="divide-y divide-[var(--border)]">
-                      <For each={filteredArtifacts()}>
-                        {(item) => {
-                          const isSelected = () => selectedId() === item.id;
-                          return (
-                            <div
-                              role="button"
-                              tabindex={0}
+                    {(summary) => (
+                      <>
+                        <div class="shrink-0 h-11 px-3 pr-11 border-b border-[var(--border)] bg-[var(--surface)] flex items-center justify-between gap-2">
+                          <div class="flex items-center gap-2 min-w-0">
+                            <button
+                              type="button"
+                              class="art-btn art-btn-ghost art-btn-sm w-7 h-7 px-0 shrink-0"
+                              title={
+                                isFullWidth()
+                                  ? "Restore sidebars"
+                                  : "Collapse both sidebars for full-width reading"
+                              }
+                              aria-label={
+                                isFullWidth()
+                                  ? "Restore sidebars"
+                                  : "Expand preview to full width"
+                              }
+                              onClick={() => toggleFullWidth()}
+                            >
+                              {isFullWidth() ? (
+                                <MinimizeIcon />
+                              ) : (
+                                <MaximizeIcon />
+                              )}
+                            </button>
+
+                            <span
                               class={[
-                                "group px-3.5 py-3 cursor-pointer transition-colors border-l-[3px]",
+                                "shrink-0 font-mono text-[10px] font-semibold uppercase px-1.5 py-0.5 rounded border",
                                 {
-                                  "bg-[var(--surface)] border-l-[#e85a40] dark:border-l-[#f2b65a]":
-                                    isSelected(),
-                                  "border-l-transparent hover:bg-[var(--surface-hover)]":
-                                    !isSelected(),
+                                  "border-[var(--accent)]/30 bg-[var(--accent-soft)] text-[var(--accent)]":
+                                    summary().type === "html",
+                                  "border-[var(--border-strong)] bg-[var(--bg-subtle)] text-[var(--text-secondary)]":
+                                    summary().type === "markdown",
                                 },
                               ]}
-                              onClick={() => selectArtifact(item)}
-                              onKeyDown={(e) => {
-                                if (e.key === "Enter" || e.key === " ") {
-                                  e.preventDefault();
-                                  selectArtifact(item);
-                                }
-                              }}
                             >
-                              <div class="flex items-start justify-between gap-2">
-                                <div class="flex items-center gap-1.5 min-w-0">
-                                  <span
-                                    class={[
-                                      "shrink-0 font-mono text-[9.5px] font-semibold uppercase px-1.5 py-0.5 rounded border",
-                                      {
-                                        "border-[var(--accent)]/30 bg-[var(--accent-soft)] text-[var(--accent)]":
-                                          item.type === "html",
-                                        "border-[var(--border-strong)] bg-[var(--bg-subtle)] text-[var(--text-secondary)]":
-                                          item.type === "markdown",
-                                      },
-                                    ]}
-                                  >
-                                    {item.type === "html" ? "HTML" : "MD"}
-                                  </span>
-                                  <span class="text-[13px] font-semibold text-[var(--text)] truncate">
-                                    {item.title}
-                                  </span>
-                                </div>
-                                <span class="shrink-0 font-mono text-[10.5px] text-[var(--text-muted)]">
-                                  {formatRelativeTime(item.updatedAt)}
-                                </span>
-                              </div>
+                              {summary().type === "html" ? "HTML" : "MD"}
+                            </span>
 
-                              <div class="mt-2 flex items-center justify-between gap-2 text-[11px]">
-                                <div class="flex items-center gap-1.5 min-w-0 font-mono text-[var(--text-muted)]">
-                                  <Show when={item.folderPath}>
-                                    {(path) => (
-                                      <span class="px-1.5 py-0.5 rounded bg-[var(--bg-subtle)] text-[var(--text-secondary)] truncate max-w-[11rem]">
-                                        {path()}
-                                      </span>
-                                    )}
-                                  </Show>
-                                  <span class="shrink-0">{formatBytes(item.sizeBytes)}</span>
-                                </div>
+                            <h1 class="text-[13.5px] font-semibold truncate m-0">
+                              {summary().title}
+                            </h1>
+                          </div>
 
-                                <div class="flex items-center gap-1.5 shrink-0">
-                                  <span
-                                    class={[
-                                      "inline-flex items-center gap-1 text-[10.5px] font-medium",
-                                      {
-                                        "text-[var(--success)]":
-                                          item.visibility === "public",
-                                        "text-[var(--text-muted)]":
-                                          item.visibility === "private",
-                                      },
-                                    ]}
-                                  >
-                                    {item.visibility === "public" ? (
-                                      <GlobeIcon class="w-3 h-3" />
-                                    ) : (
-                                      <LockIcon class="w-3 h-3" />
-                                    )}
-                                    <span>
-                                      {item.visibility === "public"
-                                        ? "Unlisted"
-                                        : "Private"}
-                                    </span>
-                                  </span>
-
-                                  <button
-                                    type="button"
-                                    class="opacity-0 group-hover:opacity-100 focus:opacity-100 p-1 rounded hover:bg-[var(--bg-subtle)] text-[var(--text-secondary)] bg-transparent border-0 cursor-pointer transition-opacity"
-                                    title="Copy shareable link"
-                                    aria-label={`Copy link for ${item.title}`}
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      void handleCopyLink(item);
-                                    }}
-                                  >
-                                    {copiedId() === item.id ? (
-                                      <CheckIcon class="w-3 h-3 text-[var(--success)]" />
-                                    ) : (
-                                      <CopyIcon class="w-3 h-3" />
-                                    )}
-                                  </button>
-                                </div>
-                              </div>
-                            </div>
-                          );
-                        }}
-                      </For>
-                    </div>
-                  </Show>
-                </Show>
-              </div>
-            </div>
-          </div>
-
-          {/* PANE 2 BOTTOM BAR: FOLDER SUMMARY */}
-          <div data-sashay-bar="list">
-            <div class="space-y-2.5 text-xs">
-              <div class="grid grid-cols-3 gap-2 text-center">
-                <div class="p-2 rounded-md border border-[var(--border)] bg-[var(--bg-subtle)]">
-                  <div class="font-mono text-sm font-semibold">{listStats().md}</div>
-                  <div class="text-[10.5px] text-[var(--text-muted)]">Markdown</div>
-                </div>
-                <div class="p-2 rounded-md border border-[var(--border)] bg-[var(--bg-subtle)]">
-                  <div class="font-mono text-sm font-semibold">{listStats().html}</div>
-                  <div class="text-[10.5px] text-[var(--text-muted)]">HTML</div>
-                </div>
-                <div class="p-2 rounded-md border border-[var(--border)] bg-[var(--bg-subtle)]">
-                  <div class="font-mono text-sm font-semibold text-[var(--success)]">
-                    {listStats().pub}
-                  </div>
-                  <div class="text-[10.5px] text-[var(--text-muted)]">Unlisted</div>
-                </div>
-              </div>
-              <div class="font-mono text-[11px] px-2.5 py-1.5 rounded-md border border-[var(--border)] bg-[var(--bg-subtle)] text-[var(--text-secondary)] truncate">
-                $ pushdoc list{" "}
-                {selectedFolder()
-                  ? `--folder ${selectedFolder()!.path}`
-                  : selection().kind === "unfiled"
-                    ? "--unfiled"
-                    : ""}
-              </div>
-            </div>
-          </div>
-
-          {/* ==============================================================
-              PANE 3: ARTIFACT READER / LIVE HTML SANDBOX PREVIEW
-              ============================================================== */}
-          <div data-sashay-pane="preview">
-            <div class="art-pane-body">
-              <Show
-                when={selectedSummary()}
-                fallback={
-                  <div class="flex-1 overflow-y-auto art-thin-scroll p-6 sm:p-10">
-                    <div class="max-w-2xl mx-auto space-y-6">
-                      <div class="space-y-1.5">
-                        <h1 class="text-xl font-semibold tracking-tight m-0">
-                          Welcome to your Pushdoc workbench
-                        </h1>
-                        <p class="text-sm text-[var(--text-secondary)] m-0">
-                          Organize agent-generated HTML prototypes and Markdown docs
-                          across projects with 2-level folders, or drag any sash to read
-                          at full width.
-                        </p>
-                      </div>
-                      <AgentOnboardingCard onDismiss={() => {}} />
-                    </div>
-                  </div>
-                }
-              >
-                {(summary) => (
-                  <>
-                    {/* Preview Toolbar (extra right padding on desktop leaves room for Sashay's leaf ×) */}
-                    <div class="shrink-0 h-11 px-3 sm:pr-11 border-b border-[var(--border)] bg-[var(--surface)] flex items-center justify-between gap-2">
-                      <div class="flex items-center gap-2 min-w-0">
-                        <button
-                          type="button"
-                          class="art-btn art-btn-ghost art-btn-sm w-7 h-7 px-0 shrink-0 hidden sm:inline-flex"
-                          title={
-                            isFullWidth()
-                              ? "Restore sidebars"
-                              : "Collapse both sidebars for full-width reading"
-                          }
-                          aria-label={
-                            isFullWidth()
-                              ? "Restore sidebars"
-                              : "Expand preview to full width"
-                          }
-                          onClick={() => toggleFullWidth()}
-                        >
-                          {isFullWidth() ? <MinimizeIcon /> : <MaximizeIcon />}
-                        </button>
-
-                        <span
-                          class={[
-                            "shrink-0 font-mono text-[10px] font-semibold uppercase px-1.5 py-0.5 rounded border",
-                            {
-                              "border-[var(--accent)]/30 bg-[var(--accent-soft)] text-[var(--accent)]":
-                                summary().type === "html",
-                              "border-[var(--border-strong)] bg-[var(--bg-subtle)] text-[var(--text-secondary)]":
-                                summary().type === "markdown",
-                            },
-                          ]}
-                        >
-                          {summary().type === "html" ? "HTML" : "MD"}
-                        </span>
-
-                        <h1 class="text-[13.5px] font-semibold truncate m-0">
-                          {summary().title}
-                        </h1>
-                      </div>
-
-                      <div class="flex items-center gap-1.5 shrink-0">
-                        <SegmentedControl
-                          class="art-segmented"
-                          value={viewMode()}
-                          onValueChange={(val) => {
-                            if (val === "preview" || val === "source") {
-                              void handleViewModeChange(val);
-                            }
-                          }}
-                        >
-                          <SegmentedControlIndicator class="art-segmented-indicator" />
-                          <SegmentedControlItem
-                            value="preview"
-                            class="art-segmented-item px-2 text-[11px]"
-                          >
-                            Preview
-                          </SegmentedControlItem>
-                          <SegmentedControlItem
-                            value="source"
-                            class="art-segmented-item px-2 text-[11px]"
-                          >
-                            Source
-                          </SegmentedControlItem>
-                        </SegmentedControl>
-
-                        <Show
-                          when={
-                            summary().type === "html" && viewMode() === "preview"
-                          }
-                        >
-                          <div class="hidden xl:block">
+                          <div class="flex items-center gap-1.5 shrink-0">
                             <SegmentedControl
                               class="art-segmented"
-                              value={htmlViewport()}
+                              value={viewMode()}
                               onValueChange={(val) => {
-                                if (
-                                  val === "full" ||
-                                  val === "tablet" ||
-                                  val === "mobile"
-                                ) {
-                                  setHtmlViewport(val);
+                                if (val === "preview" || val === "source") {
+                                  void handleViewModeChange(val);
                                 }
                               }}
                             >
                               <SegmentedControlIndicator class="art-segmented-indicator" />
                               <SegmentedControlItem
-                                value="full"
-                                class="art-segmented-item px-1.5 text-[11px]"
+                                value="preview"
+                                class="art-segmented-item px-2 text-[11px]"
                               >
-                                Full
+                                Preview
                               </SegmentedControlItem>
                               <SegmentedControlItem
-                                value="tablet"
-                                class="art-segmented-item px-1.5 text-[11px]"
+                                value="source"
+                                class="art-segmented-item px-2 text-[11px]"
                               >
-                                Tablet
-                              </SegmentedControlItem>
-                              <SegmentedControlItem
-                                value="mobile"
-                                class="art-segmented-item px-1.5 text-[11px]"
-                              >
-                                Mobile
+                                Source
                               </SegmentedControlItem>
                             </SegmentedControl>
-                          </div>
-                        </Show>
 
-                        <button
-                          type="button"
-                          class="art-btn art-btn-sm h-7 w-7 px-0 sm:w-auto sm:px-2 text-[11.5px] shrink-0"
-                          aria-label={
-                            copiedId() === summary().id ? "Link copied" : "Copy link"
-                          }
-                          onClick={() => void handleCopyLink(summary())}
-                        >
-                          {copiedId() === summary().id ? (
-                            <CheckIcon class="w-3.5 h-3.5 text-[var(--success)]" />
-                          ) : (
-                            <CopyIcon class="w-3.5 h-3.5" />
-                          )}
-                          <span class="hidden sm:inline">
-                            {copiedId() === summary().id ? "Copied" : "Copy link"}
-                          </span>
-                        </button>
-
-                        <a
-                          href={`/a/${summary().id}`}
-                          class="hidden sm:inline-flex art-btn art-btn-ghost art-btn-sm w-7 h-7 px-0 shrink-0"
-                          title="Open standalone viewer"
-                          aria-label="Open standalone viewer"
-                          onClick={(e) => {
-                            e.preventDefault();
-                            navigate(`/a/${summary().id}`);
-                          }}
-                        >
-                          <ExternalLinkIcon />
-                        </a>
-                      </div>
-                    </div>
-
-                    {/* Preview Content Body */}
-                    <div class="flex-1 min-h-0 overflow-y-auto art-thin-scroll flex flex-col">
-                      <Show
-                        when={!loadingDetail() && selectedDetail()}
-                        fallback={
-                          <div class="max-w-3xl w-full mx-auto px-6 py-10 space-y-4">
-                            <div class="h-7 w-1/2 rounded bg-[var(--bg-subtle)] animate-pulse" />
-                            <div class="h-4 w-full rounded bg-[var(--bg-subtle)] animate-pulse" />
-                            <div class="h-4 w-4/5 rounded bg-[var(--bg-subtle)] animate-pulse" />
-                          </div>
-                        }
-                      >
-                        {(detail) => (
-                          <Show
-                            when={viewMode() === "preview"}
-                            fallback={
-                              <div class="p-5 max-w-5xl w-full mx-auto">
-                                <Show
-                                  when={!loadingSource() && sourceCode() !== null}
-                                  fallback={
-                                    <div class="text-xs text-[var(--text-muted)] py-10 text-center">
-                                      Loading source...
-                                    </div>
-                                  }
-                                >
-                                  <Loading
-                                    fallback={
-                                      <div class="text-xs text-[var(--text-muted)] py-10 text-center">
-                                        Highlighting source...
-                                      </div>
-                                    }
-                                  >
-                                    <SourceViewer
-                                      code={sourceCode() ?? ""}
-                                      lang={
-                                        detail().type === "html"
-                                          ? "html"
-                                          : "markdown"
-                                      }
-                                    />
-                                  </Loading>
-                                </Show>
-                              </div>
-                            }
-                          >
                             <Show
-                              when={detail().type === "html"}
-                              fallback={
-                                <div class="max-w-[48rem] w-full mx-auto px-6 sm:px-9 py-8 sm:py-10">
-                                  <div class="mb-6 pb-4 border-b border-[var(--border)] flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--text-muted)]">
-                                    <div class="flex items-center gap-2">
-                                      <span>
-                                        {detail().authorName
-                                          ? `Published by ${detail().authorName}`
-                                          : "Published artifact"}
-                                      </span>
-                                      <Show when={detail().folderPath}>
-                                        {(fp) => (
-                                          <span class="inline-flex items-center gap-1 font-mono px-1.5 py-0.5 rounded bg-[var(--bg-subtle)] text-[var(--text-secondary)]">
-                                            <FolderIcon class="w-3 h-3" />
-                                            <span>{fp()}</span>
-                                          </span>
-                                        )}
-                                      </Show>
-                                    </div>
-                                    <div class="flex items-center gap-2 font-mono">
-                                      <span>/a/{detail().id}</span>
-                                      <span>·</span>
-                                      <span>{formatBytes(detail().sizeBytes)}</span>
-                                      <span>·</span>
-                                      <span>
-                                        {formatRelativeTime(detail().updatedAt)}
-                                      </span>
-                                    </div>
-                                  </div>
-
-                                  <Loading
-                                    fallback={
-                                      <div class="space-y-3 py-4">
-                                        <div class="h-6 w-2/3 rounded bg-[var(--bg-subtle)] animate-pulse" />
-                                        <div class="h-4 w-full rounded bg-[var(--bg-subtle)] animate-pulse" />
-                                        <div class="h-4 w-4/5 rounded bg-[var(--bg-subtle)] animate-pulse" />
-                                      </div>
-                                    }
-                                  >
-                                    <MarkdownRenderer
-                                      content={detail().content ?? ""}
-                                    />
-                                  </Loading>
-                                </div>
+                              when={
+                                summary().type === "html" &&
+                                viewMode() === "preview"
                               }
                             >
-                              <div class="flex-1 flex justify-center bg-[var(--bg-subtle)] p-2 sm:p-4 min-h-full">
-                                <div
-                                  class={[
-                                    "w-full bg-white transition-all duration-200 overflow-hidden border border-[var(--border)] rounded-lg shadow-[var(--shadow-sm)]",
-                                    {
-                                      "max-w-[768px] shadow-[var(--shadow-md)]":
-                                        htmlViewport() === "tablet",
-                                      "max-w-[390px] rounded-2xl shadow-[var(--shadow-md)]":
-                                        htmlViewport() === "mobile",
-                                    },
-                                  ]}
+                              <div class="hidden xl:block">
+                                <SegmentedControl
+                                  class="art-segmented"
+                                  value={htmlViewport()}
+                                  onValueChange={(val) => {
+                                    if (
+                                      val === "full" ||
+                                      val === "tablet" ||
+                                      val === "mobile"
+                                    ) {
+                                      setHtmlViewport(val);
+                                    }
+                                  }}
                                 >
-                                  <iframe
-                                    title={detail().title}
-                                    src={detail().rawUrl}
-                                    sandbox="allow-scripts allow-forms allow-popups"
-                                    referrerpolicy="no-referrer"
-                                    class="w-full h-full min-h-[520px] border-0 block"
-                                  />
-                                </div>
+                                  <SegmentedControlIndicator class="art-segmented-indicator" />
+                                  <SegmentedControlItem
+                                    value="full"
+                                    class="art-segmented-item px-1.5 text-[11px]"
+                                  >
+                                    Full
+                                  </SegmentedControlItem>
+                                  <SegmentedControlItem
+                                    value="tablet"
+                                    class="art-segmented-item px-1.5 text-[11px]"
+                                  >
+                                    Tablet
+                                  </SegmentedControlItem>
+                                  <SegmentedControlItem
+                                    value="mobile"
+                                    class="art-segmented-item px-1.5 text-[11px]"
+                                  >
+                                    Mobile
+                                  </SegmentedControlItem>
+                                </SegmentedControl>
                               </div>
                             </Show>
-                          </Show>
-                        )}
-                      </Show>
-                    </div>
-                  </>
-                )}
-              </Show>
-            </div>
-          </div>
 
-          {/* PANE 3 BOTTOM BAR: SHARE, MOVE FOLDER (n = 2) & ACTIONS */}
-          <div data-sashay-bar="preview">
+                            <button
+                              type="button"
+                              class="art-btn art-btn-sm h-7 px-2 text-[11.5px] shrink-0"
+                              onClick={() => void handleCopyLink(summary())}
+                            >
+                              {copiedId() === summary().id ? (
+                                <CheckIcon class="w-3.5 h-3.5 text-[var(--success)]" />
+                              ) : (
+                                <CopyIcon class="w-3.5 h-3.5" />
+                              )}
+                              <span>
+                                {copiedId() === summary().id
+                                  ? "Copied"
+                                  : "Copy link"}
+                              </span>
+                            </button>
+
+                            <a
+                              href={`/a/${summary().id}`}
+                              class="art-btn art-btn-ghost art-btn-sm w-7 h-7 px-0 shrink-0"
+                              title="Open standalone viewer"
+                              aria-label="Open standalone viewer"
+                              onClick={(e) => {
+                                e.preventDefault();
+                                navigate(`/a/${summary().id}`);
+                              }}
+                            >
+                              <ExternalLinkIcon />
+                            </a>
+                          </div>
+                        </div>
+
+                        {renderPreviewContent()}
+                      </>
+                    )}
+                  </Show>
+                </div>
+              </div>
+
+              {/* PANE 3 BOTTOM BAR: SHARE, MOVE FOLDER (n = 2) & ACTIONS */}
+              <div data-sashay-bar="preview">{renderShareFolderPanel()}</div>
+            </SashayFrame>
+          }
+        >
+          {/* ================================================================
+              DEDICATED FULL-WIDTH MOBILE LAYOUT (< 768px)
+              Zero left rail, zero stacked sash edges — 100% reading width
+              ================================================================ */}
+          <div class="flex-1 min-h-0 flex flex-col bg-[var(--bg)]">
             <Show
-              when={selectedSummary()}
+              when={mobilePane() === "preview" && selectedSummary()}
               fallback={
-                <p class="text-xs text-[var(--text-muted)] m-0">
-                  Select an artifact to manage sharing, folder placement, and editing.
-                </p>
+                <>
+                  {/* Horizontal Top Switcher for Folders / Artifacts / Preview */}
+                  <div class="shrink-0 px-3 py-2 border-b border-[var(--border)] bg-[var(--bg-subtle)]">
+                    <SegmentedControl
+                      class="art-segmented w-full"
+                      value={mobilePane()}
+                      onValueChange={(val) => {
+                        if (
+                          val === "folders" ||
+                          val === "list" ||
+                          val === "preview"
+                        ) {
+                          setMobilePane(val);
+                        }
+                      }}
+                    >
+                      <SegmentedControlIndicator class="art-segmented-indicator" />
+                      <SegmentedControlItem
+                        value="folders"
+                        class="art-segmented-item flex-1"
+                      >
+                        Folders
+                      </SegmentedControlItem>
+                      <SegmentedControlItem
+                        value="list"
+                        class="art-segmented-item flex-1"
+                      >
+                        Artifacts ({filteredArtifacts().length})
+                      </SegmentedControlItem>
+                      <SegmentedControlItem
+                        value="preview"
+                        class="art-segmented-item flex-1"
+                        disabled={!selectedSummary()}
+                      >
+                        Preview
+                      </SegmentedControlItem>
+                    </SegmentedControl>
+                  </div>
+
+                  <Show
+                    when={mobilePane() === "folders"}
+                    fallback={
+                      <div class="flex-1 min-h-0 flex flex-col bg-[var(--bg)]">
+                        {renderArtifactsList()}
+                      </div>
+                    }
+                  >
+                    <div class="flex-1 min-h-0 flex flex-col bg-[var(--bg-subtle)]">
+                      {renderFoldersTree()}
+                    </div>
+                  </Show>
+                </>
               }
             >
-              {(item) => (
-                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-                  {/* Move Folder (n = 2) */}
-                  <div class="p-2.5 rounded-lg border border-[var(--border)] bg-[var(--bg-subtle)] space-y-2">
-                    <div class="flex items-center justify-between gap-2">
-                      <span class="text-[10.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                        Folder (n = 2)
+              {(summary) => (
+                <div class="flex-1 min-h-0 flex flex-col bg-[var(--surface)] relative">
+                  {/* Single Slim Mobile Reader Bar: ← Back + Preview/Source + Copy + Folder/Share */}
+                  <div class="shrink-0 h-11 px-2.5 border-b border-[var(--border)] bg-[var(--surface)] flex items-center justify-between gap-2">
+                    <button
+                      type="button"
+                      class="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text)] bg-transparent border-0 px-1.5 py-1.5 rounded-md cursor-pointer min-w-0"
+                      onClick={() => {
+                        setMobileShareOpen(false);
+                        setMobilePane("list");
+                      }}
+                    >
+                      <ArrowLeftIcon class="w-4 h-4 shrink-0" />
+                      <span class="truncate max-w-[7rem]">
+                        {activeListTitle()}
                       </span>
-                      <span class="font-mono text-[11px] text-[var(--accent)] truncate">
-                        {item().folderPath ?? "Unfiled"}
-                      </span>
-                    </div>
-                    <div class="grid grid-cols-2 gap-1.5">
-                      <select
-                        class="art-input h-8 px-2 text-xs font-mono"
-                        aria-label="Project folder (Level 1)"
-                        value={selectedArtifactRootFolderId()}
-                        onChange={(e) => {
-                          const nextRootId = e.currentTarget.value || null;
-                          void handleMoveArtifact(item(), nextRootId);
-                        }}
-                      >
-                        <option value="">Unfiled</option>
-                        <For each={rootFolders()}>
-                          {(root) => (
-                            <option value={root.id}>{root.name}</option>
-                          )}
-                        </For>
-                      </select>
+                    </button>
 
-                      <select
-                        class="art-input h-8 px-2 text-xs font-mono"
-                        aria-label="Subfolder (Level 2)"
-                        disabled={!selectedArtifactRootFolderId()}
-                        value={selectedArtifactSubfolderId()}
-                        onChange={(e) => {
-                          const subId = e.currentTarget.value;
-                          const targetId =
-                            subId || selectedArtifactRootFolderId() || null;
-                          void handleMoveArtifact(item(), targetId);
+                    <div class="flex items-center gap-1.5 shrink-0">
+                      <SegmentedControl
+                        class="art-segmented"
+                        value={viewMode()}
+                        onValueChange={(val) => {
+                          if (val === "preview" || val === "source") {
+                            void handleViewModeChange(val);
+                          }
                         }}
                       >
-                        <option value="">
-                          {selectedArtifactRootFolderId()
-                            ? "(project root)"
-                            : "—"}
-                        </option>
-                        <For each={selectedArtifactAvailableSubfolders()}>
-                          {(sub) => <option value={sub.id}>{sub.name}</option>}
-                        </For>
-                      </select>
+                        <SegmentedControlIndicator class="art-segmented-indicator" />
+                        <SegmentedControlItem
+                          value="preview"
+                          class="art-segmented-item px-2.5 h-7 text-xs"
+                        >
+                          Preview
+                        </SegmentedControlItem>
+                        <SegmentedControlItem
+                          value="source"
+                          class="art-segmented-item px-2.5 h-7 text-xs"
+                        >
+                          Source
+                        </SegmentedControlItem>
+                      </SegmentedControl>
+
+                      <button
+                        type="button"
+                        class="art-btn art-btn-sm h-8 w-8 px-0 shrink-0"
+                        aria-label={
+                          copiedId() === summary().id
+                            ? "Link copied"
+                            : "Copy shareable link"
+                        }
+                        onClick={() => void handleCopyLink(summary())}
+                      >
+                        {copiedId() === summary().id ? (
+                          <CheckIcon class="w-3.5 h-3.5 text-[var(--success)]" />
+                        ) : (
+                          <CopyIcon class="w-3.5 h-3.5" />
+                        )}
+                      </button>
+
+                      <button
+                        type="button"
+                        class={[
+                          "art-btn art-btn-sm h-8 px-2.5 text-xs shrink-0",
+                          {
+                            "border-[var(--accent)] text-[var(--accent)]":
+                              mobileShareOpen(),
+                          },
+                        ]}
+                        aria-label="Share and folder options"
+                        aria-expanded={mobileShareOpen() ? "true" : "false"}
+                        onClick={() => setMobileShareOpen((v) => !v)}
+                      >
+                        <FolderIcon class="w-3.5 h-3.5" />
+                        <span>Info</span>
+                      </button>
                     </div>
                   </div>
 
-                  {/* Visibility, Share & Edit/Delete */}
-                  <div class="p-2.5 rounded-lg border border-[var(--border)] bg-[var(--bg-subtle)] space-y-2">
-                    <div class="flex items-center justify-between gap-2">
-                      <span class="text-[10.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                        Visibility &amp; Actions
-                      </span>
-                      <label class="inline-flex items-center gap-1.5 text-xs text-[var(--text-secondary)] cursor-pointer select-none">
-                        <span>
-                          {item().visibility === "public" ? "Unlisted" : "Private"}
-                        </span>
-                        <Switch
-                          class="art-switch"
-                          checked={item().visibility === "public"}
-                          aria-label={`Toggle public link for ${item().title}`}
-                          onCheckedChange={(checked) =>
-                            void handleToggleVisibility(item(), checked)
-                          }
-                        >
-                          <SwitchThumb class="art-switch-thumb" />
-                        </Switch>
-                      </label>
-                    </div>
+                  {/* Full-Width 390px Reading Canvas */}
+                  {renderPreviewContent()}
 
-                    <div class="font-mono text-[11px] text-[var(--text-secondary)] truncate">
-                      {item().url}
-                    </div>
-
-                    <div class="flex items-center justify-between gap-2 pt-0.5">
-                      <span class="font-mono text-[10.5px] text-[var(--text-muted)]">
-                        {formatBytes(item().sizeBytes)} ·{" "}
-                        {formatRelativeTime(item().updatedAt)}
-                      </span>
-                      <div class="flex items-center gap-1">
+                  {/* Slide-Up Share & Folder Sheet (on-demand, zero permanent footer height) */}
+                  <Show when={mobileShareOpen()}>
+                    <div
+                      class="fixed inset-0 z-40 bg-black/45 backdrop-blur-[2px]"
+                      onClick={() => setMobileShareOpen(false)}
+                    />
+                    <div class="fixed inset-x-0 bottom-0 z-50 rounded-t-2xl border-t border-[var(--border)] bg-[var(--surface)] shadow-[var(--shadow-md)] p-4 pb-6 space-y-3 max-h-[75dvh] overflow-y-auto">
+                      <div class="flex items-center justify-between gap-2">
+                        <div class="min-w-0">
+                          <div class="text-sm font-semibold truncate">
+                            {summary().title}
+                          </div>
+                          <div class="text-[11px] font-mono text-[var(--text-muted)]">
+                            /a/{summary().id}
+                          </div>
+                        </div>
                         <button
                           type="button"
-                          class="art-btn art-btn-sm h-7 px-2 text-[11px]"
-                          onClick={() => void handleOpenEdit(item())}
+                          class="art-btn art-btn-ghost art-btn-sm w-8 h-8 px-0 shrink-0"
+                          aria-label="Close panel"
+                          onClick={() => setMobileShareOpen(false)}
                         >
-                          <EditIcon class="w-3 h-3" />
-                          <span>Edit</span>
-                        </button>
-                        <button
-                          type="button"
-                          class="art-btn art-btn-danger art-btn-sm h-7 px-2 text-[11px]"
-                          onClick={() => void handleDeleteArtifact(item())}
-                        >
-                          <TrashIcon class="w-3 h-3" />
-                          <span>Delete</span>
+                          <CloseIcon class="w-4 h-4" />
                         </button>
                       </div>
+                      {renderShareFolderPanel()}
                     </div>
-                  </div>
+                  </Show>
                 </div>
               )}
             </Show>
           </div>
-        </SashayFrame>
+        </Show>
       </main>
 
       <ArtifactFormDialog
@@ -1808,8 +2214,11 @@ export function DashboardPage(props: DashboardPageProps) {
           });
           setSelectedId(saved.id);
           setPreviewClosed(false);
-          sashayHandle?.reveal("preview");
-          // Refresh full detail if editing current selection
+          if (isMobile()) {
+            setMobilePane("preview");
+          } else {
+            sashayHandle?.reveal("preview");
+          }
           if (selectedDetail()?.id === saved.id) {
             void api.getArtifact(saved.id).then((d) => {
               setSelectedDetail(d);
@@ -1834,7 +2243,7 @@ export function DashboardPage(props: DashboardPageProps) {
               [created.parentId!]: true,
             }));
           }
-          setSelection({ kind: "folder", folderId: created.id });
+          selectNav({ kind: "folder", folderId: created.id });
         }}
       />
 
