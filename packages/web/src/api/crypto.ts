@@ -21,6 +21,20 @@ export async function sha256Hex(input: string): Promise<string> {
   return toHex(new Uint8Array(digest));
 }
 
+export async function sha256Base64Url(input: string): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", encoder.encode(input));
+  return toBase64Url(new Uint8Array(digest));
+}
+
+export function constantTimeEqual(a: string, b: string): boolean {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) {
+    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
 export function generateBearerToken(): string {
   const bytes = new Uint8Array(24);
   crypto.getRandomValues(bytes);
@@ -31,6 +45,18 @@ export function generateDeviceCode(): string {
   const bytes = new Uint8Array(24);
   crypto.getRandomValues(bytes);
   return toHex(bytes);
+}
+
+export function generateOAuthClientId(): string {
+  const bytes = new Uint8Array(16);
+  crypto.getRandomValues(bytes);
+  return `mcp_${toBase64Url(bytes)}`;
+}
+
+export function generateOAuthCode(): string {
+  const bytes = new Uint8Array(32);
+  crypto.getRandomValues(bytes);
+  return toBase64Url(bytes);
 }
 
 const USER_CODE_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
