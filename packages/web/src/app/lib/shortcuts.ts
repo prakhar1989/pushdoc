@@ -51,11 +51,20 @@ export function getShortcutGroups(): ShortcutGroup[] {
       title: "Document & Workspace",
       items: [
         { keys: ["V"], description: "Toggle Preview / Source" },
+        { keys: ["E"], description: "Edit artifact (inline Notion editor for Markdown)" },
+        { keys: ["D"], description: "New blank Markdown doc" },
         { keys: ["C"], description: "Copy shareable link" },
-        { keys: ["E"], description: "Edit selected artifact" },
         { keys: ["O"], description: "Open standalone / raw view" },
-        { keys: ["N"], description: "Publish new artifact" },
+        { keys: ["N"], description: "Publish artifact via form / upload" },
         { keys: ["⇧", "N"], description: "New folder" },
+      ],
+    },
+    {
+      title: "Markdown Editor",
+      items: [
+        { keys: ["/"], description: "Open slash command block menu" },
+        { keys: [`${mod}S`], description: "Save changes immediately" },
+        { keys: [`${mod}K`], description: "Add or edit link on selection" },
       ],
     },
   ];

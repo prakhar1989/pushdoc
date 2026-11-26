@@ -37,11 +37,13 @@ function preloadFonts(): Plugin {
   };
 }
 
+const isVitest = Boolean(process.env.VITEST);
+
 export default defineConfig({
   plugins: [
     tailwindcss(),
     solid(),
-    cloudflare(),
+    ...(isVitest ? [] : [cloudflare()]),
     preloadFonts(),
   ],
   optimizeDeps: {

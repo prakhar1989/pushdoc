@@ -20,6 +20,7 @@ import {
   formatRelativeTime,
   type ArtifactDetail,
   type ArtifactSummary,
+  type ArtifactVisibility,
   type FolderSummary,
   type UserSummary,
 } from "@artifacts/shared";
@@ -35,6 +36,7 @@ import {
   CopyIcon,
   EditIcon,
   ExternalLinkIcon,
+  FilePlusIcon,
   FolderIcon,
   FolderPlusIcon,
   GlobeIcon,
@@ -53,9 +55,11 @@ import {
   SunIcon,
   TrashIcon,
 } from "../components/Icons.js";
+import type { NotionMarkdownEditorHandle } from "../components/NotionMarkdownEditor.js";
 import { SashayFrame } from "../components/Sashay.js";
 import { TokensDialog } from "../components/TokensDialog.js";
 import { api } from "../lib/api.js";
+import { preloadNotionMarkdownEditor } from "../lib/data.js";
 import { navigate } from "../lib/router.js";
 import { hasOpenDialog, isEditableTarget } from "../lib/shortcuts.js";
 import { useTheme } from "../lib/theme.js";
@@ -64,6 +68,11 @@ import { notify } from "../lib/toast.js";
 const MarkdownRenderer = lazy(() =>
   import("../components/MarkdownRenderer.js").then((m) => ({
     default: m.MarkdownRenderer,
+  }))
+);
+const NotionMarkdownEditor = lazy(() =>
+  preloadNotionMarkdownEditor().then((m) => ({
+    default: m.NotionMarkdownEditor,
   }))
 );
 const SourceViewer = lazy(() =>
@@ -143,7 +152,12 @@ export function DashboardPage(props: DashboardPageProps) {
   );
   const [selectedDetail, setSelectedDetail] = createSignal<ArtifactDetail | null>(null);
   const [loadingDetail, setLoadingDetail] = createSignal(false);
-  const [viewMode, setViewMode] = createSignal<"preview" | "source">("preview");
+  const [viewMode, setViewMode] = createSignal<"preview" | "edit" | "source">("preview");
+  const [draftDoc, setDraftDoc] = createSignal<{
+    visibility: ArtifactVisibility;
+    folderId: string | null;
+    folderPath: string | null;
+  } | null>(null);
   const [htmlViewport, setHtmlViewport] = createSignal<"full" | "tablet" | "mobile">("full");
   const [sourceCode, setSourceCode] = createSignal<string | null>(null);
   const [loadingSource, setLoadingSource] = createSignal(false);
@@ -160,9 +174,12 @@ export function DashboardPage(props: DashboardPageProps) {
   const [tokensOpen, setTokensOpen] = createSignal(false);
 
   let sashayHandle: SashayHandle | null = null;
+  let editorHandle: NotionMarkdownEditorHandle | null = null;
   let searchInputEl: HTMLInputElement | undefined;
   let detailRequestSeq = 0;
   let suppressLayoutUrl = false;
+  let skipNextDetailFetchId: string | null = null;
+  let pendingInitialViewMode: "preview" | "edit" | null = null;
 
   // Derived folder structures
   const folderById = createMemo(() => {
@@ -479,6 +496,9 @@ export function DashboardPage(props: DashboardPageProps) {
           e.preventDefault();
           void handleOpenEdit(current);
         }
+      } else if (key === "d") {
+        e.preventDefault();
+        void startNewDraftDoc();
       } else if (key === "o") {
         const current = selectedSummary();
         if (current) {
@@ -510,9 +530,15 @@ export function DashboardPage(props: DashboardPageProps) {
         setSourceCode(null);
         return;
       }
+      if (skipNextDetailFetchId === id) {
+        skipNextDetailFetchId = null;
+        return;
+      }
       const seq = ++detailRequestSeq;
+      const nextMode = pendingInitialViewMode ?? "preview";
+      pendingInitialViewMode = null;
       setLoadingDetail(true);
-      setViewMode("preview");
+      setViewMode(nextMode);
       setSourceCode(null);
 
       void api
@@ -559,6 +585,10 @@ export function DashboardPage(props: DashboardPageProps) {
   }
 
   function selectArtifact(item: ArtifactSummary) {
+    if (viewMode() === "edit" && selectedId() !== item.id) {
+      void editorHandle?.flushSave();
+    }
+    setDraftDoc(null);
     setSelectedId(item.id);
     setPreviewClosed(false);
     setMobileShareOpen(false);
@@ -567,6 +597,68 @@ export function DashboardPage(props: DashboardPageProps) {
     } else {
       sashayHandle?.reveal("preview");
     }
+  }
+
+  async function startNewDraftDoc() {
+    if (viewMode() === "edit") {
+      await editorHandle?.flushSave();
+    }
+    const f = selectedFolder();
+    setMobileMenuOpen(false);
+    setMobileShareOpen(false);
+    setDraftDoc({
+      visibility: "public",
+      folderId: f?.id ?? null,
+      folderPath: f?.path ?? null,
+    });
+    setViewMode("edit");
+    setPreviewClosed(false);
+    if (isMobile()) {
+      setMobilePane("preview");
+    } else {
+      sashayHandle?.reveal("preview");
+    }
+  }
+
+  async function handleDraftSave(payload: { title: string; content: string }) {
+    const draft = draftDoc();
+    if (!draft) return;
+    const created = await api.createArtifact({
+      title: payload.title,
+      type: "markdown",
+      visibility: draft.visibility,
+      folderId: draft.folderId,
+      content: payload.content,
+    });
+    const detail: ArtifactDetail = {
+      ...created,
+      content: payload.content,
+      rawUrl: `${window.location.origin}/raw/${created.id}`,
+    };
+    setArtifacts((prev) => [created, ...prev]);
+    skipNextDetailFetchId = created.id;
+    setSelectedDetail(detail);
+    setSourceCode(payload.content);
+    setSelectedId(created.id);
+    setDraftDoc(null);
+    setViewMode("edit");
+    notify("Document published");
+  }
+
+  async function handleInlineMarkdownSave(payload: { title: string; content: string }) {
+    const current = selectedDetail();
+    if (!current) return;
+    const updated = await api.updateArtifact(current.id, {
+      title: payload.title,
+      content: payload.content,
+    });
+    setArtifacts((prev) => prev.map((a) => (a.id === updated.id ? updated : a)));
+    setSelectedDetail((prev) =>
+      prev && prev.id === updated.id
+        ? { ...prev, ...updated, content: payload.content }
+        : prev
+    );
+    setSourceCode(payload.content);
   }
 
   function applySplit(fractions: number[]) {
@@ -606,11 +698,16 @@ export function DashboardPage(props: DashboardPageProps) {
   }
 
   function resetToHome() {
+    if (viewMode() === "edit") {
+      void editorHandle?.flushSave();
+    }
     suppressLayoutUrl = true;
+    setDraftDoc(null);
     setSelection({ kind: "all" });
     setSearch("");
     setTypeFilter("all");
     setSelectedId(null);
+    setViewMode("preview");
     setPreviewClosed(false);
     setLayoutCode("");
     setMobileMenuOpen(false);
@@ -656,10 +753,14 @@ export function DashboardPage(props: DashboardPageProps) {
     selectArtifact(list[nextIdx]);
   }
 
-  async function handleViewModeChange(next: "preview" | "source") {
-    setViewMode(next);
+  async function handleViewModeChange(next: "preview" | "edit" | "source") {
     const current = selectedDetail();
-    if (next === "source" && current && sourceCode() === null) {
+    if (next === "edit" && current && current.type !== "markdown") return;
+    if (viewMode() === "edit" && next !== "edit") {
+      await editorHandle?.flushSave();
+    }
+    setViewMode(next);
+    if ((next === "source" || next === "edit") && current && sourceCode() === null) {
       setLoadingSource(true);
       try {
         const withContent = await api.getArtifact(current.id, {
@@ -753,6 +854,16 @@ export function DashboardPage(props: DashboardPageProps) {
 
   async function handleOpenEdit(item: ArtifactSummary) {
     setMobileShareOpen(false);
+    if (item.type === "markdown") {
+      setDraftDoc(null);
+      if (selectedId() !== item.id) {
+        pendingInitialViewMode = "edit";
+        selectArtifact(item);
+      } else {
+        await handleViewModeChange(viewMode() === "edit" ? "preview" : "edit");
+      }
+      return;
+    }
     try {
       const detail = await api.getArtifact(item.id, { includeContent: true });
       setEditing(detail);
@@ -1278,17 +1389,27 @@ export function DashboardPage(props: DashboardPageProps) {
                         : "Try a different filter or push a doc into this folder."}
                     </p>
                   </div>
-                  <button
-                    type="button"
-                    class="art-btn art-btn-primary art-btn-sm"
-                    onClick={() => {
-                      setEditing(null);
-                      setFormOpen(true);
-                    }}
-                  >
-                    <PlusIcon class="w-3.5 h-3.5" />
-                    <span>Publish artifact</span>
-                  </button>
+                  <div class="flex items-center justify-center gap-2 flex-wrap">
+                    <button
+                      type="button"
+                      class="art-btn art-btn-primary art-btn-sm"
+                      onClick={() => void startNewDraftDoc()}
+                    >
+                      <FilePlusIcon class="w-3.5 h-3.5" />
+                      <span>New Markdown doc</span>
+                    </button>
+                    <button
+                      type="button"
+                      class="art-btn art-btn-sm"
+                      onClick={() => {
+                        setEditing(null);
+                        setFormOpen(true);
+                      }}
+                    >
+                      <PlusIcon class="w-3.5 h-3.5" />
+                      <span>Upload / HTML</span>
+                    </button>
+                  </div>
                 </div>
               }
             >
@@ -1409,6 +1530,106 @@ export function DashboardPage(props: DashboardPageProps) {
     );
   }
 
+  function renderDraftCanvas() {
+    return (
+      <Show when={draftDoc()}>
+        {(draft) => (
+          <>
+            <div class="shrink-0 h-11 px-3 pr-11 border-b border-[var(--border)] bg-[var(--surface)] flex items-center justify-between gap-2">
+              <div class="flex items-center gap-2 min-w-0">
+                <Show when={isMobile()}>
+                  <button
+                    type="button"
+                    class="inline-flex items-center gap-1 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text)] bg-transparent border-0 px-1 py-1 rounded-md cursor-pointer shrink-0"
+                    onClick={() => {
+                      setDraftDoc(null);
+                      setViewMode("preview");
+                      setMobilePane("list");
+                    }}
+                  >
+                    <ArrowLeftIcon class="w-4 h-4 shrink-0" />
+                  </button>
+                </Show>
+                <span class="shrink-0 font-mono text-[10px] font-semibold uppercase px-1.5 py-0.5 rounded border border-[var(--border-strong)] bg-[var(--bg-subtle)] text-[var(--text-secondary)]">
+                  MD
+                </span>
+                <span class="text-[13.5px] font-semibold truncate">
+                  New Markdown Doc
+                </span>
+                <Show when={draft().folderPath}>
+                  {(fp) => (
+                    <span class="hidden sm:inline font-mono text-[10.5px] px-1.5 py-0.5 rounded bg-[var(--bg-subtle)] text-[var(--text-muted)] truncate">
+                      {fp()}
+                    </span>
+                  )}
+                </Show>
+              </div>
+
+              <div class="flex items-center gap-2 shrink-0">
+                <label class="inline-flex items-center gap-1.5 text-xs text-[var(--text-secondary)] cursor-pointer select-none">
+                  <span class="hidden sm:inline">
+                    {draft().visibility === "public" ? "Unlisted" : "Private"}
+                  </span>
+                  <Switch
+                    class="art-switch"
+                    checked={draft().visibility === "public"}
+                    aria-label="Toggle unlisted public access for new document"
+                    onCheckedChange={(checked) =>
+                      setDraftDoc((prev) =>
+                        prev
+                          ? { ...prev, visibility: checked ? "public" : "private" }
+                          : prev
+                      )
+                    }
+                  >
+                    <SwitchThumb class="art-switch-thumb" />
+                  </Switch>
+                </label>
+
+                <button
+                  type="button"
+                  class="art-btn art-btn-ghost art-btn-sm h-7 px-2 text-xs"
+                  onClick={() => {
+                    setDraftDoc(null);
+                    setViewMode("preview");
+                    if (isMobile()) setMobilePane("list");
+                  }}
+                >
+                  Discard
+                </button>
+              </div>
+            </div>
+
+            <div class="flex-1 min-h-0 overflow-y-auto overflow-x-hidden art-thin-scroll flex flex-col">
+              <div class="max-w-[68rem] w-full mx-auto px-5 md:px-12 lg:px-16 py-6 md:py-10 min-w-0">
+                <Loading
+                  fallback={
+                    <div class="space-y-3 py-4">
+                      <div class="h-8 w-1/2 rounded bg-[var(--bg-subtle)] animate-pulse" />
+                      <div class="h-4 w-full rounded bg-[var(--bg-subtle)] animate-pulse" />
+                    </div>
+                  }
+                >
+                  <NotionMarkdownEditor
+                    docId="draft-new"
+                    title=""
+                    content=""
+                    isDraft={true}
+                    autoFocus={true}
+                    onHandle={(h) => {
+                      editorHandle = h;
+                    }}
+                    onSave={(payload) => handleDraftSave(payload)}
+                  />
+                </Loading>
+              </div>
+            </div>
+          </>
+        )}
+      </Show>
+    );
+  }
+
   function renderPreviewContent() {
     return (
       <div class="flex-1 min-h-0 overflow-y-auto overflow-x-hidden art-thin-scroll flex flex-col">
@@ -1424,73 +1645,101 @@ export function DashboardPage(props: DashboardPageProps) {
         >
           {(detail) => (
             <Show
-              when={viewMode() === "preview"}
+              when={viewMode() === "source"}
               fallback={
-                <div class="p-4 md:p-6 max-w-[74rem] w-full mx-auto min-w-0">
-                  <Show
-                    when={!loadingSource() && sourceCode() !== null}
-                    fallback={
-                      <div class="text-xs text-[var(--text-muted)] py-10 text-center">
-                        Loading source...
-                      </div>
-                    }
-                  >
-                    <Loading
+                <Show
+                  when={viewMode() === "edit" && detail().type === "markdown"}
+                  fallback={
+                    <Show
+                      when={detail().type === "html"}
                       fallback={
-                        <div class="text-xs text-[var(--text-muted)] py-10 text-center">
-                          Highlighting source...
+                        <div class="max-w-[68rem] w-full mx-auto px-5 md:px-10 lg:px-12 py-6 md:py-10 min-w-0">
+                          <Loading
+                            fallback={
+                              <div class="space-y-3 py-4">
+                                <div class="h-6 w-2/3 rounded bg-[var(--bg-subtle)] animate-pulse" />
+                                <div class="h-4 w-full rounded bg-[var(--bg-subtle)] animate-pulse" />
+                                <div class="h-4 w-4/5 rounded bg-[var(--bg-subtle)] animate-pulse" />
+                              </div>
+                            }
+                          >
+                            <MarkdownRenderer content={detail().content ?? ""} />
+                          </Loading>
                         </div>
                       }
                     >
-                      <SourceViewer
-                        code={sourceCode() ?? ""}
-                        lang={detail().type === "html" ? "html" : "markdown"}
-                      />
-                    </Loading>
-                  </Show>
-                </div>
-              }
-            >
-              <Show
-                when={detail().type === "html"}
-                fallback={
-                  <div class="max-w-[68rem] w-full mx-auto px-5 md:px-10 lg:px-12 py-6 md:py-10 min-w-0">
+                      <div class="flex-1 flex justify-center bg-[var(--bg-subtle)] p-0 md:p-4 min-h-full">
+                        <div
+                          class={[
+                            "w-full bg-white transition-all duration-200 overflow-hidden md:border md:border-[var(--border)] md:rounded-lg md:shadow-[var(--shadow-sm)]",
+                            {
+                              "max-w-[768px] shadow-[var(--shadow-md)]":
+                                !isMobile() && htmlViewport() === "tablet",
+                              "max-w-[390px] rounded-2xl shadow-[var(--shadow-md)]":
+                                !isMobile() && htmlViewport() === "mobile",
+                            },
+                          ]}
+                        >
+                          <iframe
+                            title={detail().title}
+                            src={detail().rawUrl}
+                            sandbox="allow-scripts allow-forms allow-popups"
+                            referrerpolicy="no-referrer"
+                            class="w-full h-full min-h-[520px] border-0 block"
+                          />
+                        </div>
+                      </div>
+                    </Show>
+                  }
+                >
+                  <div class="max-w-[68rem] w-full mx-auto px-5 md:px-12 lg:px-16 py-6 md:py-10 min-w-0">
                     <Loading
                       fallback={
                         <div class="space-y-3 py-4">
-                          <div class="h-6 w-2/3 rounded bg-[var(--bg-subtle)] animate-pulse" />
+                          <div class="h-8 w-1/2 rounded bg-[var(--bg-subtle)] animate-pulse" />
                           <div class="h-4 w-full rounded bg-[var(--bg-subtle)] animate-pulse" />
                           <div class="h-4 w-4/5 rounded bg-[var(--bg-subtle)] animate-pulse" />
                         </div>
                       }
                     >
-                      <MarkdownRenderer content={detail().content ?? ""} />
+                      <NotionMarkdownEditor
+                        docId={detail().id}
+                        title={detail().title}
+                        content={detail().content ?? sourceCode() ?? ""}
+                        autoFocus={true}
+                        onHandle={(h) => {
+                          editorHandle = h;
+                        }}
+                        onSave={(payload) => handleInlineMarkdownSave(payload)}
+                      />
                     </Loading>
                   </div>
-                }
-              >
-                <div class="flex-1 flex justify-center bg-[var(--bg-subtle)] p-0 md:p-4 min-h-full">
-                  <div
-                    class={[
-                      "w-full bg-white transition-all duration-200 overflow-hidden md:border md:border-[var(--border)] md:rounded-lg md:shadow-[var(--shadow-sm)]",
-                      {
-                        "max-w-[768px] shadow-[var(--shadow-md)]":
-                          !isMobile() && htmlViewport() === "tablet",
-                        "max-w-[390px] rounded-2xl shadow-[var(--shadow-md)]":
-                          !isMobile() && htmlViewport() === "mobile",
-                      },
-                    ]}
+                </Show>
+              }
+            >
+              <div class="p-4 md:p-6 max-w-[74rem] w-full mx-auto min-w-0">
+                <Show
+                  when={!loadingSource() && sourceCode() !== null}
+                  fallback={
+                    <div class="text-xs text-[var(--text-muted)] py-10 text-center">
+                      Loading source...
+                    </div>
+                  }
+                >
+                  <Loading
+                    fallback={
+                      <div class="text-xs text-[var(--text-muted)] py-10 text-center">
+                        Highlighting source...
+                      </div>
+                    }
                   >
-                    <iframe
-                      title={detail().title}
-                      src={detail().rawUrl}
-                      sandbox="allow-scripts allow-forms allow-popups"
-                      referrerpolicy="no-referrer"
-                      class="w-full h-full min-h-[520px] border-0 block"
+                    <SourceViewer
+                      code={sourceCode() ?? ""}
+                      lang={detail().type === "html" ? "html" : "markdown"}
                     />
-                  </div>
-                </div>
-              </Show>
+                  </Loading>
+                </Show>
+              </div>
             </Show>
           )}
         </Show>
@@ -1739,6 +1988,16 @@ export function DashboardPage(props: DashboardPageProps) {
 
           <button
             type="button"
+            class="art-sash-header-btn art-sash-header-btn-outline hidden md:inline-flex"
+            title="New blank Markdown doc (D)"
+            onClick={() => void startNewDraftDoc()}
+          >
+            <FilePlusIcon class="w-3.5 h-3.5" />
+            <span>New Doc</span>
+          </button>
+
+          <button
+            type="button"
             class="art-sash-header-btn art-sash-header-btn-cta"
             title="Publish new artifact (N)"
             onClick={() => {
@@ -1866,6 +2125,15 @@ export function DashboardPage(props: DashboardPageProps) {
                 {props.user.email}
               </div>
             </div>
+
+            <button
+              type="button"
+              class="w-full px-2.5 py-2 rounded-lg flex items-center gap-2.5 text-left text-[var(--text)] hover:bg-[var(--surface-hover)] bg-transparent border-0 cursor-pointer"
+              onClick={() => void startNewDraftDoc()}
+            >
+              <FilePlusIcon class="w-4 h-4 text-[var(--text-secondary)]" />
+              <span>New Markdown Doc</span>
+            </button>
 
             <button
               type="button"
@@ -2043,177 +2311,190 @@ export function DashboardPage(props: DashboardPageProps) {
                 </div>
               </div>
 
-              {/* PANE 3: ARTIFACT READER / LIVE HTML PREVIEW */}
+              {/* PANE 3: ARTIFACT READER / NOTION EDITOR / LIVE HTML PREVIEW */}
               <div data-sashay-pane="preview">
                 <div class="art-pane-body">
                   <Show
-                    when={selectedSummary()}
-                    fallback={
-                      <div class="flex-1 overflow-y-auto art-thin-scroll p-6 sm:p-10">
-                        <div class="max-w-2xl mx-auto space-y-6">
-                          <div class="space-y-1.5">
-                            <h1 class="text-xl font-semibold tracking-tight m-0">
-                              Welcome to your Pushdoc workbench
-                            </h1>
-                            <p class="text-sm text-[var(--text-secondary)] m-0">
-                              Organize agent-generated HTML prototypes and
-                              Markdown docs across projects with 2-level
-                              folders, or drag any sash to read at full width.
-                            </p>
-                          </div>
-                          <AgentOnboardingCard onDismiss={() => {}} />
-                        </div>
-                      </div>
-                    }
+                    when={!draftDoc()}
+                    fallback={renderDraftCanvas()}
                   >
-                    {(summary) => (
-                      <>
-                        <div class="shrink-0 h-11 px-3 pr-11 border-b border-[var(--border)] bg-[var(--surface)] flex items-center justify-between gap-2">
-                          <div class="flex items-center gap-2 min-w-0">
-                            <button
-                              type="button"
-                              class="art-btn art-btn-ghost art-btn-sm w-7 h-7 px-0 shrink-0"
-                              title={
-                                isFullWidth()
-                                  ? "Restore sidebars (F)"
-                                  : "Collapse both sidebars for full-width reading (F)"
-                              }
-                              aria-label={
-                                isFullWidth()
-                                  ? "Restore sidebars"
-                                  : "Expand preview to full width"
-                              }
-                              onClick={() => toggleFullWidth()}
-                            >
-                              {isFullWidth() ? (
-                                <MinimizeIcon />
-                              ) : (
-                                <MaximizeIcon />
-                              )}
-                            </button>
-
-                            <span
-                              class={[
-                                "shrink-0 font-mono text-[10px] font-semibold uppercase px-1.5 py-0.5 rounded border",
-                                {
-                                  "border-[var(--accent)]/30 bg-[var(--accent-soft)] text-[var(--accent)]":
-                                    summary().type === "html",
-                                  "border-[var(--border-strong)] bg-[var(--bg-subtle)] text-[var(--text-secondary)]":
-                                    summary().type === "markdown",
-                                },
-                              ]}
-                            >
-                              {summary().type === "html" ? "HTML" : "MD"}
-                            </span>
-
-                            <h1 class="text-[13.5px] font-semibold truncate m-0">
-                              {summary().title}
-                            </h1>
-                          </div>
-
-                          <div class="flex items-center gap-1.5 shrink-0">
-                            <SegmentedControl
-                              class="art-segmented"
-                              value={viewMode()}
-                              onValueChange={(val) => {
-                                if (val === "preview" || val === "source") {
-                                  void handleViewModeChange(val);
-                                }
-                              }}
-                            >
-                              <SegmentedControlIndicator class="art-segmented-indicator" />
-                              <SegmentedControlItem
-                                value="preview"
-                                class="art-segmented-item px-2 text-[11px]"
-                              >
-                                Preview
-                              </SegmentedControlItem>
-                              <SegmentedControlItem
-                                value="source"
-                                class="art-segmented-item px-2 text-[11px]"
-                              >
-                                Source
-                              </SegmentedControlItem>
-                            </SegmentedControl>
-
-                            <Show
-                              when={
-                                summary().type === "html" &&
-                                viewMode() === "preview"
-                              }
-                            >
-                              <div class="hidden xl:block">
-                                <SegmentedControl
-                                  class="art-segmented"
-                                  value={htmlViewport()}
-                                  onValueChange={(val) => {
-                                    if (
-                                      val === "full" ||
-                                      val === "tablet" ||
-                                      val === "mobile"
-                                    ) {
-                                      setHtmlViewport(val);
-                                    }
-                                  }}
-                                >
-                                  <SegmentedControlIndicator class="art-segmented-indicator" />
-                                  <SegmentedControlItem
-                                    value="full"
-                                    class="art-segmented-item px-1.5 text-[11px]"
-                                  >
-                                    Full
-                                  </SegmentedControlItem>
-                                  <SegmentedControlItem
-                                    value="tablet"
-                                    class="art-segmented-item px-1.5 text-[11px]"
-                                  >
-                                    Tablet
-                                  </SegmentedControlItem>
-                                  <SegmentedControlItem
-                                    value="mobile"
-                                    class="art-segmented-item px-1.5 text-[11px]"
-                                  >
-                                    Mobile
-                                  </SegmentedControlItem>
-                                </SegmentedControl>
-                              </div>
-                            </Show>
-
-                            <button
-                              type="button"
-                              class="art-btn art-btn-sm h-7 px-2 text-[11.5px] shrink-0"
-                              onClick={() => void handleCopyLink(summary())}
-                            >
-                              {copiedId() === summary().id ? (
-                                <CheckIcon class="w-3.5 h-3.5 text-[var(--success)]" />
-                              ) : (
-                                <CopyIcon class="w-3.5 h-3.5" />
-                              )}
-                              <span>
-                                {copiedId() === summary().id
-                                  ? "Copied"
-                                  : "Copy link"}
-                              </span>
-                            </button>
-
-                            <a
-                              href={`/a/${summary().id}`}
-                              class="art-btn art-btn-ghost art-btn-sm w-7 h-7 px-0 shrink-0"
-                              title="Open standalone viewer"
-                              aria-label="Open standalone viewer"
-                              onClick={(e) => {
-                                e.preventDefault();
-                                navigate(`/a/${summary().id}`);
-                              }}
-                            >
-                              <ExternalLinkIcon />
-                            </a>
+                    <Show
+                      when={selectedSummary()}
+                      fallback={
+                        <div class="flex-1 overflow-y-auto art-thin-scroll p-6 sm:p-10">
+                          <div class="max-w-2xl mx-auto space-y-6">
+                            <div class="space-y-1.5">
+                              <h1 class="text-xl font-semibold tracking-tight m-0">
+                                Welcome to your Pushdoc workbench
+                              </h1>
+                              <p class="text-sm text-[var(--text-secondary)] m-0">
+                                Organize agent-generated HTML prototypes and
+                                Markdown docs across projects with 2-level
+                                folders, or drag any sash to read at full width.
+                              </p>
+                            </div>
+                            <AgentOnboardingCard onDismiss={() => {}} />
                           </div>
                         </div>
+                      }
+                    >
+                      {(summary) => (
+                        <>
+                          <div class="shrink-0 h-11 px-3 pr-11 border-b border-[var(--border)] bg-[var(--surface)] flex items-center justify-between gap-2">
+                            <div class="flex items-center gap-2 min-w-0">
+                              <button
+                                type="button"
+                                class="art-btn art-btn-ghost art-btn-sm w-7 h-7 px-0 shrink-0"
+                                title={
+                                  isFullWidth()
+                                    ? "Restore sidebars (F)"
+                                    : "Collapse both sidebars for full-width reading (F)"
+                                }
+                                aria-label={
+                                  isFullWidth()
+                                    ? "Restore sidebars"
+                                    : "Expand preview to full width"
+                                }
+                                onClick={() => toggleFullWidth()}
+                              >
+                                {isFullWidth() ? (
+                                  <MinimizeIcon />
+                                ) : (
+                                  <MaximizeIcon />
+                                )}
+                              </button>
 
-                        {renderPreviewContent()}
-                      </>
-                    )}
+                              <span
+                                class={[
+                                  "shrink-0 font-mono text-[10px] font-semibold uppercase px-1.5 py-0.5 rounded border",
+                                  {
+                                    "border-[var(--accent)]/30 bg-[var(--accent-soft)] text-[var(--accent)]":
+                                      summary().type === "html",
+                                    "border-[var(--border-strong)] bg-[var(--bg-subtle)] text-[var(--text-secondary)]":
+                                      summary().type === "markdown",
+                                  },
+                                ]}
+                              >
+                                {summary().type === "html" ? "HTML" : "MD"}
+                              </span>
+
+                              <h1 class="text-[13.5px] font-semibold truncate m-0">
+                                {summary().title}
+                              </h1>
+                            </div>
+
+                            <div class="flex items-center gap-1.5 shrink-0">
+                              <SegmentedControl
+                                class="art-segmented"
+                                value={viewMode()}
+                                onValueChange={(val) => {
+                                  if (val === "preview" || val === "edit" || val === "source") {
+                                    void handleViewModeChange(val);
+                                  }
+                                }}
+                              >
+                                <SegmentedControlIndicator class="art-segmented-indicator" />
+                                <SegmentedControlItem
+                                  value="preview"
+                                  class="art-segmented-item px-2 text-[11px]"
+                                >
+                                  Preview
+                                </SegmentedControlItem>
+                                <Show when={summary().type === "markdown"}>
+                                  <SegmentedControlItem
+                                    value="edit"
+                                    class="art-segmented-item px-2 text-[11px]"
+                                  >
+                                    Edit
+                                  </SegmentedControlItem>
+                                </Show>
+                                <SegmentedControlItem
+                                  value="source"
+                                  class="art-segmented-item px-2 text-[11px]"
+                                >
+                                  Source
+                                </SegmentedControlItem>
+                              </SegmentedControl>
+
+                              <Show
+                                when={
+                                  summary().type === "html" &&
+                                  viewMode() === "preview"
+                                }
+                              >
+                                <div class="hidden xl:block">
+                                  <SegmentedControl
+                                    class="art-segmented"
+                                    value={htmlViewport()}
+                                    onValueChange={(val) => {
+                                      if (
+                                        val === "full" ||
+                                        val === "tablet" ||
+                                        val === "mobile"
+                                      ) {
+                                        setHtmlViewport(val);
+                                      }
+                                    }}
+                                  >
+                                    <SegmentedControlIndicator class="art-segmented-indicator" />
+                                    <SegmentedControlItem
+                                      value="full"
+                                      class="art-segmented-item px-1.5 text-[11px]"
+                                    >
+                                      Full
+                                    </SegmentedControlItem>
+                                    <SegmentedControlItem
+                                      value="tablet"
+                                      class="art-segmented-item px-1.5 text-[11px]"
+                                    >
+                                      Tablet
+                                    </SegmentedControlItem>
+                                    <SegmentedControlItem
+                                      value="mobile"
+                                      class="art-segmented-item px-1.5 text-[11px]"
+                                    >
+                                      Mobile
+                                    </SegmentedControlItem>
+                                  </SegmentedControl>
+                                </div>
+                              </Show>
+
+                              <button
+                                type="button"
+                                class="art-btn art-btn-sm h-7 px-2 text-[11.5px] shrink-0"
+                                onClick={() => void handleCopyLink(summary())}
+                              >
+                                {copiedId() === summary().id ? (
+                                  <CheckIcon class="w-3.5 h-3.5 text-[var(--success)]" />
+                                ) : (
+                                  <CopyIcon class="w-3.5 h-3.5" />
+                                )}
+                                <span>
+                                  {copiedId() === summary().id
+                                    ? "Copied"
+                                    : "Copy link"}
+                                </span>
+                              </button>
+
+                              <a
+                                href={`/a/${summary().id}`}
+                                class="art-btn art-btn-ghost art-btn-sm w-7 h-7 px-0 shrink-0"
+                                title="Open standalone viewer"
+                                aria-label="Open standalone viewer"
+                                onClick={(e) => {
+                                  e.preventDefault();
+                                  navigate(`/a/${summary().id}`);
+                                }}
+                              >
+                                <ExternalLinkIcon />
+                              </a>
+                            </div>
+                          </div>
+
+                          {renderPreviewContent()}
+                        </>
+                      )}
+                    </Show>
                   </Show>
                 </div>
               </div>
@@ -2229,174 +2510,194 @@ export function DashboardPage(props: DashboardPageProps) {
               ================================================================ */}
           <div class="flex-1 min-h-0 flex flex-col bg-[var(--bg)]">
             <Show
-              when={mobilePane() === "preview" && selectedSummary()}
+              when={mobilePane() === "preview" && Boolean(draftDoc())}
               fallback={
-                <>
-                  {/* Horizontal Top Switcher for Folders / Artifacts / Preview */}
-                  <div class="shrink-0 px-3 py-2 border-b border-[var(--border)] bg-[var(--bg-subtle)]">
-                    <SegmentedControl
-                      class="art-segmented w-full"
-                      value={mobilePane()}
-                      onValueChange={(val) => {
-                        if (
-                          val === "folders" ||
-                          val === "list" ||
-                          val === "preview"
-                        ) {
-                          setMobilePane(val);
-                        }
-                      }}
-                    >
-                      <SegmentedControlIndicator class="art-segmented-indicator" />
-                      <SegmentedControlItem
-                        value="folders"
-                        class="art-segmented-item flex-1"
-                      >
-                        Folders
-                      </SegmentedControlItem>
-                      <SegmentedControlItem
-                        value="list"
-                        class="art-segmented-item flex-1"
-                      >
-                        Artifacts ({filteredArtifacts().length})
-                      </SegmentedControlItem>
-                      <SegmentedControlItem
-                        value="preview"
-                        class="art-segmented-item flex-1"
-                        disabled={!selectedSummary()}
-                      >
-                        Preview
-                      </SegmentedControlItem>
-                    </SegmentedControl>
-                  </div>
-
-                  <Show
-                    when={mobilePane() === "folders"}
-                    fallback={
-                      <div class="flex-1 min-h-0 flex flex-col bg-[var(--bg)]">
-                        {renderArtifactsList()}
+                <Show
+                  when={mobilePane() === "preview" && selectedSummary()}
+                  fallback={
+                    <>
+                      {/* Horizontal Top Switcher for Folders / Artifacts / Preview */}
+                      <div class="shrink-0 px-3 py-2 border-b border-[var(--border)] bg-[var(--bg-subtle)]">
+                        <SegmentedControl
+                          class="art-segmented w-full"
+                          value={mobilePane()}
+                          onValueChange={(val) => {
+                            if (
+                              val === "folders" ||
+                              val === "list" ||
+                              val === "preview"
+                            ) {
+                              setMobilePane(val);
+                            }
+                          }}
+                        >
+                          <SegmentedControlIndicator class="art-segmented-indicator" />
+                          <SegmentedControlItem
+                            value="folders"
+                            class="art-segmented-item flex-1"
+                          >
+                            Folders
+                          </SegmentedControlItem>
+                          <SegmentedControlItem
+                            value="list"
+                            class="art-segmented-item flex-1"
+                          >
+                            Artifacts ({filteredArtifacts().length})
+                          </SegmentedControlItem>
+                          <SegmentedControlItem
+                            value="preview"
+                            class="art-segmented-item flex-1"
+                            disabled={!selectedSummary() && !draftDoc()}
+                          >
+                            Preview
+                          </SegmentedControlItem>
+                        </SegmentedControl>
                       </div>
-                    }
-                  >
-                    <div class="flex-1 min-h-0 flex flex-col bg-[var(--bg-subtle)]">
-                      {renderFoldersTree()}
-                    </div>
-                  </Show>
-                </>
-              }
-            >
-              {(summary) => (
-                <div class="flex-1 min-h-0 flex flex-col bg-[var(--surface)] relative">
-                  {/* Single Slim Mobile Reader Bar: ← Back + Preview/Source + Copy + Folder/Share */}
-                  <div class="shrink-0 h-11 px-2.5 border-b border-[var(--border)] bg-[var(--surface)] flex items-center justify-between gap-2">
-                    <button
-                      type="button"
-                      class="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text)] bg-transparent border-0 px-1.5 py-1.5 rounded-md cursor-pointer min-w-0"
-                      onClick={() => {
-                        setMobileShareOpen(false);
-                        setMobilePane("list");
-                      }}
-                    >
-                      <ArrowLeftIcon class="w-4 h-4 shrink-0" />
-                      <span class="truncate max-w-[7rem]">
-                        {activeListTitle()}
-                      </span>
-                    </button>
 
-                    <div class="flex items-center gap-1.5 shrink-0">
-                      <SegmentedControl
-                        class="art-segmented"
-                        value={viewMode()}
-                        onValueChange={(val) => {
-                          if (val === "preview" || val === "source") {
-                            void handleViewModeChange(val);
-                          }
-                        }}
-                      >
-                        <SegmentedControlIndicator class="art-segmented-indicator" />
-                        <SegmentedControlItem
-                          value="preview"
-                          class="art-segmented-item px-2.5 h-7 text-xs"
-                        >
-                          Preview
-                        </SegmentedControlItem>
-                        <SegmentedControlItem
-                          value="source"
-                          class="art-segmented-item px-2.5 h-7 text-xs"
-                        >
-                          Source
-                        </SegmentedControlItem>
-                      </SegmentedControl>
-
-                      <button
-                        type="button"
-                        class="art-btn art-btn-sm h-8 w-8 px-0 shrink-0"
-                        aria-label={
-                          copiedId() === summary().id
-                            ? "Link copied"
-                            : "Copy shareable link"
+                      <Show
+                        when={mobilePane() === "folders"}
+                        fallback={
+                          <div class="flex-1 min-h-0 flex flex-col bg-[var(--bg)]">
+                            {renderArtifactsList()}
+                          </div>
                         }
-                        onClick={() => void handleCopyLink(summary())}
                       >
-                        {copiedId() === summary().id ? (
-                          <CheckIcon class="w-3.5 h-3.5 text-[var(--success)]" />
-                        ) : (
-                          <CopyIcon class="w-3.5 h-3.5" />
-                        )}
-                      </button>
-
-                      <button
-                        type="button"
-                        class={[
-                          "art-btn art-btn-sm h-8 px-2.5 text-xs shrink-0",
-                          {
-                            "border-[var(--accent)] text-[var(--accent)]":
-                              mobileShareOpen(),
-                          },
-                        ]}
-                        aria-label="Share and folder options"
-                        aria-expanded={mobileShareOpen() ? "true" : "false"}
-                        onClick={() => setMobileShareOpen((v) => !v)}
-                      >
-                        <FolderIcon class="w-3.5 h-3.5" />
-                        <span>Info</span>
-                      </button>
-                    </div>
-                  </div>
-
-                  {/* Full-Width 390px Reading Canvas */}
-                  {renderPreviewContent()}
-
-                  {/* Slide-Up Share & Folder Sheet (on-demand, zero permanent footer height) */}
-                  <Show when={mobileShareOpen()}>
-                    <div
-                      class="fixed inset-0 z-40 bg-black/25 dark:bg-black/50 backdrop-blur-[2px]"
-                      onClick={() => setMobileShareOpen(false)}
-                    />
-                    <div class="fixed inset-x-0 bottom-0 z-50 rounded-t-2xl border-t border-[var(--border)] bg-[var(--surface)] shadow-[var(--shadow-md)] p-4 pb-[calc(1.5rem+env(safe-area-inset-bottom,0px))] space-y-3 max-h-[75dvh] overflow-y-auto">
-                      <div class="flex items-center justify-between gap-2">
-                        <div class="min-w-0">
-                          <div class="text-sm font-semibold truncate">
-                            {summary().title}
-                          </div>
-                          <div class="text-[11px] font-mono text-[var(--text-muted)]">
-                            /a/{summary().id}
-                          </div>
+                        <div class="flex-1 min-h-0 flex flex-col bg-[var(--bg-subtle)]">
+                          {renderFoldersTree()}
                         </div>
+                      </Show>
+                    </>
+                  }
+                >
+                  {(summary) => (
+                    <div class="flex-1 min-h-0 flex flex-col bg-[var(--surface)] relative">
+                      {/* Single Slim Mobile Reader Bar: ← Back + Preview/Edit/Source + Copy + Info */}
+                      <div class="shrink-0 h-11 px-2.5 border-b border-[var(--border)] bg-[var(--surface)] flex items-center justify-between gap-2">
                         <button
                           type="button"
-                          class="art-btn art-btn-ghost art-btn-sm w-8 h-8 px-0 shrink-0"
-                          aria-label="Close panel"
-                          onClick={() => setMobileShareOpen(false)}
+                          class="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text)] bg-transparent border-0 px-1.5 py-1.5 rounded-md cursor-pointer min-w-0"
+                          onClick={() => {
+                            if (viewMode() === "edit") {
+                              void editorHandle?.flushSave();
+                            }
+                            setMobileShareOpen(false);
+                            setMobilePane("list");
+                          }}
                         >
-                          <CloseIcon class="w-4 h-4" />
+                          <ArrowLeftIcon class="w-4 h-4 shrink-0" />
+                          <span class="truncate max-w-[5.5rem]">
+                            {activeListTitle()}
+                          </span>
                         </button>
+
+                        <div class="flex items-center gap-1.5 shrink-0">
+                          <SegmentedControl
+                            class="art-segmented"
+                            value={viewMode()}
+                            onValueChange={(val) => {
+                              if (val === "preview" || val === "edit" || val === "source") {
+                                void handleViewModeChange(val);
+                              }
+                            }}
+                          >
+                            <SegmentedControlIndicator class="art-segmented-indicator" />
+                            <SegmentedControlItem
+                              value="preview"
+                              class="art-segmented-item px-2 h-7 text-xs"
+                            >
+                              Preview
+                            </SegmentedControlItem>
+                            <Show when={summary().type === "markdown"}>
+                              <SegmentedControlItem
+                                value="edit"
+                                class="art-segmented-item px-2 h-7 text-xs"
+                              >
+                                Edit
+                              </SegmentedControlItem>
+                            </Show>
+                            <SegmentedControlItem
+                              value="source"
+                              class="art-segmented-item px-2 h-7 text-xs"
+                            >
+                              Source
+                            </SegmentedControlItem>
+                          </SegmentedControl>
+
+                          <button
+                            type="button"
+                            class="art-btn art-btn-sm h-8 w-8 px-0 shrink-0"
+                            aria-label={
+                              copiedId() === summary().id
+                                ? "Link copied"
+                                : "Copy shareable link"
+                            }
+                            onClick={() => void handleCopyLink(summary())}
+                          >
+                            {copiedId() === summary().id ? (
+                              <CheckIcon class="w-3.5 h-3.5 text-[var(--success)]" />
+                            ) : (
+                              <CopyIcon class="w-3.5 h-3.5" />
+                            )}
+                          </button>
+
+                          <button
+                            type="button"
+                            class={[
+                              "art-btn art-btn-sm h-8 px-2 text-xs shrink-0",
+                              {
+                                "border-[var(--accent)] text-[var(--accent)]":
+                                  mobileShareOpen(),
+                              },
+                            ]}
+                            aria-label="Share and folder options"
+                            aria-expanded={mobileShareOpen() ? "true" : "false"}
+                            onClick={() => setMobileShareOpen((v) => !v)}
+                          >
+                            <FolderIcon class="w-3.5 h-3.5" />
+                            <span>Info</span>
+                          </button>
+                        </div>
                       </div>
-                      {renderShareFolderPanel()}
+
+                      {/* Full-Width 390px Reading / Editing Canvas */}
+                      {renderPreviewContent()}
+
+                      {/* Slide-Up Share & Folder Sheet (on-demand, zero permanent footer height) */}
+                      <Show when={mobileShareOpen()}>
+                        <div
+                          class="fixed inset-0 z-40 bg-black/25 dark:bg-black/50 backdrop-blur-[2px]"
+                          onClick={() => setMobileShareOpen(false)}
+                        />
+                        <div class="fixed inset-x-0 bottom-0 z-50 rounded-t-2xl border-t border-[var(--border)] bg-[var(--surface)] shadow-[var(--shadow-md)] p-4 pb-[calc(1.5rem+env(safe-area-inset-bottom,0px))] space-y-3 max-h-[75dvh] overflow-y-auto">
+                          <div class="flex items-center justify-between gap-2">
+                            <div class="min-w-0">
+                              <div class="text-sm font-semibold truncate">
+                                {summary().title}
+                              </div>
+                              <div class="text-[11px] font-mono text-[var(--text-muted)]">
+                                /a/{summary().id}
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              class="art-btn art-btn-ghost art-btn-sm w-8 h-8 px-0 shrink-0"
+                              aria-label="Close panel"
+                              onClick={() => setMobileShareOpen(false)}
+                            >
+                              <CloseIcon class="w-4 h-4" />
+                            </button>
+                          </div>
+                          {renderShareFolderPanel()}
+                        </div>
+                      </Show>
                     </div>
-                  </Show>
-                </div>
-              )}
+                  )}
+                </Show>
+              }
+            >
+              <div class="flex-1 min-h-0 flex flex-col bg-[var(--surface)] relative">
+                {renderDraftCanvas()}
+              </div>
             </Show>
           </div>
         </Show>
@@ -2408,6 +2709,7 @@ export function DashboardPage(props: DashboardPageProps) {
         folders={folders()}
         defaultFolderId={selectedFolder()?.id ?? null}
         onOpenChange={(open) => setFormOpen(open)}
+        onOpenVisualEditor={() => void startNewDraftDoc()}
         onSaved={(saved) => {
           setArtifacts((prev) => {
             const exists = prev.some((a) => a.id === saved.id);

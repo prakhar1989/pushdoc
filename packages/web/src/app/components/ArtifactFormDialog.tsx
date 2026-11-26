@@ -31,6 +31,7 @@ export interface ArtifactFormDialogProps {
   defaultFolderId?: string | null;
   onOpenChange: (open: boolean) => void;
   onSaved: (artifact: ArtifactSummary) => void;
+  onOpenVisualEditor?: () => void;
 }
 
 const SAMPLE_MD = `# System Architecture
@@ -73,6 +74,7 @@ function ArtifactFormBody(props: {
   defaultFolderId?: string | null;
   onCancel: () => void;
   onSaved: (artifact: ArtifactSummary) => void;
+  onOpenVisualEditor?: () => void;
 }) {
   const initial = props.editing;
   const [title, setTitle] = createSignal(initial?.title ?? "");
@@ -245,6 +247,16 @@ function ArtifactFormBody(props: {
             Content
           </label>
           <div class="flex items-center gap-2">
+            <Show when={!props.editing && type() === "markdown" && props.onOpenVisualEditor}>
+              <button
+                type="button"
+                class="text-xs font-medium text-[var(--accent)] hover:underline cursor-pointer bg-transparent border-0 p-0"
+                onClick={() => props.onOpenVisualEditor?.()}
+              >
+                Open visual editor →
+              </button>
+              <span class="text-[var(--border-strong)]">·</span>
+            </Show>
             <Show when={!props.editing}>
               <button
                 type="button"
@@ -348,6 +360,14 @@ export function ArtifactFormDialog(props: ArtifactFormDialogProps) {
               props.onSaved(saved);
               props.onOpenChange(false);
             }}
+            onOpenVisualEditor={
+              props.onOpenVisualEditor
+                ? () => {
+                    props.onOpenChange(false);
+                    props.onOpenVisualEditor?.();
+                  }
+                : undefined
+            }
           />
         </Show>
       </DialogContent>

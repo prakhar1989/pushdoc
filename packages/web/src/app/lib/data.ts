@@ -23,6 +23,7 @@ export const preloadViewerPage = () => import("../pages/ArtifactViewerPage.js");
 export const preloadDashboardPage = () => import("../pages/DashboardPage.js");
 export const preloadLandingPage = () => import("../pages/LandingPage.js");
 export const preloadMarkdownRenderer = () => import("../components/MarkdownRenderer.js");
+export const preloadNotionMarkdownEditor = () => import("../components/NotionMarkdownEditor.js");
 export const preloadArtifactFormDialog = () => import("../components/ArtifactFormDialog.js");
 export const preloadTokensDialog = () => import("../components/TokensDialog.js");
 
