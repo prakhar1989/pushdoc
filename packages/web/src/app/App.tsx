@@ -1,4 +1,4 @@
-import { Match, Show, Switch, createMemo, createSignal, onSettled } from "solid-js";
+import { Loading, Match, Switch, createMemo, createSignal, lazy, onSettled } from "solid-js";
 import {
   Toast,
   ToastDescription,
@@ -9,10 +9,29 @@ import type { UserSummary } from "@artifacts/shared";
 import { api, type AuthProviders } from "./lib/api.js";
 import { matchArtifactRoute, navigate, useLocation } from "./lib/router.js";
 import { notify, toaster } from "./lib/toast.js";
-import { ArtifactViewerPage } from "./pages/ArtifactViewerPage.js";
-import { CliAuthPage } from "./pages/CliAuthPage.js";
-import { DashboardPage } from "./pages/DashboardPage.js";
-import { LandingPage } from "./pages/LandingPage.js";
+
+const ArtifactViewerPage = lazy(() =>
+  import("./pages/ArtifactViewerPage.js").then((m) => ({
+    default: m.ArtifactViewerPage,
+  }))
+);
+const CliAuthPage = lazy(() =>
+  import("./pages/CliAuthPage.js").then((m) => ({ default: m.CliAuthPage }))
+);
+const DashboardPage = lazy(() =>
+  import("./pages/DashboardPage.js").then((m) => ({ default: m.DashboardPage }))
+);
+const LandingPage = lazy(() =>
+  import("./pages/LandingPage.js").then((m) => ({ default: m.LandingPage }))
+);
+
+function AppFallback() {
+  return (
+    <div class="min-h-screen flex items-center justify-center text-sm text-[var(--text-muted)]">
+      Loading Artifacts...
+    </div>
+  );
+}
 
 export function App() {
   const location = useLocation();
@@ -58,14 +77,7 @@ export function App() {
 
   return (
     <>
-      <Show
-        when={authReady()}
-        fallback={
-          <div class="min-h-screen flex items-center justify-center text-sm text-[var(--text-muted)]">
-            Loading Artifacts...
-          </div>
-        }
-      >
+      <Loading fallback={<AppFallback />}>
         <Switch>
           <Match when={artifactId()}>
             {(id) => (
@@ -75,6 +87,10 @@ export function App() {
                 providers={providers()}
               />
             )}
+          </Match>
+
+          <Match when={!authReady()}>
+            <AppFallback />
           </Match>
 
           <Match when={isCliAuth()}>
@@ -102,7 +118,7 @@ export function App() {
             />
           </Match>
         </Switch>
-      </Show>
+      </Loading>
 
       <ToastRegion toaster={toaster} class="art-toast-region">
         {() => (

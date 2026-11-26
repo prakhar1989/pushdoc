@@ -1,4 +1,4 @@
-import { Show, createEffect, createSignal } from "solid-js";
+import { Loading, Show, createEffect, createSignal, lazy } from "solid-js";
 import {
   SegmentedControl,
   SegmentedControlIndicator,
@@ -26,12 +26,21 @@ import {
   SunIcon,
   TrashIcon,
 } from "../components/Icons.js";
-import { MarkdownRenderer } from "../components/MarkdownRenderer.js";
-import { SourceViewer } from "../components/SourceViewer.js";
 import { ApiError, api, type AuthProviders } from "../lib/api.js";
 import { navigate } from "../lib/router.js";
 import { useTheme } from "../lib/theme.js";
 import { notify } from "../lib/toast.js";
+
+const MarkdownRenderer = lazy(() =>
+  import("../components/MarkdownRenderer.js").then((m) => ({
+    default: m.MarkdownRenderer,
+  }))
+);
+const SourceViewer = lazy(() =>
+  import("../components/SourceViewer.js").then((m) => ({
+    default: m.SourceViewer,
+  }))
+);
 
 export interface ArtifactViewerPageProps {
   artifactId: string;
@@ -376,10 +385,18 @@ export function ArtifactViewerPage(props: ArtifactViewerPageProps) {
                       </div>
                     }
                   >
-                    <SourceViewer
-                      code={sourceCode() ?? ""}
-                      lang={a().type === "html" ? "html" : "markdown"}
-                    />
+                    <Loading
+                      fallback={
+                        <div class="text-sm text-[var(--text-muted)] py-12 text-center">
+                          Loading source...
+                        </div>
+                      }
+                    >
+                      <SourceViewer
+                        code={sourceCode() ?? ""}
+                        lang={a().type === "html" ? "html" : "markdown"}
+                      />
+                    </Loading>
                   </Show>
                 </div>
               }
@@ -398,7 +415,17 @@ export function ArtifactViewerPage(props: ArtifactViewerPageProps) {
                         <span>Updated {formatRelativeTime(a().updatedAt)}</span>
                       </div>
                     </div>
-                    <MarkdownRenderer content={a().content ?? ""} />
+                    <Loading
+                      fallback={
+                        <div class="space-y-3 py-4">
+                          <div class="h-6 w-2/3 rounded bg-[var(--surface)] border border-[var(--border)] animate-pulse" />
+                          <div class="h-4 w-full rounded bg-[var(--surface)] border border-[var(--border)] animate-pulse" />
+                          <div class="h-4 w-4/5 rounded bg-[var(--surface)] border border-[var(--border)] animate-pulse" />
+                        </div>
+                      }
+                    >
+                      <MarkdownRenderer content={a().content ?? ""} />
+                    </Loading>
                   </div>
                 }
               >
