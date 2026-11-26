@@ -16,7 +16,7 @@ export const FOLDER_COLORS = [
 ] as const;
 
 const ALPHABET =
-  "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_-";
+  "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
 
 const makeId = customAlphabet(ALPHABET, ARTIFACT_ID_LENGTH);
 const makeFolderId = customAlphabet(ALPHABET, FOLDER_ID_LENGTH);

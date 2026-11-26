@@ -2,9 +2,11 @@ import { describe, expect, it } from "vitest";
 import {
   ARTIFACT_ID_LENGTH,
   CreateArtifactSchema,
+  FOLDER_ID_LENGTH,
   UpdateArtifactSchema,
   formatBytes,
   generateArtifactId,
+  generateFolderId,
   inferArtifactType,
   normalizeFolderSlug,
   parseFolderPath,
@@ -12,10 +14,16 @@ import {
 } from "./index.js";
 
 describe("@artifacts/shared", () => {
-  it("generates 12-char URL-safe artifact IDs", () => {
-    const id = generateArtifactId();
-    expect(id).toHaveLength(ARTIFACT_ID_LENGTH);
-    expect(id).toMatch(/^[A-Za-z0-9_-]{12}$/);
+  it("generates 12-char alphanumeric artifact and folder IDs without special chars", () => {
+    for (let i = 0; i < 200; i++) {
+      const artifactId = generateArtifactId();
+      expect(artifactId).toHaveLength(ARTIFACT_ID_LENGTH);
+      expect(artifactId).toMatch(/^[A-Za-z0-9]{12}$/);
+
+      const folderId = generateFolderId();
+      expect(folderId).toHaveLength(FOLDER_ID_LENGTH);
+      expect(folderId).toMatch(/^[A-Za-z0-9]{12}$/);
+    }
   });
 
   it("infers artifact type from filename extensions", () => {
