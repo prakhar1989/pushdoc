@@ -40,7 +40,8 @@ export function escapeXml(str: string): string {
 export function extractSnippet(
   content: string,
   type: ArtifactType,
-  maxLen = 160
+  maxLen = 160,
+  title?: string
 ): string {
   let text = content;
 
@@ -74,13 +75,26 @@ export function extractSnippet(
       .replace(/<[^>]+>/g, " ");
   }
 
-  const normalized = text
+  let normalized = text
     .replace(/&nbsp;/gi, " ")
     .replace(/&amp;/gi, "&")
     .replace(/&lt;/gi, "<")
     .replace(/&gt;/gi, ">")
     .replace(/\s+/g, " ")
     .trim();
+
+  if (title) {
+    const cleanTitle = title.trim();
+    if (
+      cleanTitle.length > 0 &&
+      normalized.toLowerCase().startsWith(cleanTitle.toLowerCase())
+    ) {
+      normalized = normalized
+        .slice(cleanTitle.length)
+        .replace(/^[\s:—–-]+/, "")
+        .trim();
+    }
+  }
 
   if (!normalized) {
     return type === "html"
@@ -146,26 +160,27 @@ export interface OgCardData {
 export function buildOgSvg(data: OgCardData): string {
   const isPrivate = data.type === "private";
   const badgeLabel = isPrivate
-    ? "PRIVATE DOCUMENT"
+    ? "PRIVATE"
     : data.type === "html"
       ? "HTML PROTOTYPE"
-      : "MARKDOWN DOC";
+      : "MARKDOWN";
 
-  const titleLines = wrapLines(data.title, 30, 3);
-  const descLines = wrapLines(data.description, 56, 3);
+  const titleLines = wrapLines(data.title, 31, 3);
+  const descLines = wrapLines(data.description, 58, 3);
 
+  const titleStartY = titleLines.length === 1 ? 236 : 216;
   const titleSvg = titleLines
     .map(
       (line, idx) =>
-        `<text x="108" y="${238 + idx * 60}" font-family="DejaVu Sans" font-weight="700" font-size="48" fill="#181715">${escapeXml(line)}</text>`
+        `<text x="72" y="${titleStartY + idx * 62}" font-family="DejaVu Sans" font-weight="700" font-size="50" fill="#181715">${escapeXml(line)}</text>`
     )
     .join("\n    ");
 
-  const descStartY = 238 + titleLines.length * 60 + 18;
+  const descStartY = titleStartY + titleLines.length * 62 + 20;
   const descSvg = descLines
     .map(
       (line, idx) =>
-        `<text x="108" y="${descStartY + idx * 34}" font-family="DejaVu Sans" font-weight="400" font-size="24" fill="#57544c">${escapeXml(line)}</text>`
+        `<text x="72" y="${descStartY + idx * 36}" font-family="DejaVu Sans" font-weight="400" font-size="25" fill="#57544c">${escapeXml(line)}</text>`
     )
     .join("\n    ");
 
@@ -184,40 +199,49 @@ export function buildOgSvg(data: OgCardData): string {
   const footerLeft =
     metaParts.length > 0 ? metaParts.join("  ·  ") : "Shared via Pushdoc";
 
-  const badgeWidth = badgeLabel.length * 11.5 + 36;
-  const badgeX = 1092 - badgeWidth;
+  const badgeWidth = badgeLabel.length * 12 + 40;
+  const badgeX = 1128 - badgeWidth;
 
   return `<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630">
   <defs>
-    <linearGradient id="bgGrad" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#faf9f5"/>
-      <stop offset="100%" stop-color="#f1efe6"/>
+    <linearGradient id="headerGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#1d5fa7"/>
+      <stop offset="100%" stop-color="#15477e"/>
     </linearGradient>
+    <pattern id="paperDots" width="28" height="28" patternUnits="userSpaceOnUse">
+      <circle cx="14" cy="14" r="1.2" fill="#e2ded2"/>
+    </pattern>
   </defs>
-  <rect width="1200" height="630" fill="url(#bgGrad)"/>
-  <rect x="56" y="48" width="1088" height="534" rx="24" fill="#ffffff" stroke="#e5e2d8" stroke-width="2"/>
 
-  <!-- Top accent bar -->
-  <rect x="56" y="48" width="1088" height="8" rx="4" fill="#1d5fa7"/>
+  <!-- Full-bleed warm paper canvas -->
+  <rect width="1200" height="630" fill="#faf9f5"/>
+  <rect y="124" width="1200" height="422" fill="url(#paperDots)"/>
 
-  <!-- Brand mark -->
-  <rect x="108" y="96" width="44" height="44" rx="11" fill="#1d5fa7"/>
-  <path d="M122 108h10l6 6v14a2 2 0 0 1-2 2h-14a2 2 0 0 1-2-2v-18a2 2 0 0 1 2-2Z" fill="none" stroke="#ffffff" stroke-width="2.4" stroke-linejoin="round"/>
-  <path d="M130 124v-8m0 0-3.5 3.5M130 116l3.5 3.5" fill="none" stroke="#ffffff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
-  <text x="166" y="126" font-family="DejaVu Sans" font-weight="700" font-size="24" fill="#181715">pushdoc.dev</text>
+  <!-- Pushdoc cobalt header band -->
+  <rect width="1200" height="124" fill="url(#headerGrad)"/>
 
-  <!-- Format pill -->
-  <rect x="${badgeX}" y="98" width="${badgeWidth}" height="38" rx="19" fill="#eaf2fb"/>
-  <text x="${badgeX + badgeWidth / 2}" y="123" text-anchor="middle" font-family="DejaVu Sans" font-weight="700" font-size="15" fill="#1d5fa7">${escapeXml(badgeLabel)}</text>
+  <!-- Exact Pushdoc folded-doc + upload arrow mark -->
+  <g transform="translate(72, 34)">
+    <rect width="56" height="56" rx="14" fill="#ffffff" fill-opacity="0.16" stroke="#ffffff" stroke-opacity="0.28" stroke-width="1.5"/>
+    <path d="M19.25 14.25h12.2l7.8 7.8v17.2a2.5 2.5 0 0 1-2.5 2.5h-17.5a2.5 2.5 0 0 1-2.5-2.5v-22.5a2.5 2.5 0 0 1 2.5-2.5Z" fill="none" stroke="#ffffff" stroke-width="3.2" stroke-linejoin="round"/>
+    <path d="M31.05 14.25v7.3a1 1 0 0 0 1 1h7.2" fill="none" stroke="#ffffff" stroke-width="2.9" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M28 35.4v-9.8m0 0-4.1 4.1M28 25.6l4.1 4.1" fill="none" stroke="#ffffff" stroke-width="3.3" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+  <text x="146" y="73" font-family="DejaVu Sans" font-weight="700" font-size="34" fill="#ffffff">pushdoc</text>
+
+  <!-- Format badge -->
+  <rect x="${badgeX}" y="41" width="${badgeWidth}" height="42" rx="21" fill="#ffffff" fill-opacity="0.18" stroke="#ffffff" stroke-opacity="0.32" stroke-width="1.5"/>
+  <text x="${badgeX + badgeWidth / 2}" y="68" text-anchor="middle" font-family="DejaVu Sans" font-weight="700" font-size="16" fill="#ffffff">${escapeXml(badgeLabel)}</text>
 
   <!-- Title & Excerpt -->
   ${titleSvg}
   ${descSvg}
 
-  <!-- Footer divider -->
-  <line x1="108" y1="504" x2="1092" y2="504" stroke="#e5e2d8" stroke-width="1.5"/>
-  <text x="108" y="544" font-family="DejaVu Sans" font-weight="400" font-size="20" fill="#57544c">${escapeXml(footerLeft)}</text>
-  <text x="1092" y="544" text-anchor="end" font-family="DejaVu Sans" font-weight="700" font-size="18" fill="#1d5fa7">${isPrivate ? "Private link" : "Open doc →"}</text>
+  <!-- Bottom metadata bar -->
+  <rect y="546" width="1200" height="84" fill="#f3f1ea"/>
+  <line x1="0" y1="546" x2="1200" y2="546" stroke="#e5e2d8" stroke-width="2"/>
+  <text x="72" y="596" font-family="DejaVu Sans" font-weight="400" font-size="22" fill="#57544c">${escapeXml(footerLeft)}</text>
+  <text x="1128" y="596" text-anchor="end" font-family="DejaVu Sans" font-weight="700" font-size="22" fill="#1d5fa7">${isPrivate ? "pushdoc.dev · Private" : "pushdoc.dev →"}</text>
 </svg>`;
 }
 

@@ -46,7 +46,12 @@ async function loadPublicOgData(
     const obj = await env.BUCKET.get(row.r2_key);
     if (obj) {
       const rawText = await obj.text();
-      description = extractSnippet(rawText.slice(0, 32_768), row.type, 155);
+      description = extractSnippet(
+        rawText.slice(0, 32_768),
+        row.type,
+        155,
+        row.title
+      );
     }
   } catch {
     // Fall back to default description if R2 read fails

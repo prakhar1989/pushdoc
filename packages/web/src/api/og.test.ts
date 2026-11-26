@@ -90,9 +90,11 @@ describe("api/og", () => {
   it("extracts clean plain-text snippets from markdown and html", () => {
     const md = extractSnippet(
       "# Title\n\nCheck out [this **link**](https://example.com) and `code`.",
-      "markdown"
+      "markdown",
+      160,
+      "Title"
     );
-    expect(md).toBe("Title Check out this link and code.");
+    expect(md).toBe("Check out this link and code.");
 
     const htmlMeta = extractSnippet(
       `<html><head><meta name="description" content="Interactive pricing calculator" /></head><body><h1>Ignored</h1></body></html>`,
