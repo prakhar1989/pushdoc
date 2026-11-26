@@ -2,9 +2,12 @@ import { describe, expect, it } from "vitest";
 import {
   ARTIFACT_ID_LENGTH,
   CreateArtifactSchema,
+  UpdateArtifactSchema,
   formatBytes,
   generateArtifactId,
   inferArtifactType,
+  normalizeFolderSlug,
+  parseFolderPath,
   utf8ByteLength,
 } from "./index.js";
 
@@ -28,8 +31,34 @@ describe("@artifacts/shared", () => {
       title: "Architecture RFC",
       type: "markdown",
       content: "# Hello",
+      folderPath: "pushdoc/specs",
     });
     expect(parsed.visibility).toBe("public");
+    expect(parsed.folderPath).toBe("pushdoc/specs");
+  });
+
+  it("allows updating only folderId to move or unfile an artifact", () => {
+    expect(UpdateArtifactSchema.parse({ folderId: null })).toEqual({ folderId: null });
+    expect(UpdateArtifactSchema.parse({ folderPath: "pushdoc/mockups" })).toEqual({
+      folderPath: "pushdoc/mockups",
+    });
+  });
+
+  it("normalizes folder slugs and enforces n=2 max depth", () => {
+    expect(normalizeFolderSlug("  UI Mockups! ")).toBe("ui-mockups");
+    expect(parseFolderPath("Pushdoc")).toEqual({
+      segments: ["Pushdoc"],
+      slugs: ["pushdoc"],
+      normalized: "pushdoc",
+    });
+    expect(parseFolderPath("/Pushdoc / UI Mockups/")).toEqual({
+      segments: ["Pushdoc", "UI Mockups"],
+      slugs: ["pushdoc", "ui-mockups"],
+      normalized: "pushdoc/ui-mockups",
+    });
+    expect(() => parseFolderPath("a/b/c")).toThrow(/cannot exceed 2/i);
+    expect(() => parseFolderPath("   /  ")).toThrow(/cannot be empty/i);
+    expect(() => parseFolderPath("!!!")).toThrow(/letter or number/i);
   });
 
   it("computes UTF-8 byte lengths and human-readable sizes", () => {

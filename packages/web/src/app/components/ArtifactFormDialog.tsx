@@ -1,4 +1,4 @@
-import { Show, createSignal } from "solid-js";
+import { For, Show, createMemo, createSignal } from "solid-js";
 import {
   Dialog,
   DialogBackdrop,
@@ -17,6 +17,7 @@ import {
   type ArtifactSummary,
   type ArtifactType,
   type ArtifactVisibility,
+  type FolderSummary,
 } from "@artifacts/shared";
 import { inferArtifactType } from "@artifacts/shared/utils";
 import { api } from "../lib/api.js";
@@ -26,17 +27,19 @@ import { CloseIcon } from "./Icons.js";
 export interface ArtifactFormDialogProps {
   open: boolean;
   editing?: ArtifactDetail | null;
+  folders?: FolderSummary[];
+  defaultFolderId?: string | null;
   onOpenChange: (open: boolean) => void;
   onSaved: (artifact: ArtifactSummary) => void;
 }
 
 const SAMPLE_MD = `# System Architecture
 
-A quick technical note published with **Artifacts**.
+A quick technical note published with **Pushdoc**.
 
 \`\`\`mermaid
 flowchart LR
-  Agent["Coding Agent"] -->|artifacts push| Worker["Cloudflare Worker"]
+  Agent["Coding Agent"] -->|pushdoc push| Worker["Cloudflare Worker"]
   Worker --> D1["D1 Metadata"]
   Worker --> R2["R2 Blobs"]
 \`\`\`
@@ -66,6 +69,8 @@ const SAMPLE_HTML = `<!doctype html>
 
 function ArtifactFormBody(props: {
   editing?: ArtifactDetail | null;
+  folders?: FolderSummary[];
+  defaultFolderId?: string | null;
   onCancel: () => void;
   onSaved: (artifact: ArtifactSummary) => void;
 }) {
@@ -75,9 +80,25 @@ function ArtifactFormBody(props: {
   const [visibility, setVisibility] = createSignal<ArtifactVisibility>(
     initial?.visibility ?? "public"
   );
+  const [folderId, setFolderId] = createSignal<string>(
+    initial ? (initial.folderId ?? "") : (props.defaultFolderId ?? "")
+  );
   const [content, setContent] = createSignal(initial?.content ?? "");
   const [saving, setSaving] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
+
+  const sortedFolders = createMemo(() => {
+    const all = props.folders ?? [];
+    const roots = all.filter((f) => f.depth === 1);
+    const out: FolderSummary[] = [];
+    for (const r of roots) {
+      out.push(r);
+      for (const child of all.filter((c) => c.parentId === r.id)) {
+        out.push(child);
+      }
+    }
+    return out;
+  });
 
   async function handleFileSelect(file: File | undefined) {
     if (!file) return;
@@ -104,6 +125,8 @@ function ArtifactFormBody(props: {
       return;
     }
 
+    const nextFolderId = folderId() ? folderId() : null;
+
     setSaving(true);
     try {
       const saved = props.editing
@@ -111,12 +134,14 @@ function ArtifactFormBody(props: {
             title: cleanTitle,
             type: type(),
             visibility: visibility(),
+            folderId: nextFolderId,
             content: rawContent,
           })
         : await api.createArtifact({
             title: cleanTitle,
             type: type(),
             visibility: visibility(),
+            folderId: nextFolderId,
             content: rawContent,
           });
       notify(props.editing ? "Artifact updated" : "Artifact published");
@@ -187,6 +212,32 @@ function ArtifactFormBody(props: {
           </SegmentedControl>
         </div>
       </div>
+
+      <Show when={sortedFolders().length > 0}>
+        <div class="space-y-1.5">
+          <label
+            for="artifact-folder"
+            class="block text-xs font-medium text-[var(--text-secondary)]"
+          >
+            Folder <span class="text-[var(--text-muted)]">(optional)</span>
+          </label>
+          <select
+            id="artifact-folder"
+            class="art-input font-mono text-xs"
+            value={folderId()}
+            onChange={(e) => setFolderId(e.currentTarget.value)}
+          >
+            <option value="">Unfiled</option>
+            <For each={sortedFolders()}>
+              {(f) => (
+                <option value={f.id}>
+                  {f.depth === 2 ? `  └ ${f.path}` : f.path}
+                </option>
+              )}
+            </For>
+          </select>
+        </div>
+      </Show>
 
       <div class="space-y-1.5">
         <div class="flex items-center justify-between gap-2">
@@ -290,6 +341,8 @@ export function ArtifactFormDialog(props: ArtifactFormDialogProps) {
         <Show when={props.open}>
           <ArtifactFormBody
             editing={props.editing}
+            folders={props.folders}
+            defaultFolderId={props.defaultFolderId}
             onCancel={() => props.onOpenChange(false)}
             onSaved={(saved) => {
               props.onSaved(saved);

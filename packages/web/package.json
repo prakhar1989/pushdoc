@@ -21,6 +21,7 @@
     "@solidjs/web": "^2.0.4",
     "@ui-sdk/core": "0.1.0-beta.17",
     "@ui-sdk/solid": "0.1.0-beta.17",
+    "@vcarl/sashay": "^1.3.0",
     "better-auth": "^1.7.28",
     "hono": "^4.13.22",
     "pele": "^1.13.0",

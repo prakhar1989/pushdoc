@@ -8,6 +8,7 @@ import {
   formatBytes,
   formatRelativeTime,
   inferArtifactType,
+  parseFolderPath,
   type ArtifactSummary,
   type ArtifactType,
   type ArtifactVisibility,
@@ -38,11 +39,12 @@ Usage:
   pushdoc whoami                                    Show signed-in account & endpoint
   pushdoc push <file|-> [options]                   Publish or update a doc
     --title <title>                                 Title (defaults to filename)
+    --folder <project[/subfolder]>                  Organize into a folder (max depth: 2)
     --type <html|markdown>                          Explicit type (auto-detected from extension)
     --visibility <public|private>                   Visibility (default: public)
     --id <existing-id>                              Update an existing doc in-place
     --json                                          Output JSON instead of plain URL
-  pushdoc list [--json]                             List recent docs
+  pushdoc list [--folder <path>] [--unfiled] [--json]  List recent docs
   pushdoc delete <id>                               Delete a doc
   pushdoc install-skill [--dir <path>]              Install SKILL.md for coding agents
 
@@ -51,7 +53,14 @@ Environment variables:
   PUSHDOC_TOKEN                                     Override Bearer API token`);
 }
 
-const BOOLEAN_FLAGS = new Set(["json", "help", "wait", "no-wait", "no-browser"]);
+const BOOLEAN_FLAGS = new Set([
+  "json",
+  "help",
+  "wait",
+  "no-wait",
+  "no-browser",
+  "unfiled",
+]);
 
 function parseFlags(args: string[]) {
   const positionals: string[] = [];
@@ -392,6 +401,16 @@ async function cmdPush(
   const visibility: ArtifactVisibility =
     flags.visibility === "private" ? "private" : "public";
 
+  let folderPath: string | undefined;
+  if (typeof flags.folder === "string") {
+    const raw = flags.folder.trim();
+    if (raw === "") {
+      folderPath = "";
+    } else {
+      folderPath = parseFolderPath(raw).normalized;
+    }
+  }
+
   const existingId = typeof flags.id === "string" ? flags.id.trim() : "";
 
   const artifact = existingId
@@ -406,6 +425,7 @@ async function cmdPush(
             type,
             visibility:
               typeof flags.visibility === "string" ? visibility : undefined,
+            folderPath,
             content,
           },
         }
@@ -413,7 +433,13 @@ async function cmdPush(
     : await apiRequest<ArtifactSummary>(url, "/api/artifacts", {
         method: "POST",
         token,
-        body: { title, type, visibility, content },
+        body: {
+          title,
+          type,
+          visibility,
+          ...(folderPath ? { folderPath } : {}),
+          content,
+        },
       });
 
   if (flags.json) {
@@ -427,9 +453,16 @@ async function cmdList(flags: Record<string, string | boolean>) {
   const { url, token } = await requireSession(
     typeof flags.url === "string" ? flags.url : undefined
   );
+  const query = new URLSearchParams();
+  if (flags.unfiled) {
+    query.set("unfiled", "1");
+  } else if (typeof flags.folder === "string" && flags.folder.trim()) {
+    query.set("folder", parseFolderPath(flags.folder).normalized);
+  }
+  const qs = query.toString();
   const res = await apiRequest<{ artifacts: ArtifactSummary[] }>(
     url,
-    "/api/artifacts",
+    `/api/artifacts${qs ? `?${qs}` : ""}`,
     { token }
   );
 
@@ -446,8 +479,9 @@ async function cmdList(flags: Record<string, string | boolean>) {
   for (const a of res.artifacts) {
     const badge = a.type === "html" ? "HTML" : "MD  ";
     const vis = a.visibility === "public" ? "unlisted" : "private ";
+    const folder = a.folderPath ? `  [${a.folderPath}]` : "";
     console.log(
-      `${a.id}  [${badge}]  ${vis}  ${formatBytes(a.sizeBytes).padStart(8)}  ${formatRelativeTime(a.updatedAt).padEnd(8)}  ${a.title}`
+      `${a.id}  [${badge}]  ${vis}  ${formatBytes(a.sizeBytes).padStart(8)}  ${formatRelativeTime(a.updatedAt).padEnd(8)}  ${a.title}${folder}`
     );
     console.log(`              ${a.url}`);
   }

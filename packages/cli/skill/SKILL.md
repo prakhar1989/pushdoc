@@ -19,9 +19,10 @@ Use the `pushdoc` CLI to publish self-contained **HTML** prototypes or **Markdow
    - **HTML:** Self-contained `.html` file (inline CSS/JS or CDN links). Runs safely on the cookie-less `view.pushdoc.dev` sandbox origin.
 2. **Publish with `pushdoc push`**:
    ```bash
-   pushdoc push ./report.md --title "Architecture RFC" --visibility public
+   pushdoc push ./report.md --title "Architecture RFC" --folder myproject/specs --visibility public
    ```
    - Prints the shareable URL directly to stdout (e.g. `{{ORIGIN}}/a/x9K2mP7qR4vN`).
+   - Use `--folder <project>` or `--folder <project>/<subfolder>` (max depth 2) to organize artifacts across projects; missing folders are created automatically.
    - Add `--json` for structured metadata including `id`.
    - Use `--visibility private` for an owner-only link.
    - If `pushdoc` isn't on `PATH`, run `~/.local/bin/pushdoc`.

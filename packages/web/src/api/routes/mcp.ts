@@ -40,6 +40,8 @@ interface ArtifactRow {
   title: string;
   type: ArtifactType;
   visibility: ArtifactVisibility;
+  folder_id?: string | null;
+  folder_path?: string | null;
   r2_key: string;
   size_bytes: number;
   created_at: number;
@@ -62,6 +64,8 @@ function toSummary(
     title: row.title,
     type: row.type,
     visibility: row.visibility,
+    folderId: row.folder_id ?? null,
+    folderPath: row.folder_path ?? null,
     sizeBytes: row.size_bytes,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -299,6 +303,8 @@ async function callTool(
       title,
       type,
       visibility,
+      folderId: null,
+      folderPath: null,
       sizeBytes,
       createdAt: now,
       updatedAt: now,
@@ -394,6 +400,8 @@ async function callTool(
       title: nextTitle,
       type: nextType,
       visibility: nextVisibility,
+      folderId: existing.folder_id ?? null,
+      folderPath: existing.folder_path ?? null,
       sizeBytes: nextSizeBytes,
       createdAt: existing.created_at,
       updatedAt: now,

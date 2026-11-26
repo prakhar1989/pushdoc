@@ -18,6 +18,11 @@ import {
   getSigningSecret,
   type AppEnv,
 } from "../env.js";
+import {
+  resolveFolderById,
+  resolveFolderByPath,
+  resolveOrCreateFolderPath,
+} from "./folders.js";
 
 interface ArtifactRow {
   id: string;
@@ -25,6 +30,8 @@ interface ArtifactRow {
   title: string;
   type: ArtifactType;
   visibility: ArtifactVisibility;
+  folder_id: string | null;
+  folder_path?: string | null;
   r2_key: string;
   size_bytes: number;
   created_at: number;
@@ -51,6 +58,8 @@ function toSummary(
     title: row.title,
     type: row.type,
     visibility: row.visibility,
+    folderId: row.folder_id ?? null,
+    folderPath: row.folder_path ?? null,
     sizeBytes: row.size_bytes,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -60,6 +69,19 @@ function toSummary(
   };
 }
 
+const FOLDER_JOIN_SQL = `
+  LEFT JOIN folders f ON f.id = a.folder_id
+  LEFT JOIN folders pf ON pf.id = f.parent_id
+`;
+
+const FOLDER_PATH_EXPR = `
+  CASE
+    WHEN f.id IS NULL THEN NULL
+    WHEN pf.slug IS NOT NULL THEN pf.slug || '/' || f.slug
+    ELSE f.slug
+  END AS folder_path
+`;
+
 export const artifactsRoutes = new Hono<AppEnv>();
 
 // GET /api/artifacts — list signed-in user's artifacts
@@ -68,7 +90,10 @@ artifactsRoutes.get("/", requireAuth, async (c) => {
   const q = c.req.query("q")?.trim();
   const type = c.req.query("type");
   const visibility = c.req.query("visibility");
-  const limit = Math.min(Math.max(Number(c.req.query("limit") || 100), 1), 200);
+  const folderId = c.req.query("folderId")?.trim();
+  const folderPath = c.req.query("folder")?.trim();
+  const unfiled = c.req.query("unfiled") === "1";
+  const limit = Math.min(Math.max(Number(c.req.query("limit") || 200), 1), 500);
 
   const conditions: string[] = ["a.user_id = ?"];
   const params: (string | number)[] = [user.id];
@@ -86,12 +111,52 @@ artifactsRoutes.get("/", requireAuth, async (c) => {
     params.push(visibility);
   }
 
+  if (unfiled) {
+    conditions.push("a.folder_id IS NULL");
+  } else if (folderId) {
+    const resolved = await resolveFolderById(c.env.DB, user.id, folderId);
+    if (!resolved) {
+      return c.json({ artifacts: [] });
+    }
+    if (resolved.depth === 1) {
+      conditions.push(
+        "(a.folder_id = ? OR a.folder_id IN (SELECT id FROM folders WHERE parent_id = ? AND user_id = ?))"
+      );
+      params.push(resolved.id, resolved.id, user.id);
+    } else {
+      conditions.push("a.folder_id = ?");
+      params.push(resolved.id);
+    }
+  } else if (folderPath) {
+    try {
+      const resolved = await resolveFolderByPath(c.env.DB, user.id, folderPath);
+      if (!resolved) {
+        return c.json({ artifacts: [] });
+      }
+      if (resolved.depth === 1) {
+        conditions.push(
+          "(a.folder_id = ? OR a.folder_id IN (SELECT id FROM folders WHERE parent_id = ? AND user_id = ?))"
+        );
+        params.push(resolved.id, resolved.id, user.id);
+      } else {
+        conditions.push("a.folder_id = ?");
+        params.push(resolved.id);
+      }
+    } catch (err) {
+      return c.json(
+        { error: err instanceof Error ? err.message : "Invalid folder path" },
+        400
+      );
+    }
+  }
+
   params.push(limit);
 
   const result = await c.env.DB.prepare(
-    `SELECT a.*, u.name AS author_name
+    `SELECT a.*, u.name AS author_name, ${FOLDER_PATH_EXPR}
      FROM artifacts a
      LEFT JOIN user u ON u.id = a.user_id
+     ${FOLDER_JOIN_SQL}
      WHERE ${conditions.join(" AND ")}
      ORDER BY a.updated_at DESC
      LIMIT ?`
@@ -127,6 +192,37 @@ artifactsRoutes.post("/", requireAuth, async (c) => {
     );
   }
 
+  let resolvedFolderId: string | null = null;
+  let resolvedFolderPath: string | null = null;
+
+  if (parsed.data.folderPath && parsed.data.folderPath.trim()) {
+    try {
+      const folder = await resolveOrCreateFolderPath(
+        c.env.DB,
+        user.id,
+        parsed.data.folderPath
+      );
+      resolvedFolderId = folder.id;
+      resolvedFolderPath = folder.path;
+    } catch (err) {
+      return c.json(
+        { error: err instanceof Error ? err.message : "Invalid folder path" },
+        400
+      );
+    }
+  } else if (parsed.data.folderId) {
+    const folder = await resolveFolderById(
+      c.env.DB,
+      user.id,
+      parsed.data.folderId
+    );
+    if (!folder) {
+      return c.json({ error: "Folder not found" }, 404);
+    }
+    resolvedFolderId = folder.id;
+    resolvedFolderPath = folder.path;
+  }
+
   const id = generateArtifactId();
   const r2Key = r2KeyFor(user.id, id, type);
   const now = Date.now();
@@ -142,10 +238,21 @@ artifactsRoutes.post("/", requireAuth, async (c) => {
 
   try {
     await c.env.DB.prepare(
-      `INSERT INTO artifacts (id, user_id, title, type, visibility, r2_key, size_bytes, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      `INSERT INTO artifacts (id, user_id, title, type, visibility, folder_id, r2_key, size_bytes, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     )
-      .bind(id, user.id, title, type, visibility, r2Key, sizeBytes, now, now)
+      .bind(
+        id,
+        user.id,
+        title,
+        type,
+        visibility,
+        resolvedFolderId,
+        r2Key,
+        sizeBytes,
+        now,
+        now
+      )
       .run();
   } catch (err) {
     await c.env.BUCKET.delete(r2Key).catch(() => undefined);
@@ -159,6 +266,8 @@ artifactsRoutes.post("/", requireAuth, async (c) => {
     title,
     type,
     visibility,
+    folderId: resolvedFolderId,
+    folderPath: resolvedFolderPath,
     sizeBytes,
     createdAt: now,
     updatedAt: now,
@@ -177,9 +286,10 @@ artifactsRoutes.get("/:id", async (c) => {
   const user = c.get("user");
 
   const row = await c.env.DB.prepare(
-    `SELECT a.*, u.name AS author_name
+    `SELECT a.*, u.name AS author_name, ${FOLDER_PATH_EXPR}
      FROM artifacts a
      LEFT JOIN user u ON u.id = a.user_id
+     ${FOLDER_JOIN_SQL}
      WHERE a.id = ?`
   )
     .bind(id)
@@ -236,7 +346,10 @@ artifactsRoutes.put("/:id", requireAuth, async (c) => {
   const id = c.req.param("id");
 
   const existing = await c.env.DB.prepare(
-    `SELECT * FROM artifacts WHERE id = ?`
+    `SELECT a.*, ${FOLDER_PATH_EXPR}
+     FROM artifacts a
+     ${FOLDER_JOIN_SQL}
+     WHERE a.id = ?`
   )
     .bind(id)
     .first<ArtifactRow>();
@@ -255,6 +368,47 @@ artifactsRoutes.put("/:id", requireAuth, async (c) => {
       { error: "Validation failed", details: parsed.error.flatten() },
       400
     );
+  }
+
+  let nextFolderId: string | null = existing.folder_id ?? null;
+  let nextFolderPath: string | null = existing.folder_path ?? null;
+
+  if (parsed.data.folderPath !== undefined) {
+    if (parsed.data.folderPath === null || parsed.data.folderPath.trim() === "") {
+      nextFolderId = null;
+      nextFolderPath = null;
+    } else {
+      try {
+        const folder = await resolveOrCreateFolderPath(
+          c.env.DB,
+          user.id,
+          parsed.data.folderPath
+        );
+        nextFolderId = folder.id;
+        nextFolderPath = folder.path;
+      } catch (err) {
+        return c.json(
+          { error: err instanceof Error ? err.message : "Invalid folder path" },
+          400
+        );
+      }
+    }
+  } else if (parsed.data.folderId !== undefined) {
+    if (parsed.data.folderId === null) {
+      nextFolderId = null;
+      nextFolderPath = null;
+    } else {
+      const folder = await resolveFolderById(
+        c.env.DB,
+        user.id,
+        parsed.data.folderId
+      );
+      if (!folder) {
+        return c.json({ error: "Folder not found" }, 404);
+      }
+      nextFolderId = folder.id;
+      nextFolderPath = folder.path;
+    }
   }
 
   const nextTitle = parsed.data.title ?? existing.title;
@@ -301,13 +455,14 @@ artifactsRoutes.put("/:id", requireAuth, async (c) => {
   const now = Date.now();
   await c.env.DB.prepare(
     `UPDATE artifacts
-     SET title = ?, type = ?, visibility = ?, r2_key = ?, size_bytes = ?, updated_at = ?
+     SET title = ?, type = ?, visibility = ?, folder_id = ?, r2_key = ?, size_bytes = ?, updated_at = ?
      WHERE id = ? AND user_id = ?`
   )
     .bind(
       nextTitle,
       nextType,
       nextVisibility,
+      nextFolderId,
       nextR2Key,
       nextSizeBytes,
       now,
@@ -323,6 +478,8 @@ artifactsRoutes.put("/:id", requireAuth, async (c) => {
     title: nextTitle,
     type: nextType,
     visibility: nextVisibility,
+    folderId: nextFolderId,
+    folderPath: nextFolderPath,
     sizeBytes: nextSizeBytes,
     createdAt: existing.created_at,
     updatedAt: now,
