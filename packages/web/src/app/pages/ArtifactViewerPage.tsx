@@ -72,7 +72,7 @@ export function ArtifactViewerPage(props: ArtifactViewerPageProps) {
       if (data.content !== undefined) {
         setSourceCode(data.content);
       }
-      document.title = `${data.title} — Artifacts`;
+      document.title = `${data.title} — Pushdoc`;
     } catch (err) {
       if (err instanceof ApiError) {
         setError({ message: err.message, status: err.status });

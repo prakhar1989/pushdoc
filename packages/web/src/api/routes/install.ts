@@ -7,24 +7,24 @@ function buildInstallScript(origin: string): string {
 set -eu
 
 ORIGIN="${origin}"
-BIN_DIR="\${ARTIFACTS_BIN_DIR:-\$HOME/.local/bin}"
-BIN_PATH="\$BIN_DIR/artifacts"
-CONFIG_DIR="\${XDG_CONFIG_HOME:-\$HOME/.config}/artifacts"
+BIN_DIR="\${PUSHDOC_BIN_DIR:-\$HOME/.local/bin}"
+BIN_PATH="\$BIN_DIR/pushdoc"
+CONFIG_DIR="\${XDG_CONFIG_HOME:-\$HOME/.config}/pushdoc"
 CONFIG_PATH="\$CONFIG_DIR/config.json"
 
 if ! command -v node >/dev/null 2>&1; then
-  echo "Error: Node.js (>= 18) is required to run the artifacts CLI." >&2
+  echo "Error: Node.js (>= 18) is required to run the pushdoc CLI." >&2
   exit 1
 fi
 
-echo "Installing artifacts CLI to \$BIN_PATH..."
+echo "Installing pushdoc CLI to \$BIN_PATH..."
 mkdir -p "\$BIN_DIR"
-curl -fsSL "\$ORIGIN/cli.mjs" -o "\$BIN_DIR/artifacts.mjs"
+curl -fsSL "\$ORIGIN/cli.mjs" -o "\$BIN_DIR/pushdoc.mjs"
 cat <<'EOF' > "\$BIN_PATH"
 #!/bin/sh
-exec node "\$(dirname "\$0")/artifacts.mjs" "\$@"
+exec node "\$(dirname "\$0")/pushdoc.mjs" "\$@"
 EOF
-chmod +x "\$BIN_PATH" "\$BIN_DIR/artifacts.mjs"
+chmod +x "\$BIN_PATH" "\$BIN_DIR/pushdoc.mjs"
 
 # Seed default endpoint URL while preserving any existing token
 mkdir -p "\$CONFIG_DIR"
@@ -45,17 +45,17 @@ trap 'rm -f "\$SKILL_TMP"' EXIT
 curl -fsSL "\$ORIGIN/skill.md" -o "\$SKILL_TMP"
 
 for dir in \\
-  "\$HOME/.claude/skills/artifacts" \\
-  "\$HOME/.gemini/antigravity/skills/artifacts" \\
-  "\$HOME/.codex/skills/artifacts" \\
-  "\$HOME/.cursor/skills/artifacts" \\
-  "\$HOME/.agents/skills/artifacts"; do
+  "\$HOME/.claude/skills/pushdoc" \\
+  "\$HOME/.gemini/antigravity/skills/pushdoc" \\
+  "\$HOME/.codex/skills/pushdoc" \\
+  "\$HOME/.cursor/skills/pushdoc" \\
+  "\$HOME/.agents/skills/pushdoc"; do
   mkdir -p "\$dir"
   cp "\$SKILL_TMP" "\$dir/SKILL.md"
 done
 
 echo ""
-echo "Installed artifacts CLI -> \$BIN_PATH"
+echo "Installed pushdoc CLI -> \$BIN_PATH"
 echo "Installed SKILL.md for Antigravity, Claude Code, Codex, and Cursor."
 
 case ":\$PATH:" in

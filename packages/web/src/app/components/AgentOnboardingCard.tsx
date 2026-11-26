@@ -10,15 +10,15 @@ export interface AgentOnboardingCardProps {
 }
 
 export function buildAgentDevicePrompt(origin: string): string {
-  return `Set up the Artifacts CLI and skill so you can publish HTML prototypes and Markdown docs for me:
+  return `Set up the Pushdoc CLI and skill so you can publish HTML prototypes and Markdown docs for me:
 1. Run: curl -fsSL ${origin}/install.sh | sh
-2. Run: ~/.local/bin/artifacts login --url ${origin}
-3. Share the verification URL and code it prints so I can approve it in my browser, then verify with ~/.local/bin/artifacts whoami.`;
+2. Run: ~/.local/bin/pushdoc login --url ${origin}
+3. Share the verification URL and code it prints so I can approve it in my browser, then verify with ~/.local/bin/pushdoc whoami.`;
 }
 
 export function buildAgentInstantPrompt(origin: string, token: string): string {
-  return `Set up the Artifacts CLI and skill and connect my account so you can publish HTML and Markdown artifacts for me:
-curl -fsSL ${origin}/install.sh | sh && ~/.local/bin/artifacts login --url ${origin} --token ${token} && ~/.local/bin/artifacts whoami`;
+  return `Set up the Pushdoc CLI and skill and connect my account so you can publish HTML and Markdown docs for me:
+curl -fsSL ${origin}/install.sh | sh && ~/.local/bin/pushdoc login --url ${origin} --token ${token} && ~/.local/bin/pushdoc whoami`;
 }
 
 export function AgentOnboardingCard(props: AgentOnboardingCardProps) {
@@ -28,7 +28,7 @@ export function AgentOnboardingCard(props: AgentOnboardingCardProps) {
   const origin =
     typeof window !== "undefined"
       ? window.location.origin
-      : "https://artifacts.expense-fun.workers.dev";
+      : "https://pushdoc.dev";
 
   const curlCmd = `curl -fsSL ${origin}/install.sh | sh`;
   const devicePrompt = buildAgentDevicePrompt(origin);
@@ -92,7 +92,7 @@ export function AgentOnboardingCard(props: AgentOnboardingCardProps) {
               Connect your coding agent
             </div>
             <p class="text-xs text-[var(--text-secondary)] mt-0.5">
-              Installs the <code class="font-mono text-[11px]">artifacts</code> CLI and{" "}
+              Installs the <code class="font-mono text-[11px]">pushdoc</code> CLI and{" "}
               <code class="font-mono text-[11px]">SKILL.md</code> for Antigravity, Claude Code, Codex, and Cursor.
             </p>
           </div>

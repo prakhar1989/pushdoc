@@ -27,14 +27,14 @@ export function Header(props: HeaderProps) {
       <div class="max-w-5xl mx-auto px-5 h-14 flex items-center justify-between gap-4">
         <a
           href="/"
-          class="flex items-center gap-2.5 text-[var(--text)] font-semibold tracking-tight hover:opacity-80 transition-opacity"
+          class="flex items-center gap-2.5 text-[var(--text)] font-semibold tracking-tight hover:opacity-85 transition-opacity"
           onClick={(e) => {
             e.preventDefault();
             navigate("/");
           }}
         >
-          <LogoIcon class="w-5 h-5 text-[var(--accent)]" />
-          <span class="text-[15px]">Artifacts</span>
+          <LogoIcon class="w-6 h-6 shrink-0" />
+          <span class="text-[15.5px] font-semibold tracking-[-0.02em]">pushdoc</span>
         </a>
 
         <div class="flex items-center gap-2">

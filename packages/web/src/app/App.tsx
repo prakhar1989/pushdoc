@@ -28,7 +28,7 @@ const LandingPage = lazy(() =>
 function AppFallback() {
   return (
     <div class="min-h-screen flex items-center justify-center text-sm text-[var(--text-muted)]">
-      Loading Artifacts...
+      Loading Pushdoc...
     </div>
   );
 }

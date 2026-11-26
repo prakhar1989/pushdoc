@@ -17,27 +17,27 @@ import {
 } from "@artifacts/shared";
 import { getConfigPath, loadConfig, saveConfig } from "./config.js";
 
-const DEFAULT_URL = "https://artifacts.expense-fun.workers.dev";
+const DEFAULT_URL = "https://pushdoc.dev";
 
 function printHelp() {
-  console.log(`artifacts — Publish and share HTML & Markdown artifacts
+  console.log(`pushdoc — Publish and share HTML & Markdown docs
 
 Usage:
-  artifacts login [--url <url>] [--token <token>]   Sign in via browser device flow or token
-  artifacts whoami                                  Show signed-in account & endpoint
-  artifacts push <file|-> [options]                 Publish or update an artifact
+  pushdoc login [--url <url>] [--token <token>]     Sign in via browser device flow or token
+  pushdoc whoami                                    Show signed-in account & endpoint
+  pushdoc push <file|-> [options]                   Publish or update a doc
     --title <title>                                 Title (defaults to filename)
     --type <html|markdown>                          Explicit type (auto-detected from extension)
     --visibility <public|private>                   Visibility (default: public)
-    --id <existing-id>                              Update an existing artifact in-place
+    --id <existing-id>                              Update an existing doc in-place
     --json                                          Output JSON instead of plain URL
-  artifacts list [--json]                           List recent artifacts
-  artifacts delete <id>                             Delete an artifact
-  artifacts install-skill [--dir <path>]            Install SKILL.md for coding agents
+  pushdoc list [--json]                             List recent docs
+  pushdoc delete <id>                               Delete a doc
+  pushdoc install-skill [--dir <path>]              Install SKILL.md for coding agents
 
 Environment variables:
-  ARTIFACTS_URL                                     Override API base URL
-  ARTIFACTS_TOKEN                                   Override Bearer API token`);
+  PUSHDOC_URL                                       Override API base URL
+  PUSHDOC_TOKEN                                     Override Bearer API token`);
 }
 
 function parseFlags(args: string[]) {
@@ -381,11 +381,11 @@ async function cmdInstallSkill(flags: Record<string, string | boolean>) {
     typeof flags.dir === "string"
       ? [resolve(flags.dir)]
       : [
-          join(home, ".claude", "skills", "artifacts"),
-          join(home, ".gemini", "antigravity", "skills", "artifacts"),
-          join(home, ".codex", "skills", "artifacts"),
-          join(home, ".cursor", "skills", "artifacts"),
-          join(home, ".agents", "skills", "artifacts"),
+          join(home, ".claude", "skills", "pushdoc"),
+          join(home, ".gemini", "antigravity", "skills", "pushdoc"),
+          join(home, ".codex", "skills", "pushdoc"),
+          join(home, ".cursor", "skills", "pushdoc"),
+          join(home, ".agents", "skills", "pushdoc"),
         ];
 
   for (const dir of targets) {

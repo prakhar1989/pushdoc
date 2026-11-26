@@ -28,6 +28,8 @@
     }
   ],
   "vars": {
-    "GITHUB_CLIENT_ID": "Ov23ctEwNfi5meemyL3C"
+    "GITHUB_CLIENT_ID": "Ov23ctEwNfi5meemyL3C",
+    "APP_ORIGIN": "https://pushdoc.dev",
+    "SANDBOX_ORIGIN": "https://view.pushdoc.dev"
   }
 }

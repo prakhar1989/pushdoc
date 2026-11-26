@@ -9,6 +9,24 @@ import { tokensRoutes } from "./api/routes/tokens.js";
 
 const app = new Hono<AppEnv>();
 
+// Isolate cookie-less sandbox host (e.g. view.pushdoc.dev) to ONLY /raw/*
+app.use("*", async (c, next) => {
+  if (c.env.SANDBOX_ORIGIN && c.env.APP_ORIGIN) {
+    const reqUrl = new URL(c.req.url);
+    const sandboxHost = new URL(c.env.SANDBOX_ORIGIN).host;
+    const appOrigin = c.env.APP_ORIGIN.replace(/\/$/, "");
+    if (reqUrl.host === sandboxHost && reqUrl.host !== new URL(appOrigin).host) {
+      if (!reqUrl.pathname.startsWith("/raw/")) {
+        if (reqUrl.pathname.startsWith("/api/")) {
+          return c.text("Not Found", 404, { "X-Robots-Tag": "noindex, nofollow" });
+        }
+        return c.redirect(`${appOrigin}${reqUrl.pathname}${reqUrl.search}`, 302);
+      }
+    }
+  }
+  return next();
+});
+
 // Health check & active auth providers
 app.get("/api/health", (c) => {
   return c.json({

@@ -1,23 +1,35 @@
 export function LogoIcon(props: { class?: string }) {
   return (
     <svg
-      class={props.class || "w-5 h-5"}
-      viewBox="0 0 24 24"
+      class={props.class || "w-6 h-6"}
+      viewBox="0 0 28 28"
       fill="none"
       aria-hidden="true"
     >
       <rect
-        x="3"
-        y="3"
-        width="18"
-        height="18"
-        rx="4"
-        stroke="currentColor"
-        stroke-width="1.75"
+        x="1.5"
+        y="1.5"
+        width="25"
+        height="25"
+        rx="7"
+        fill="var(--accent)"
       />
       <path
-        d="M8 9.5h8M8 13.5h5M15.5 13.5l2 2 2-2"
-        stroke="currentColor"
+        d="M9.5 7.75h6.1l3.9 3.9v8.6a1.25 1.25 0 0 1-1.25 1.25H9.5A1.25 1.25 0 0 1 8.25 20.25V9A1.25 1.25 0 0 1 9.5 7.75Z"
+        stroke="white"
+        stroke-width="1.65"
+        stroke-linejoin="round"
+      />
+      <path
+        d="M15.4 7.75v3.65a.5.5 0 0 0 .5.5h3.6"
+        stroke="white"
+        stroke-width="1.5"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+      />
+      <path
+        d="M14 18.25v-4.9m0 0-2 2m2-2 2 2"
+        stroke="white"
         stroke-width="1.75"
         stroke-linecap="round"
         stroke-linejoin="round"

@@ -1,6 +1,8 @@
-# Artifacts
+# Pushdoc
 
 A lightweight, agent-first platform for publishing and sharing **HTML** prototypes and **Markdown** documents (with syntax-highlighted code via Shiki and theme-aware Mermaid diagrams via [Pele](https://pele.run)).
+
+Live at **[pushdoc.dev](https://pushdoc.dev)** (with cookie-less HTML sandboxing on `view.pushdoc.dev`).
 
 Built with **Cloudflare Workers + D1 + R2**, **Hono**, **Better Auth**, **Solid 2 + `@ui-sdk/solid`**, and **Tailwind CSS v4**.
 
@@ -8,8 +10,8 @@ See [PLAN.md](./PLAN.md) for the full architecture and roadmap.
 
 ## Monorepo Layout
 
-- `packages/web` — Cloudflare Worker (Hono REST API, Better Auth, cookie-less `/raw/:id` sandbox, Solid 2 SPA)
-- `packages/cli` — `artifacts` CLI (`login`, `push`, `list`, `delete`, `whoami`, `install-skill`) + bundled `skill/SKILL.md`
+- `packages/web` — Cloudflare Worker (Hono REST API, Better Auth, cookie-less `/raw/:id` sandbox on `view.pushdoc.dev`, Solid 2 SPA)
+- `packages/cli` — `pushdoc` CLI (`login`, `push`, `list`, `delete`, `whoami`, `install-skill`) + bundled `skill/SKILL.md`
 - `packages/shared` — Shared TypeScript types, Zod schemas, `nanoid` generator, formatting utilities
 
 ## Local Development
@@ -27,15 +29,15 @@ When GitHub/Google OAuth secrets are not configured locally, email/password sign
 Install the CLI and Agent Skill (for Antigravity, Claude Code, Codex, and Cursor) in one command:
 
 ```bash
-curl -fsSL https://artifacts.expense-fun.workers.dev/install.sh | sh
-artifacts login
-artifacts push ./PLAN.md --title "Artifacts Plan" --visibility public
+curl -fsSL https://pushdoc.dev/install.sh | sh
+pushdoc login
+pushdoc push ./PLAN.md --title "Pushdoc Plan" --visibility public
 ```
 
 Or authenticate non-interactively with a personal API token from **CLI & Tokens**:
 
 ```bash
-artifacts login --token art_...
+pushdoc login --token art_...
 ```
 
 ## Deployment (Cloudflare Workers)

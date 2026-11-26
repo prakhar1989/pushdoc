@@ -2,33 +2,52 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 
-export interface ArtifactsConfig {
+export interface PushdocConfig {
   url: string;
   token: string;
 }
 
-export function getConfigPath(): string {
+function getConfigBase(): string {
   const xdg = process.env.XDG_CONFIG_HOME;
-  const base = xdg && xdg.trim() ? xdg : join(homedir(), ".config");
-  return join(base, "artifacts", "config.json");
+  return xdg && xdg.trim() ? xdg : join(homedir(), ".config");
 }
 
-export async function loadConfig(): Promise<Partial<ArtifactsConfig>> {
-  let fileCfg: Partial<ArtifactsConfig> = {};
-  try {
-    const raw = await readFile(getConfigPath(), "utf8");
-    fileCfg = JSON.parse(raw) as Partial<ArtifactsConfig>;
-  } catch {
-    // Config not created yet
+export function getConfigPath(): string {
+  return join(getConfigBase(), "pushdoc", "config.json");
+}
+
+function getLegacyConfigPath(): string {
+  return join(getConfigBase(), "artifacts", "config.json");
+}
+
+export async function loadConfig(): Promise<Partial<PushdocConfig>> {
+  let fileCfg: Partial<PushdocConfig> = {};
+  for (const path of [getConfigPath(), getLegacyConfigPath()]) {
+    try {
+      const raw = await readFile(path, "utf8");
+      fileCfg = JSON.parse(raw) as Partial<PushdocConfig>;
+      break;
+    } catch {
+      // Try next config path
+    }
   }
 
   return {
-    url: (process.env.ARTIFACTS_URL || fileCfg.url || "").replace(/\/$/, ""),
-    token: process.env.ARTIFACTS_TOKEN || fileCfg.token || "",
+    url: (
+      process.env.PUSHDOC_URL ||
+      process.env.ARTIFACTS_URL ||
+      fileCfg.url ||
+      ""
+    ).replace(/\/$/, ""),
+    token:
+      process.env.PUSHDOC_TOKEN ||
+      process.env.ARTIFACTS_TOKEN ||
+      fileCfg.token ||
+      "",
   };
 }
 
-export async function saveConfig(cfg: ArtifactsConfig): Promise<void> {
+export async function saveConfig(cfg: PushdocConfig): Promise<void> {
   const path = getConfigPath();
   await mkdir(dirname(path), { recursive: true, mode: 0o700 });
   await writeFile(

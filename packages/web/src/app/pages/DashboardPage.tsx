@@ -156,7 +156,7 @@ export function DashboardPage(props: DashboardPageProps) {
       <main class="flex-1 max-w-5xl w-full mx-auto px-5 py-8 space-y-6">
         <div class="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
           <div>
-            <h1 class="text-2xl font-semibold tracking-tight">Your Artifacts</h1>
+            <h1 class="text-2xl font-semibold tracking-tight">Your Docs</h1>
             <p class="text-sm text-[var(--text-secondary)] mt-1">
               Unlisted links and private HTML or Markdown snapshots.
             </p>
@@ -168,7 +168,7 @@ export function DashboardPage(props: DashboardPageProps) {
               <input
                 type="search"
                 class="art-input pl-9"
-                placeholder="Search artifacts..."
+                placeholder="Search docs..."
                 value={search()}
                 onInput={(e) => setSearch(e.currentTarget.value)}
               />

@@ -14,7 +14,7 @@ export interface CliAuthPageProps {
 
 export function CliAuthPage(props: CliAuthPageProps) {
   const [code, setCode] = createSignal(props.initialCode);
-  const [deviceName, setDeviceName] = createSignal("Artifacts CLI");
+  const [deviceName, setDeviceName] = createSignal("Pushdoc CLI");
   const [submitting, setSubmitting] = createSignal(false);
   const [approved, setApproved] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
@@ -44,9 +44,9 @@ export function CliAuthPage(props: CliAuthPageProps) {
               <TerminalIcon class="w-5 h-5" />
             </div>
             <div>
-              <h1 class="text-lg font-semibold tracking-tight">Authorize Artifacts CLI</h1>
+              <h1 class="text-lg font-semibold tracking-tight">Authorize Pushdoc CLI</h1>
               <p class="text-xs text-[var(--text-secondary)]">
-                Approve device access to publish artifacts from your terminal.
+                Approve device access to publish docs from your terminal.
               </p>
             </div>
           </div>

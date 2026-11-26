@@ -15,15 +15,15 @@ Publish **Markdown** docs or **HTML** prototypes straight from your coding agent
 
 \`\`\`mermaid
 flowchart LR
-  Agent["Coding Agent"] -->|artifacts push| Worker["Cloudflare Worker"]
+  Agent["Coding Agent"] -->|pushdoc push| Worker["Cloudflare Worker"]
   Worker --> D1["D1 SQLite"]
   Worker --> R2["R2 Storage"]
-  Worker -->|Unlisted URL| Share["/a/x9K2mP7qR4vN"]
+  Worker -->|Unlisted URL| Share["pushdoc.dev/a/x9K2mP7qR4vN"]
 \`\`\`
 
 - **Fast Mermaid via Pele** — synchronous, theme-aware SVG
-- **Sandboxed HTML** — isolated iframe execution
-- **Zero-friction CLI** — \`artifacts push report.md\`
+- **Sandboxed HTML** — isolated \`view.pushdoc.dev\` origin
+- **Zero-friction CLI** — \`pushdoc push report.md\`
 `;
 
 export function LandingPage(props: LandingPageProps) {
@@ -190,10 +190,10 @@ export function LandingPage(props: LandingPageProps) {
                 <span>Install CLI + Agent Skill in one command</span>
               </div>
               <pre class="font-mono text-xs leading-relaxed text-[var(--text)] overflow-x-auto m-0">
-{`$ curl -fsSL ${typeof window !== "undefined" ? window.location.origin : "https://artifacts.expense-fun.workers.dev"}/install.sh | sh
-$ artifacts login
-$ artifacts push architecture.md
-${typeof window !== "undefined" ? window.location.origin : "https://artifacts.expense-fun.workers.dev"}/a/x9K2mP7qR4vN`}
+{`$ curl -fsSL ${typeof window !== "undefined" ? window.location.origin : "https://pushdoc.dev"}/install.sh | sh
+$ pushdoc login
+$ pushdoc push architecture.md
+${typeof window !== "undefined" ? window.location.origin : "https://pushdoc.dev"}/a/x9K2mP7qR4vN`}
               </pre>
             </div>
           </div>
@@ -221,7 +221,7 @@ ${typeof window !== "undefined" ? window.location.origin : "https://artifacts.ex
       </main>
 
       <footer class="border-t border-[var(--border)] py-5 text-center text-xs text-[var(--text-muted)]">
-        Artifacts · Cloudflare Workers + D1 + R2 · Solid 2 + Pele
+        Pushdoc · Cloudflare Workers + D1 + R2 · Solid 2 + Pele
       </footer>
     </div>
   );
