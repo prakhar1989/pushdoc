@@ -1,5 +1,11 @@
 import { Loading, Show, createEffect, createSignal, lazy, onSettled } from "solid-js";
 import {
+  Popover,
+  PopoverContent,
+  PopoverTitle,
+  PopoverTrigger,
+} from "@ui-sdk/solid/popover";
+import {
   SegmentedControl,
   SegmentedControlIndicator,
   SegmentedControlItem,
@@ -18,6 +24,8 @@ import {
   ExternalLinkIcon,
   GitHubIcon,
   GlobeIcon,
+  InfoIcon,
+  KeyboardIcon,
   LockIcon,
   LogoIcon,
   MoonIcon,
@@ -30,17 +38,25 @@ import {
   loadArtifact,
   peekArtifact,
   preloadArtifactFormDialog,
+  preloadNotionMarkdownEditor,
   removeListItem,
   upsertListItem,
   whenIdle,
 } from "../lib/data.js";
+import type { NotionMarkdownEditorHandle } from "../components/NotionMarkdownEditor.js";
 import { navigate } from "../lib/router.js";
+import { hasOpenDialog, isEditableTarget } from "../lib/shortcuts.js";
 import { useTheme } from "../lib/theme.js";
 import { notify } from "../lib/toast.js";
 
 const MarkdownRenderer = lazy(() =>
   import("../components/MarkdownRenderer.js").then((m) => ({
     default: m.MarkdownRenderer,
+  }))
+);
+const NotionMarkdownEditor = lazy(() =>
+  preloadNotionMarkdownEditor().then((m) => ({
+    default: m.NotionMarkdownEditor,
   }))
 );
 // Only owners can edit, and only on click: keep the dialog off the critical path.
@@ -57,6 +73,7 @@ export interface ArtifactViewerPageProps {
   artifactId: string;
   user: UserSummary | null;
   providers: AuthProviders;
+  onOpenShortcuts?: () => void;
 }
 
 export function ArtifactViewerPage(props: ArtifactViewerPageProps) {
@@ -64,7 +81,7 @@ export function ArtifactViewerPage(props: ArtifactViewerPageProps) {
   const [artifact, setArtifact] = createSignal<ArtifactDetail | null>(null);
   const [loading, setLoading] = createSignal(true);
   const [error, setError] = createSignal<{ message: string; status: number } | null>(null);
-  const [viewMode, setViewMode] = createSignal<"preview" | "source">("preview");
+  const [viewMode, setViewMode] = createSignal<"preview" | "edit" | "source">("preview");
   const [htmlViewport, setHtmlViewport] = createSignal<"full" | "tablet" | "mobile">("full");
   const [sourceCode, setSourceCode] = createSignal<string | null>(null);
   const [loadingSource, setLoadingSource] = createSignal(false);
@@ -73,6 +90,7 @@ export function ArtifactViewerPage(props: ArtifactViewerPageProps) {
   const [editMounted, setEditMounted] = createSignal(false);
   const [editingDetail, setEditingDetail] = createSignal<ArtifactDetail | null>(null);
 
+  let editorHandle: NotionMarkdownEditorHandle | null = null;
   let cancelIdlePreload: (() => void) | undefined;
 
   function applyArtifact(data: ArtifactDetail) {
@@ -81,7 +99,11 @@ export function ArtifactViewerPage(props: ArtifactViewerPageProps) {
     document.title = `${data.title} — Pushdoc`;
     if (data.isOwner && !cancelIdlePreload) {
       cancelIdlePreload = whenIdle(() => {
-        void preloadArtifactFormDialog().catch(() => undefined);
+        if (data.type === "markdown") {
+          void preloadNotionMarkdownEditor().catch(() => undefined);
+        } else {
+          void preloadArtifactFormDialog().catch(() => undefined);
+        }
       });
     }
   }
@@ -133,7 +155,37 @@ export function ArtifactViewerPage(props: ArtifactViewerPageProps) {
     }
   }
 
-  onSettled(() => () => cancelIdlePreload?.());
+  onSettled(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return;
+      if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
+      if (isEditableTarget(e.target) || hasOpenDialog()) return;
+
+      const key = e.key.toLowerCase();
+      if (key === "h") {
+        e.preventDefault();
+        navigate("/");
+      } else if (key === "v" && artifact()) {
+        e.preventDefault();
+        void handleViewModeChange(viewMode() === "preview" ? "source" : "preview");
+      } else if (key === "c" && artifact()) {
+        e.preventDefault();
+        void handleCopyUrl();
+      } else if (key === "e" && artifact()?.isOwner) {
+        e.preventDefault();
+        void handleOpenEdit();
+      } else if (key === "o" && artifact()?.rawUrl) {
+        e.preventDefault();
+        window.open(artifact()!.rawUrl, "_blank", "noopener,noreferrer");
+      }
+    };
+
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      cancelIdlePreload?.();
+    };
+  });
 
   createEffect(
     () => props.artifactId,
@@ -142,10 +194,16 @@ export function ArtifactViewerPage(props: ArtifactViewerPageProps) {
     }
   );
 
-  async function handleViewModeChange(next: "preview" | "source") {
-    setViewMode(next);
+  async function handleViewModeChange(next: "preview" | "edit" | "source") {
     const current = artifact();
-    if (next === "source" && current && sourceCode() === null) {
+    if (next === "edit" && (!current?.isOwner || current.type !== "markdown")) {
+      return;
+    }
+    if (viewMode() === "edit" && next !== "edit") {
+      await editorHandle?.flushSave();
+    }
+    setViewMode(next);
+    if ((next === "source" || next === "edit") && current && sourceCode() === null) {
       setLoadingSource(true);
       try {
         const withContent = await api.getArtifact(current.id, { includeContent: true });
@@ -156,6 +214,25 @@ export function ArtifactViewerPage(props: ArtifactViewerPageProps) {
         setLoadingSource(false);
       }
     }
+  }
+
+  async function handleInlineMarkdownSave(payload: { title: string; content: string }) {
+    const current = artifact();
+    if (!current) return;
+    const updated = await api.updateArtifact(current.id, {
+      title: payload.title,
+      content: payload.content,
+    });
+    const merged: ArtifactDetail = {
+      ...current,
+      ...updated,
+      content: payload.content,
+    };
+    setArtifact(merged);
+    setSourceCode(payload.content);
+    document.title = `${updated.title} — Pushdoc`;
+    invalidateArtifact(current.id);
+    upsertListItem(updated);
   }
 
   async function handleCopyUrl() {
@@ -190,6 +267,10 @@ export function ArtifactViewerPage(props: ArtifactViewerPageProps) {
   async function handleOpenEdit() {
     const current = artifact();
     if (!current) return;
+    if (current.type === "markdown" && current.isOwner) {
+      await handleViewModeChange(viewMode() === "edit" ? "preview" : "edit");
+      return;
+    }
     try {
       const full =
         sourceCode() !== null
@@ -216,6 +297,74 @@ export function ArtifactViewerPage(props: ArtifactViewerPageProps) {
     } catch {
       notify("Failed to delete artifact");
     }
+  }
+
+  function renderMetadataPopover(a: () => ArtifactDetail, triggerClass: string) {
+    return (
+      <Popover>
+        <PopoverTrigger
+          class={triggerClass}
+          aria-label="Artifact metadata"
+          title="Metadata"
+        >
+          <InfoIcon />
+        </PopoverTrigger>
+        <PopoverContent
+          class="art-popover-content"
+          side="bottom"
+          align="end"
+          sideOffset={8}
+        >
+          <PopoverTitle class="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)] mb-2.5">
+            Metadata
+          </PopoverTitle>
+          <dl class="space-y-1.5 text-xs">
+            <Show when={a().authorName}>
+              {(name) => (
+                <div class="flex items-center justify-between gap-3">
+                  <dt class="text-[var(--text-muted)]">Author</dt>
+                  <dd class="text-[var(--text)] truncate">{name()}</dd>
+                </div>
+              )}
+            </Show>
+            <div class="flex items-center justify-between gap-3">
+              <dt class="text-[var(--text-muted)]">Path</dt>
+              <dd class="font-mono text-[11px] text-[var(--text-secondary)] truncate">
+                /a/{a().id}
+              </dd>
+            </div>
+            <Show when={a().folderPath}>
+              {(fp) => (
+                <div class="flex items-center justify-between gap-3">
+                  <dt class="text-[var(--text-muted)]">Folder</dt>
+                  <dd class="font-mono text-[11px] text-[var(--text-secondary)] truncate">
+                    {fp()}
+                  </dd>
+                </div>
+              )}
+            </Show>
+            <div class="flex items-center justify-between gap-3">
+              <dt class="text-[var(--text-muted)]">Size</dt>
+              <dd class="font-mono text-[11px] text-[var(--text-secondary)]">
+                {formatBytes(a().sizeBytes)}
+              </dd>
+            </div>
+            <div class="flex items-center justify-between gap-3">
+              <dt class="text-[var(--text-muted)]">Updated</dt>
+              <dd class="text-[var(--text-secondary)]">
+                {formatRelativeTime(a().updatedAt)}
+              </dd>
+            </div>
+            <div class="flex items-center justify-between gap-3">
+              <dt class="text-[var(--text-muted)]">Created</dt>
+              <dd class="text-[var(--text-secondary)]">
+                {formatRelativeTime(a().createdAt)}
+              </dd>
+            </div>
+          </dl>
+        </PopoverContent>
+      </Popover>
+    );
   }
 
   return (
@@ -271,7 +420,7 @@ export function ArtifactViewerPage(props: ArtifactViewerPageProps) {
                       class="art-segmented"
                       value={viewMode()}
                       onValueChange={(val) => {
-                        if (val === "preview" || val === "source") {
+                        if (val === "preview" || val === "edit" || val === "source") {
                           void handleViewModeChange(val);
                         }
                       }}
@@ -280,6 +429,11 @@ export function ArtifactViewerPage(props: ArtifactViewerPageProps) {
                       <SegmentedControlItem value="preview" class="art-segmented-item">
                         Preview
                       </SegmentedControlItem>
+                      <Show when={a().type === "markdown" && a().isOwner}>
+                        <SegmentedControlItem value="edit" class="art-segmented-item">
+                          Edit
+                        </SegmentedControlItem>
+                      </Show>
                       <SegmentedControlItem value="source" class="art-segmented-item">
                         Source
                       </SegmentedControlItem>
@@ -332,14 +486,17 @@ export function ArtifactViewerPage(props: ArtifactViewerPageProps) {
                         <SwitchThumb class="art-switch-thumb" />
                       </Switch>
                     </label>
-                    <button
-                      type="button"
-                      class="hidden sm:inline-flex art-btn art-btn-ghost art-btn-sm"
-                      aria-label="Edit artifact"
-                      onClick={() => void handleOpenEdit()}
-                    >
-                      <EditIcon />
-                    </button>
+                    {renderMetadataPopover(a, "hidden sm:inline-flex art-btn art-btn-ghost art-btn-sm")}
+                    <Show when={a().type === "html"}>
+                      <button
+                        type="button"
+                        class="hidden sm:inline-flex art-btn art-btn-ghost art-btn-sm"
+                        aria-label="Edit artifact"
+                        onClick={() => void handleOpenEdit()}
+                      >
+                        <EditIcon />
+                      </button>
+                    </Show>
                     <button
                       type="button"
                       class="hidden sm:inline-flex art-btn art-btn-danger art-btn-sm"
@@ -378,10 +535,23 @@ export function ArtifactViewerPage(props: ArtifactViewerPageProps) {
               )}
             </Show>
 
+            <Show when={props.onOpenShortcuts}>
+              <button
+                type="button"
+                class="hidden sm:inline-flex art-btn art-btn-ghost art-btn-sm w-9 px-0 sm:w-auto sm:px-[0.65rem]"
+                aria-label="Keyboard shortcuts"
+                title="Keyboard shortcuts (?)"
+                onClick={() => props.onOpenShortcuts?.()}
+              >
+                <KeyboardIcon class="w-4 h-4" />
+              </button>
+            </Show>
+
             <button
               type="button"
               class="art-btn art-btn-ghost art-btn-sm w-9 px-0 sm:w-auto sm:px-[0.65rem]"
               aria-label="Toggle theme"
+              title="Toggle theme (T)"
               onClick={() => toggleTheme()}
             >
               {theme() === "dark" ? <SunIcon /> : <MoonIcon />}
@@ -397,7 +567,7 @@ export function ArtifactViewerPage(props: ArtifactViewerPageProps) {
                 class="art-segmented"
                 value={viewMode()}
                 onValueChange={(val) => {
-                  if (val === "preview" || val === "source") {
+                  if (val === "preview" || val === "edit" || val === "source") {
                     void handleViewModeChange(val);
                   }
                 }}
@@ -406,6 +576,11 @@ export function ArtifactViewerPage(props: ArtifactViewerPageProps) {
                 <SegmentedControlItem value="preview" class="art-segmented-item">
                   Preview
                 </SegmentedControlItem>
+                <Show when={a().type === "markdown" && a().isOwner}>
+                  <SegmentedControlItem value="edit" class="art-segmented-item">
+                    Edit
+                  </SegmentedControlItem>
+                </Show>
                 <SegmentedControlItem value="source" class="art-segmented-item">
                   Source
                 </SegmentedControlItem>
@@ -436,14 +611,17 @@ export function ArtifactViewerPage(props: ArtifactViewerPageProps) {
                       <SwitchThumb class="art-switch-thumb" />
                     </Switch>
                   </label>
-                  <button
-                    type="button"
-                    class="art-btn art-btn-ghost art-btn-sm w-9 px-0"
-                    aria-label="Edit artifact"
-                    onClick={() => void handleOpenEdit()}
-                  >
-                    <EditIcon />
-                  </button>
+                  {renderMetadataPopover(a, "art-btn art-btn-ghost art-btn-sm w-9 px-0")}
+                  <Show when={a().type === "html"}>
+                    <button
+                      type="button"
+                      class="art-btn art-btn-ghost art-btn-sm w-9 px-0"
+                      aria-label="Edit artifact"
+                      onClick={() => void handleOpenEdit()}
+                    >
+                      <EditIcon />
+                    </button>
+                  </Show>
                   <button
                     type="button"
                     class="art-btn art-btn-danger art-btn-sm w-9 px-0"
@@ -462,7 +640,7 @@ export function ArtifactViewerPage(props: ArtifactViewerPageProps) {
       {/* Main Content Area */}
       <main class="flex-1 flex flex-col">
         <Show when={loading()}>
-          <div class="max-w-3xl w-full mx-auto px-5 py-16 space-y-4">
+          <div class="max-w-[68rem] w-full mx-auto px-5 sm:px-8 lg:px-12 py-16 space-y-4">
             <div class="h-8 w-1/2 rounded bg-[var(--surface)] border border-[var(--border)] animate-pulse" />
             <div class="h-4 w-full rounded bg-[var(--surface)] border border-[var(--border)] animate-pulse" />
             <div class="h-4 w-5/6 rounded bg-[var(--surface)] border border-[var(--border)] animate-pulse" />
@@ -502,85 +680,103 @@ export function ArtifactViewerPage(props: ArtifactViewerPageProps) {
         <Show when={!loading() && artifact()}>
           {(a) => (
             <Show
-              when={viewMode() === "preview"}
+              when={viewMode() === "source"}
               fallback={
-                <div class="max-w-5xl w-full mx-auto px-5 py-8">
-                  <Show
-                    when={!loadingSource() && sourceCode() !== null}
+                <Show
+                  when={viewMode() === "edit" && a().type === "markdown" && a().isOwner}
+                  fallback={
+                    <Show
+                      when={a().type === "html"}
+                      fallback={
+                        <div class="max-w-[68rem] w-full mx-auto px-5 sm:px-8 lg:px-12 py-10 sm:py-14">
+                          <Loading
+                            fallback={
+                              <div class="space-y-3 py-4">
+                                <div class="h-6 w-2/3 rounded bg-[var(--surface)] border border-[var(--border)] animate-pulse" />
+                                <div class="h-4 w-full rounded bg-[var(--surface)] border border-[var(--border)] animate-pulse" />
+                                <div class="h-4 w-4/5 rounded bg-[var(--surface)] border border-[var(--border)] animate-pulse" />
+                              </div>
+                            }
+                          >
+                            <MarkdownRenderer content={a().content ?? ""} />
+                          </Loading>
+                        </div>
+                      }
+                    >
+                      <div class="flex-1 flex justify-center bg-[var(--bg-subtle)] p-0 lg:p-4">
+                        <div
+                          class={[
+                            "w-full bg-white transition-all duration-200 overflow-hidden",
+                            {
+                              "min-h-[calc(100vh-3.3rem)] lg:min-h-[calc(100vh-5.3rem)] lg:rounded-xl lg:border lg:border-[var(--border)] lg:shadow-[var(--shadow-sm)]":
+                                htmlViewport() === "full",
+                              "max-w-[768px] min-h-[calc(100vh-5.3rem)] rounded-xl border border-[var(--border)] shadow-[var(--shadow-md)]":
+                                htmlViewport() === "tablet",
+                              "max-w-[390px] min-h-[calc(100vh-5.3rem)] rounded-2xl border border-[var(--border)] shadow-[var(--shadow-md)]":
+                                htmlViewport() === "mobile",
+                            },
+                          ]}
+                        >
+                          <iframe
+                            title={a().title}
+                            src={a().rawUrl}
+                            sandbox="allow-scripts allow-forms allow-popups"
+                            referrerpolicy="no-referrer"
+                            class="w-full h-full min-h-[calc(100vh-3.3rem)] lg:min-h-[calc(100vh-5.3rem)] border-0 block"
+                          />
+                        </div>
+                      </div>
+                    </Show>
+                  }
+                >
+                  <div class="max-w-[68rem] w-full mx-auto px-5 sm:px-10 lg:px-16 py-8 sm:py-12">
+                    <Loading
+                      fallback={
+                        <div class="space-y-3 py-4">
+                          <div class="h-8 w-1/2 rounded bg-[var(--surface)] border border-[var(--border)] animate-pulse" />
+                          <div class="h-4 w-full rounded bg-[var(--surface)] border border-[var(--border)] animate-pulse" />
+                          <div class="h-4 w-4/5 rounded bg-[var(--surface)] border border-[var(--border)] animate-pulse" />
+                        </div>
+                      }
+                    >
+                      <NotionMarkdownEditor
+                        docId={a().id}
+                        title={a().title}
+                        content={a().content ?? sourceCode() ?? ""}
+                        autoFocus={true}
+                        onHandle={(h) => {
+                          editorHandle = h;
+                        }}
+                        onSave={(payload) => handleInlineMarkdownSave(payload)}
+                      />
+                    </Loading>
+                  </div>
+                </Show>
+              }
+            >
+              <div class="max-w-[74rem] w-full mx-auto px-5 sm:px-8 py-8">
+                <Show
+                  when={!loadingSource() && sourceCode() !== null}
+                  fallback={
+                    <div class="text-sm text-[var(--text-muted)] py-12 text-center">
+                      Loading source...
+                    </div>
+                  }
+                >
+                  <Loading
                     fallback={
                       <div class="text-sm text-[var(--text-muted)] py-12 text-center">
                         Loading source...
                       </div>
                     }
                   >
-                    <Loading
-                      fallback={
-                        <div class="text-sm text-[var(--text-muted)] py-12 text-center">
-                          Loading source...
-                        </div>
-                      }
-                    >
-                      <SourceViewer
-                        code={sourceCode() ?? ""}
-                        lang={a().type === "html" ? "html" : "markdown"}
-                      />
-                    </Loading>
-                  </Show>
-                </div>
-              }
-            >
-              <Show
-                when={a().type === "html"}
-                fallback={
-                  <div class="max-w-[48rem] w-full mx-auto px-5 sm:px-8 py-10 sm:py-14">
-                    <div class="mb-8 pb-5 border-b border-[var(--border)] flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--text-muted)]">
-                      <span>
-                        {a().authorName ? `Published by ${a().authorName}` : "Published artifact"}
-                      </span>
-                      <div class="flex items-center gap-2 font-mono">
-                        <span>{formatBytes(a().sizeBytes)}</span>
-                        <span>·</span>
-                        <span>Updated {formatRelativeTime(a().updatedAt)}</span>
-                      </div>
-                    </div>
-                    <Loading
-                      fallback={
-                        <div class="space-y-3 py-4">
-                          <div class="h-6 w-2/3 rounded bg-[var(--surface)] border border-[var(--border)] animate-pulse" />
-                          <div class="h-4 w-full rounded bg-[var(--surface)] border border-[var(--border)] animate-pulse" />
-                          <div class="h-4 w-4/5 rounded bg-[var(--surface)] border border-[var(--border)] animate-pulse" />
-                        </div>
-                      }
-                    >
-                      <MarkdownRenderer content={a().content ?? ""} />
-                    </Loading>
-                  </div>
-                }
-              >
-                <div class="flex-1 flex justify-center bg-[var(--bg-subtle)] p-0 lg:p-4">
-                  <div
-                    class={[
-                      "w-full bg-white transition-all duration-200 overflow-hidden",
-                      {
-                        "min-h-[calc(100vh-3.3rem)] lg:min-h-[calc(100vh-5.3rem)] lg:rounded-xl lg:border lg:border-[var(--border)] lg:shadow-[var(--shadow-sm)]":
-                          htmlViewport() === "full",
-                        "max-w-[768px] min-h-[calc(100vh-5.3rem)] rounded-xl border border-[var(--border)] shadow-[var(--shadow-md)]":
-                          htmlViewport() === "tablet",
-                        "max-w-[390px] min-h-[calc(100vh-5.3rem)] rounded-2xl border border-[var(--border)] shadow-[var(--shadow-md)]":
-                          htmlViewport() === "mobile",
-                      },
-                    ]}
-                  >
-                    <iframe
-                      title={a().title}
-                      src={a().rawUrl}
-                      sandbox="allow-scripts allow-forms allow-popups"
-                      referrerpolicy="no-referrer"
-                      class="w-full h-full min-h-[calc(100vh-3.3rem)] lg:min-h-[calc(100vh-5.3rem)] border-0 block"
+                    <SourceViewer
+                      code={sourceCode() ?? ""}
+                      lang={a().type === "html" ? "html" : "markdown"}
                     />
-                  </div>
-                </div>
-              </Show>
+                  </Loading>
+                </Show>
+              </div>
             </Show>
           )}
         </Show>

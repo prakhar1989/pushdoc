@@ -2,6 +2,19 @@ import { createSignal } from "solid-js";
 
 export type Theme = "light" | "dark";
 
+export const THEME_COLORS: Record<Theme, string> = {
+  light: "#faf9f5",
+  dark: "#111110",
+};
+
+export function syncThemeColorMeta(theme: Theme) {
+  if (typeof document === "undefined") return;
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) {
+    meta.setAttribute("content", THEME_COLORS[theme]);
+  }
+}
+
 function readInitialTheme(): Theme {
   if (typeof document === "undefined") return "light";
   const attr = document.documentElement.dataset.theme;
@@ -19,6 +32,7 @@ export function useTheme() {
     if (typeof document !== "undefined") {
       document.documentElement.dataset.theme = next;
       document.documentElement.classList.toggle("dark", next === "dark");
+      syncThemeColorMeta(next);
     }
     try {
       localStorage.setItem("artifacts-theme", next);

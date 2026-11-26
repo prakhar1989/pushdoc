@@ -43,6 +43,7 @@ export function Header(props: HeaderProps) {
             type="button"
             class="art-btn art-btn-ghost art-btn-sm w-9 px-0 sm:w-auto sm:px-[0.65rem]"
             aria-label="Toggle color theme"
+            title="Toggle color theme (T)"
             onClick={() => toggleTheme()}
           >
             {theme() === "dark" ? <SunIcon /> : <MoonIcon />}

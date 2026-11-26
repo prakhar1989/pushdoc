@@ -3,7 +3,10 @@ import type {
   ArtifactDetail,
   ArtifactSummary,
   CreateArtifactInput,
+  CreateFolderInput,
+  FolderSummary,
   UpdateArtifactInput,
+  UpdateFolderInput,
   UserSummary,
 } from "@artifacts/shared";
 
@@ -96,16 +99,57 @@ export const api = {
     });
   },
 
-  listArtifacts(params?: { q?: string; type?: string; visibility?: string }) {
+  listArtifacts(params?: {
+    q?: string;
+    type?: string;
+    visibility?: string;
+    folderId?: string;
+    folder?: string;
+    unfiled?: boolean;
+  }) {
     const search = new URLSearchParams();
     if (params?.q) search.set("q", params.q);
     if (params?.type && params.type !== "all") search.set("type", params.type);
     if (params?.visibility && params.visibility !== "all") {
       search.set("visibility", params.visibility);
     }
+    if (params?.unfiled) {
+      search.set("unfiled", "1");
+    } else if (params?.folderId) {
+      search.set("folderId", params.folderId);
+    } else if (params?.folder) {
+      search.set("folder", params.folder);
+    }
     const qs = search.toString();
     return apiFetch<{ artifacts: ArtifactSummary[] }>(
       `/api/artifacts${qs ? `?${qs}` : ""}`
+    );
+  },
+
+  listFolders() {
+    return apiFetch<{ folders: FolderSummary[]; unfiledCount: number }>(
+      "/api/folders"
+    );
+  },
+
+  createFolder(input: CreateFolderInput) {
+    return apiFetch<FolderSummary>("/api/folders", {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+  },
+
+  updateFolder(id: string, input: UpdateFolderInput) {
+    return apiFetch<FolderSummary>(`/api/folders/${encodeURIComponent(id)}`, {
+      method: "PUT",
+      body: JSON.stringify(input),
+    });
+  },
+
+  deleteFolder(id: string) {
+    return apiFetch<{ ok: true; id: string }>(
+      `/api/folders/${encodeURIComponent(id)}`,
+      { method: "DELETE" }
     );
   },
 

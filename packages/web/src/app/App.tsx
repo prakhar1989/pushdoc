@@ -6,9 +6,12 @@ import {
   ToastTitle,
 } from "@ui-sdk/solid/toast";
 import type { UserSummary } from "@artifacts/shared";
+import { ShortcutsDialog } from "./components/ShortcutsDialog.js";
 import { api, type AuthProviders } from "./lib/api.js";
 import { clearDataCaches, loadMe, readCachedUser, writeCachedUser } from "./lib/data.js";
 import { matchArtifactRoute, navigate, useLocation } from "./lib/router.js";
+import { hasOpenDialog, isEditableTarget } from "./lib/shortcuts.js";
+import { useTheme } from "./lib/theme.js";
 import { notify, toaster } from "./lib/toast.js";
 
 const ArtifactViewerPage = lazy(() =>
@@ -36,6 +39,8 @@ function AppFallback() {
 
 export function App() {
   const location = useLocation();
+  const { toggleTheme } = useTheme();
+  const [shortcutsOpen, setShortcutsOpen] = createSignal(false);
   // Optimistically render the signed-in view from the last known user so the
   // dashboard (and its list request) doesn't wait on /api/me. refreshAuth()
   // corrects this if the session has since expired.
@@ -68,6 +73,34 @@ export function App() {
 
   onSettled(() => {
     void refreshAuth();
+
+    if (typeof window === "undefined") return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return;
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (isEditableTarget(e.target)) return;
+
+      if (e.key === "?") {
+        if (shortcutsOpen()) {
+          e.preventDefault();
+          setShortcutsOpen(false);
+          return;
+        }
+        if (hasOpenDialog()) return;
+        e.preventDefault();
+        setShortcutsOpen(true);
+        return;
+      }
+
+      if (hasOpenDialog()) return;
+
+      if (e.key.toLowerCase() === "t" && !e.shiftKey) {
+        e.preventDefault();
+        toggleTheme();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
   });
 
   async function handleSignOut() {
@@ -98,6 +131,7 @@ export function App() {
                 artifactId={id()}
                 user={user()}
                 providers={providers()}
+                onOpenShortcuts={() => setShortcutsOpen(true)}
               />
             )}
           </Match>
@@ -120,6 +154,7 @@ export function App() {
               <DashboardPage
                 user={signedInUser()}
                 onSignOut={() => void handleSignOut()}
+                onOpenShortcuts={() => setShortcutsOpen(true)}
               />
             )}
           </Match>
@@ -132,6 +167,11 @@ export function App() {
           </Match>
         </Switch>
       </Loading>
+
+      <ShortcutsDialog
+        open={shortcutsOpen()}
+        onOpenChange={(open) => setShortcutsOpen(open)}
+      />
 
       <ToastRegion toaster={toaster} class="art-toast-region">
         {() => (

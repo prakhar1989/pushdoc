@@ -1,0 +1,18 @@
+{
+  "name": "pushdoc",
+  "owner": {
+    "name": "Prakhar",
+    "url": "https://pushdoc.dev"
+  },
+  "metadata": {
+    "description": "Pushdoc plugins for publishing and sharing HTML prototypes and Markdown docs."
+  },
+  "plugins": [
+    {
+      "name": "pushdoc",
+      "source": "./plugins/claude-code",
+      "description": "Publish and share interactive HTML prototypes and Markdown documents (with Shiki syntax highlighting and Mermaid diagrams) directly to pushdoc.dev via MCP.",
+      "version": "0.1.0"
+    }
+  ]
+}

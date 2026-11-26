@@ -157,18 +157,29 @@ function createMockEnv() {
     }
 
     if (q.startsWith("INSERT INTO artifacts")) {
-      const [id, user_id, title, type, visibility, r2_key, size_bytes, created_at, updated_at] =
-        params as [
-          string,
-          string,
-          string,
-          "html" | "markdown",
-          "public" | "private",
-          string,
-          number,
-          number,
-          number,
-        ];
+      const [
+        id,
+        user_id,
+        title,
+        type,
+        visibility,
+        folder_id,
+        r2_key,
+        size_bytes,
+        created_at,
+        updated_at,
+      ] = params as [
+        string,
+        string,
+        string,
+        "html" | "markdown",
+        "public" | "private",
+        string | null,
+        string,
+        number,
+        number,
+        number,
+      ];
       state.artifacts.set(id, {
         id,
         user_id,
@@ -179,6 +190,7 @@ function createMockEnv() {
         size_bytes,
         created_at,
         updated_at,
+        ...(folder_id ? { folder_id } : {}),
       });
       return { results: [] };
     }
@@ -193,35 +205,49 @@ function createMockEnv() {
       return { first: row, results: row ? [row] : [] };
     }
 
-    if (q.includes("FROM artifacts a LEFT JOIN user u ON u.id = a.user_id WHERE a.id = ?")) {
+    if (q.includes("FROM artifacts a") && q.includes("WHERE a.id = ?")) {
       const row = state.artifacts.get(params[0] as string);
       if (!row) return { first: null, results: [] };
       const u = state.users.get(row.user_id);
-      const joined = { ...row, author_name: u?.name ?? null };
+      const joined = { ...row, author_name: u?.name ?? null, folder_path: null };
       return { first: joined, results: [joined] };
     }
 
-    if (q.includes("FROM artifacts a LEFT JOIN user u ON u.id = a.user_id WHERE")) {
+    if (q.includes("FROM artifacts a") && q.includes("WHERE")) {
       const userId = params[0] as string;
       const items = [...state.artifacts.values()]
         .filter((a) => a.user_id === userId)
         .sort((a, b) => b.updated_at - a.updated_at)
-        .map((a) => ({ ...a, author_name: state.users.get(a.user_id)?.name ?? null }));
+        .map((a) => ({
+          ...a,
+          author_name: state.users.get(a.user_id)?.name ?? null,
+          folder_path: null,
+        }));
       return { first: items[0] ?? null, results: items };
     }
 
     if (q.startsWith("UPDATE artifacts SET")) {
-      const [title, type, visibility, r2_key, size_bytes, updated_at, id, user_id] =
-        params as [
-          string,
-          "html" | "markdown",
-          "public" | "private",
-          string,
-          number,
-          number,
-          string,
-          string,
-        ];
+      const [
+        title,
+        type,
+        visibility,
+        _folder_id,
+        r2_key,
+        size_bytes,
+        updated_at,
+        id,
+        user_id,
+      ] = params as [
+        string,
+        "html" | "markdown",
+        "public" | "private",
+        string | null,
+        string,
+        number,
+        number,
+        string,
+        string,
+      ];
       const existing = state.artifacts.get(id);
       if (existing && existing.user_id === user_id) {
         state.artifacts.set(id, {
@@ -596,6 +622,10 @@ describe("MCP server & OAuth 2.1", () => {
       "list_docs",
       "get_doc",
       "delete_doc",
+      "list_folders",
+      "create_folder",
+      "rename_folder",
+      "delete_folder",
     ]);
 
     // 10. push_doc -> list_docs -> get_doc -> update_doc -> delete_doc

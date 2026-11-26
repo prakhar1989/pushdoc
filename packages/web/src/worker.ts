@@ -3,6 +3,7 @@ import { authMiddleware, createAuth, getAuthProviders } from "./api/auth.js";
 import { getAppOrigin, type AppEnv } from "./api/env.js";
 import { artifactsRoutes } from "./api/routes/artifacts.js";
 import { deviceRoutes } from "./api/routes/device.js";
+import { foldersRoutes } from "./api/routes/folders.js";
 import { installRoutes } from "./api/routes/install.js";
 import { mcpRoutes } from "./api/routes/mcp.js";
 import { oauthRoutes } from "./api/routes/oauth.js";
@@ -76,8 +77,9 @@ app.on(["GET", "POST"], "/api/auth/*", (c) => {
   return auth.handler(c.req.raw);
 });
 
-// Artifacts & API tokens
+// Artifacts, folders & API tokens
 app.route("/api/artifacts", artifactsRoutes);
+app.route("/api/folders", foldersRoutes);
 app.route("/api/tokens", tokensRoutes);
 
 // Dynamic Open Graph PNG cards for social previews

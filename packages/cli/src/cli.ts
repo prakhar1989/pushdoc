@@ -8,11 +8,13 @@ import {
   formatBytes,
   formatRelativeTime,
   inferArtifactType,
+  parseFolderPath,
   type ArtifactSummary,
   type ArtifactType,
   type ArtifactVisibility,
   type DevicePollResponse,
   type DeviceStartResponse,
+  type FolderSummary,
   type UserSummary,
 } from "@artifacts/shared";
 import {
@@ -38,11 +40,19 @@ Usage:
   pushdoc whoami                                    Show signed-in account & endpoint
   pushdoc push <file|-> [options]                   Publish or update a doc
     --title <title>                                 Title (defaults to filename)
+    --folder <project[/subfolder]>                  Organize into a folder (max depth: 2)
     --type <html|markdown>                          Explicit type (auto-detected from extension)
     --visibility <public|private>                   Visibility (default: public)
     --id <existing-id>                              Update an existing doc in-place
     --json                                          Output JSON instead of plain URL
-  pushdoc list [--json]                             List recent docs
+  pushdoc list [--folder <path>] [--unfiled] [--json]  List recent docs
+  pushdoc move <id...> --folder <path> [--json]     Move doc(s) to a folder (auto-creates missing)
+  pushdoc move <id...> --unfiled [--json]           Remove doc(s) from their folder
+  pushdoc folders [--json]                          List projects & subfolders (max depth: 2)
+  pushdoc folder list [--json]                      List projects & subfolders
+  pushdoc folder create <project[/subfolder]> [--color <#hex>] [--json]
+  pushdoc folder rename <project[/subfolder]> <new-name> [--json]
+  pushdoc folder delete <project[/subfolder]> [--json]  Delete folder (unfiles docs inside)
   pushdoc delete <id>                               Delete a doc
   pushdoc install-skill [--dir <path>]              Install SKILL.md for coding agents
 
@@ -51,7 +61,14 @@ Environment variables:
   PUSHDOC_TOKEN                                     Override Bearer API token`);
 }
 
-const BOOLEAN_FLAGS = new Set(["json", "help", "wait", "no-wait", "no-browser"]);
+const BOOLEAN_FLAGS = new Set([
+  "json",
+  "help",
+  "wait",
+  "no-wait",
+  "no-browser",
+  "unfiled",
+]);
 
 function parseFlags(args: string[]) {
   const positionals: string[] = [];
@@ -392,6 +409,16 @@ async function cmdPush(
   const visibility: ArtifactVisibility =
     flags.visibility === "private" ? "private" : "public";
 
+  let folderPath: string | undefined;
+  if (typeof flags.folder === "string") {
+    const raw = flags.folder.trim();
+    if (raw === "") {
+      folderPath = "";
+    } else {
+      folderPath = parseFolderPath(raw).normalized;
+    }
+  }
+
   const existingId = typeof flags.id === "string" ? flags.id.trim() : "";
 
   const artifact = existingId
@@ -406,6 +433,7 @@ async function cmdPush(
             type,
             visibility:
               typeof flags.visibility === "string" ? visibility : undefined,
+            folderPath,
             content,
           },
         }
@@ -413,7 +441,13 @@ async function cmdPush(
     : await apiRequest<ArtifactSummary>(url, "/api/artifacts", {
         method: "POST",
         token,
-        body: { title, type, visibility, content },
+        body: {
+          title,
+          type,
+          visibility,
+          ...(folderPath ? { folderPath } : {}),
+          content,
+        },
       });
 
   if (flags.json) {
@@ -427,9 +461,16 @@ async function cmdList(flags: Record<string, string | boolean>) {
   const { url, token } = await requireSession(
     typeof flags.url === "string" ? flags.url : undefined
   );
+  const query = new URLSearchParams();
+  if (flags.unfiled) {
+    query.set("unfiled", "1");
+  } else if (typeof flags.folder === "string" && flags.folder.trim()) {
+    query.set("folder", parseFolderPath(flags.folder).normalized);
+  }
+  const qs = query.toString();
   const res = await apiRequest<{ artifacts: ArtifactSummary[] }>(
     url,
-    "/api/artifacts",
+    `/api/artifacts${qs ? `?${qs}` : ""}`,
     { token }
   );
 
@@ -446,8 +487,9 @@ async function cmdList(flags: Record<string, string | boolean>) {
   for (const a of res.artifacts) {
     const badge = a.type === "html" ? "HTML" : "MD  ";
     const vis = a.visibility === "public" ? "unlisted" : "private ";
+    const folder = a.folderPath ? `  [${a.folderPath}]` : "";
     console.log(
-      `${a.id}  [${badge}]  ${vis}  ${formatBytes(a.sizeBytes).padStart(8)}  ${formatRelativeTime(a.updatedAt).padEnd(8)}  ${a.title}`
+      `${a.id}  [${badge}]  ${vis}  ${formatBytes(a.sizeBytes).padStart(8)}  ${formatRelativeTime(a.updatedAt).padEnd(8)}  ${a.title}${folder}`
     );
     console.log(`              ${a.url}`);
   }
@@ -470,6 +512,255 @@ async function cmdDelete(
     { method: "DELETE", token }
   );
   console.log(`Deleted ${id}`);
+}
+
+async function cmdMove(
+  positionals: string[],
+  flags: Record<string, string | boolean>
+) {
+  if (positionals.length === 0) {
+    throw new Error(
+      "Usage: pushdoc move <id...> --folder <project[/subfolder]> | --unfiled"
+    );
+  }
+
+  const unfile = flags.unfiled === true;
+  const rawFolder = typeof flags.folder === "string" ? flags.folder.trim() : "";
+
+  if (!unfile && !rawFolder) {
+    throw new Error(
+      "Specify --folder <project[/subfolder]> or --unfiled."
+    );
+  }
+  if (unfile && rawFolder) {
+    throw new Error("Cannot combine --folder and --unfiled.");
+  }
+
+  const normalizedFolder = unfile ? null : parseFolderPath(rawFolder).normalized;
+  const { url, token } = await requireSession(
+    typeof flags.url === "string" ? flags.url : undefined
+  );
+
+  const updated: ArtifactSummary[] = [];
+  for (const id of positionals) {
+    const res = await apiRequest<ArtifactSummary>(
+      url,
+      `/api/artifacts/${encodeURIComponent(id)}`,
+      {
+        method: "PUT",
+        token,
+        body: unfile
+          ? { folderId: null }
+          : { folderPath: normalizedFolder },
+      }
+    );
+    updated.push(res);
+  }
+
+  if (flags.json) {
+    console.log(
+      JSON.stringify(updated.length === 1 ? updated[0] : updated, null, 2)
+    );
+    return;
+  }
+
+  for (const a of updated) {
+    const dest = a.folderPath ?? "Unfiled";
+    console.log(`Moved ${a.id} (${a.title}) -> ${dest}`);
+  }
+}
+
+async function fetchFolders(url: string, token: string) {
+  return apiRequest<{ folders: FolderSummary[]; unfiledCount: number }>(
+    url,
+    "/api/folders",
+    { token }
+  );
+}
+
+async function cmdFolderList(flags: Record<string, string | boolean>) {
+  const { url, token } = await requireSession(
+    typeof flags.url === "string" ? flags.url : undefined
+  );
+  const res = await fetchFolders(url, token);
+
+  if (flags.json) {
+    console.log(JSON.stringify(res, null, 2));
+    return;
+  }
+
+  const roots = res.folders.filter((f) => f.depth === 1);
+  if (roots.length === 0) {
+    console.log(`No folders yet. (${res.unfiledCount} unfiled)`);
+    return;
+  }
+
+  for (const root of roots) {
+    console.log(`${root.path}  (${root.totalCount})`);
+    const children = res.folders.filter((f) => f.parentId === root.id);
+    for (const child of children) {
+      console.log(`  └ ${child.path}  (${child.artifactCount})`);
+    }
+  }
+  console.log(`Unfiled  (${res.unfiledCount})`);
+}
+
+async function cmdFolderCreate(
+  positionals: string[],
+  flags: Record<string, string | boolean>
+) {
+  const rawPath = positionals[0];
+  if (!rawPath) {
+    throw new Error(
+      "Usage: pushdoc folder create <project[/subfolder]> [--color <#hex>]"
+    );
+  }
+  const parsed = parseFolderPath(rawPath);
+  const color = typeof flags.color === "string" ? flags.color.trim() : undefined;
+  const { url, token } = await requireSession(
+    typeof flags.url === "string" ? flags.url : undefined
+  );
+
+  const existing = await fetchFolders(url, token);
+  let root = existing.folders.find(
+    (f) => f.depth === 1 && f.slug === parsed.slugs[0]
+  );
+
+  if (!root) {
+    root = await apiRequest<FolderSummary>(url, "/api/folders", {
+      method: "POST",
+      token,
+      body: {
+        name: parsed.segments[0],
+        ...(color ? { color } : {}),
+      },
+    });
+  }
+
+  if (parsed.segments.length === 1) {
+    if (flags.json) {
+      console.log(JSON.stringify(root, null, 2));
+    } else {
+      console.log(`Folder ready: ${root.path} (${root.id})`);
+    }
+    return;
+  }
+
+  let child = existing.folders.find(
+    (f) => f.depth === 2 && f.parentId === root!.id && f.slug === parsed.slugs[1]
+  );
+  if (!child) {
+    child = await apiRequest<FolderSummary>(url, "/api/folders", {
+      method: "POST",
+      token,
+      body: {
+        name: parsed.segments[1],
+        parentId: root.id,
+      },
+    });
+  }
+
+  if (flags.json) {
+    console.log(JSON.stringify(child, null, 2));
+  } else {
+    console.log(`Folder ready: ${child.path} (${child.id})`);
+  }
+}
+
+async function cmdFolderRename(
+  positionals: string[],
+  flags: Record<string, string | boolean>
+) {
+  const [rawPath, newName] = positionals;
+  if (!rawPath || !newName) {
+    throw new Error(
+      "Usage: pushdoc folder rename <project[/subfolder]> <new-name>"
+    );
+  }
+  const parsed = parseFolderPath(rawPath);
+  const { url, token } = await requireSession(
+    typeof flags.url === "string" ? flags.url : undefined
+  );
+
+  const { folders } = await fetchFolders(url, token);
+  const target = folders.find((f) => f.path === parsed.normalized);
+  if (!target) {
+    throw new Error(`Folder not found: ${parsed.normalized}`);
+  }
+
+  const updated = await apiRequest<FolderSummary>(
+    url,
+    `/api/folders/${encodeURIComponent(target.id)}`,
+    {
+      method: "PUT",
+      token,
+      body: { name: newName.trim() },
+    }
+  );
+
+  if (flags.json) {
+    console.log(JSON.stringify(updated, null, 2));
+  } else {
+    console.log(`Renamed ${target.path} -> ${updated.path}`);
+  }
+}
+
+async function cmdFolderDelete(
+  positionals: string[],
+  flags: Record<string, string | boolean>
+) {
+  const rawPath = positionals[0];
+  if (!rawPath) {
+    throw new Error("Usage: pushdoc folder delete <project[/subfolder]>");
+  }
+  const parsed = parseFolderPath(rawPath);
+  const { url, token } = await requireSession(
+    typeof flags.url === "string" ? flags.url : undefined
+  );
+
+  const { folders } = await fetchFolders(url, token);
+  const target = folders.find((f) => f.path === parsed.normalized);
+  if (!target) {
+    throw new Error(`Folder not found: ${parsed.normalized}`);
+  }
+
+  await apiRequest<{ ok: true; id: string }>(
+    url,
+    `/api/folders/${encodeURIComponent(target.id)}`,
+    { method: "DELETE", token }
+  );
+
+  if (flags.json) {
+    console.log(JSON.stringify({ ok: true, id: target.id, path: target.path }, null, 2));
+  } else {
+    console.log(`Deleted folder ${target.path} (any docs inside moved to Unfiled)`);
+  }
+}
+
+async function cmdFolder(
+  positionals: string[],
+  flags: Record<string, string | boolean>
+) {
+  const [sub, ...rest] = positionals;
+  if (!sub || sub === "list" || sub === "ls") {
+    await cmdFolderList(flags);
+    return;
+  }
+  if (sub === "create" || sub === "new" || sub === "add") {
+    await cmdFolderCreate(rest, flags);
+    return;
+  }
+  if (sub === "rename" || sub === "mv") {
+    await cmdFolderRename(rest, flags);
+    return;
+  }
+  if (sub === "delete" || sub === "rm") {
+    await cmdFolderDelete(rest, flags);
+    return;
+  }
+  throw new Error(
+    `Unknown folder subcommand: ${sub}. Use list, create, rename, or delete.`
+  );
 }
 
 async function cmdInstallSkill(flags: Record<string, string | boolean>) {
@@ -547,6 +838,16 @@ async function main() {
     case "list":
     case "ls":
       await cmdList(flags);
+      break;
+    case "move":
+    case "mv":
+      await cmdMove(positionals, flags);
+      break;
+    case "folders":
+      await cmdFolderList(flags);
+      break;
+    case "folder":
+      await cmdFolder(positionals, flags);
       break;
     case "delete":
     case "rm":
