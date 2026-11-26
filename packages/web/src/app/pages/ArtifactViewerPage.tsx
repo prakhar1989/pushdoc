@@ -164,14 +164,14 @@ export function ArtifactViewerPage(props: ArtifactViewerPageProps) {
   }
 
   return (
-    <div class="min-h-screen flex flex-col bg-[var(--bg)]">
+    <div class="min-h-dvh flex flex-col bg-[var(--bg)]">
       {/* Slim editorial viewer bar */}
       <header class="sticky top-0 z-30 border-b border-[var(--border)] bg-[var(--bg)]/90 backdrop-blur-md">
-        <div class="max-w-7xl mx-auto px-4 h-13 flex items-center justify-between gap-3">
-          <div class="flex items-center gap-2.5 min-w-0">
+        <div class="max-w-7xl mx-auto px-3.5 sm:px-4 h-13 flex items-center justify-between gap-2 sm:gap-3">
+          <div class="flex items-center gap-2 sm:gap-2.5 min-w-0 flex-1">
             <a
               href="/"
-              class="art-btn art-btn-ghost art-btn-sm shrink-0"
+              class="art-btn art-btn-ghost art-btn-sm w-9 px-0 sm:w-auto sm:px-[0.65rem] shrink-0"
               aria-label="Back to Artifacts"
               onClick={(e) => {
                 e.preventDefault();
@@ -207,27 +207,29 @@ export function ArtifactViewerPage(props: ArtifactViewerPageProps) {
             </Show>
           </div>
 
-          <div class="flex items-center gap-2 shrink-0">
+          <div class="flex items-center gap-1 sm:gap-2 shrink-0">
             <Show when={artifact()}>
               {(a) => (
                 <>
-                  <SegmentedControl
-                    class="art-segmented"
-                    value={viewMode()}
-                    onValueChange={(val) => {
-                      if (val === "preview" || val === "source") {
-                        void handleViewModeChange(val);
-                      }
-                    }}
-                  >
-                    <SegmentedControlIndicator class="art-segmented-indicator" />
-                    <SegmentedControlItem value="preview" class="art-segmented-item">
-                      Preview
-                    </SegmentedControlItem>
-                    <SegmentedControlItem value="source" class="art-segmented-item">
-                      Source
-                    </SegmentedControlItem>
-                  </SegmentedControl>
+                  <div class="hidden sm:block">
+                    <SegmentedControl
+                      class="art-segmented"
+                      value={viewMode()}
+                      onValueChange={(val) => {
+                        if (val === "preview" || val === "source") {
+                          void handleViewModeChange(val);
+                        }
+                      }}
+                    >
+                      <SegmentedControlIndicator class="art-segmented-indicator" />
+                      <SegmentedControlItem value="preview" class="art-segmented-item">
+                        Preview
+                      </SegmentedControlItem>
+                      <SegmentedControlItem value="source" class="art-segmented-item">
+                        Source
+                      </SegmentedControlItem>
+                    </SegmentedControl>
+                  </div>
 
                   <Show when={a().type === "html" && viewMode() === "preview"}>
                     <div class="hidden lg:block">
@@ -277,7 +279,7 @@ export function ArtifactViewerPage(props: ArtifactViewerPageProps) {
                     </label>
                     <button
                       type="button"
-                      class="art-btn art-btn-ghost art-btn-sm"
+                      class="hidden sm:inline-flex art-btn art-btn-ghost art-btn-sm"
                       aria-label="Edit artifact"
                       onClick={() => void handleOpenEdit()}
                     >
@@ -285,7 +287,7 @@ export function ArtifactViewerPage(props: ArtifactViewerPageProps) {
                     </button>
                     <button
                       type="button"
-                      class="art-btn art-btn-danger art-btn-sm"
+                      class="hidden sm:inline-flex art-btn art-btn-danger art-btn-sm"
                       aria-label="Delete artifact"
                       onClick={() => void handleDelete()}
                     >
@@ -295,7 +297,8 @@ export function ArtifactViewerPage(props: ArtifactViewerPageProps) {
 
                   <button
                     type="button"
-                    class="art-btn art-btn-sm"
+                    class="art-btn art-btn-sm w-9 px-0 sm:w-auto sm:px-[0.65rem]"
+                    aria-label={copied() ? "Link copied" : "Copy link"}
                     onClick={() => void handleCopyUrl()}
                   >
                     {copied() ? <CheckIcon /> : <CopyIcon />}
@@ -308,7 +311,8 @@ export function ArtifactViewerPage(props: ArtifactViewerPageProps) {
                         href={rawUrl()}
                         target="_blank"
                         rel="noopener noreferrer"
-                        class="art-btn art-btn-ghost art-btn-sm"
+                        class="art-btn art-btn-ghost art-btn-sm w-9 px-0 sm:w-auto sm:px-[0.65rem]"
+                        aria-label="Open raw artifact"
                         title="Open raw artifact"
                       >
                         <ExternalLinkIcon />
@@ -321,7 +325,7 @@ export function ArtifactViewerPage(props: ArtifactViewerPageProps) {
 
             <button
               type="button"
-              class="art-btn art-btn-ghost art-btn-sm"
+              class="art-btn art-btn-ghost art-btn-sm w-9 px-0 sm:w-auto sm:px-[0.65rem]"
               aria-label="Toggle theme"
               onClick={() => toggleTheme()}
             >
@@ -329,6 +333,75 @@ export function ArtifactViewerPage(props: ArtifactViewerPageProps) {
             </button>
           </div>
         </div>
+
+        {/* Mobile secondary toolbar for view mode & owner controls */}
+        <Show when={artifact()}>
+          {(a) => (
+            <div class="sm:hidden border-t border-[var(--border)]/70 px-3.5 py-2 flex items-center justify-between gap-2">
+              <SegmentedControl
+                class="art-segmented"
+                value={viewMode()}
+                onValueChange={(val) => {
+                  if (val === "preview" || val === "source") {
+                    void handleViewModeChange(val);
+                  }
+                }}
+              >
+                <SegmentedControlIndicator class="art-segmented-indicator" />
+                <SegmentedControlItem value="preview" class="art-segmented-item">
+                  Preview
+                </SegmentedControlItem>
+                <SegmentedControlItem value="source" class="art-segmented-item">
+                  Source
+                </SegmentedControlItem>
+              </SegmentedControl>
+
+              <Show
+                when={a().isOwner}
+                fallback={
+                  <span class="inline-flex items-center gap-1 text-xs text-[var(--text-muted)]">
+                    {a().visibility === "public" ? (
+                      <GlobeIcon class="w-3.5 h-3.5 text-[var(--success)]" />
+                    ) : (
+                      <LockIcon class="w-3.5 h-3.5" />
+                    )}
+                    <span>{a().visibility === "public" ? "Unlisted" : "Private"}</span>
+                  </span>
+                }
+              >
+                <div class="flex items-center gap-1">
+                  <label class="inline-flex items-center gap-1.5 text-xs text-[var(--text-secondary)] cursor-pointer select-none mr-1">
+                    <span>{a().visibility === "public" ? "Unlisted" : "Private"}</span>
+                    <Switch
+                      class="art-switch"
+                      checked={a().visibility === "public"}
+                      aria-label="Toggle unlisted public access"
+                      onCheckedChange={(checked) => void handleToggleVisibility(checked)}
+                    >
+                      <SwitchThumb class="art-switch-thumb" />
+                    </Switch>
+                  </label>
+                  <button
+                    type="button"
+                    class="art-btn art-btn-ghost art-btn-sm w-9 px-0"
+                    aria-label="Edit artifact"
+                    onClick={() => void handleOpenEdit()}
+                  >
+                    <EditIcon />
+                  </button>
+                  <button
+                    type="button"
+                    class="art-btn art-btn-danger art-btn-sm w-9 px-0"
+                    aria-label="Delete artifact"
+                    onClick={() => void handleDelete()}
+                  >
+                    <TrashIcon />
+                  </button>
+                </div>
+              </Show>
+            </div>
+          )}
+        </Show>
       </header>
 
       {/* Main Content Area */}

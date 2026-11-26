@@ -5,6 +5,7 @@ import { useTheme } from "../lib/theme.js";
 import {
   GitHubIcon,
   KeyIcon,
+  LogOutIcon,
   LogoIcon,
   MoonIcon,
   PlusIcon,
@@ -24,23 +25,23 @@ export function Header(props: HeaderProps) {
 
   return (
     <header class="sticky top-0 z-30 border-b border-[var(--border)] bg-[var(--bg)]/85 backdrop-blur-md">
-      <div class="max-w-5xl mx-auto px-5 h-14 flex items-center justify-between gap-4">
+      <div class="max-w-5xl mx-auto px-4 sm:px-5 h-14 flex items-center justify-between gap-2 sm:gap-4">
         <a
           href="/"
-          class="flex items-center gap-2.5 text-[var(--text)] font-semibold tracking-tight hover:opacity-85 transition-opacity"
+          class="flex items-center gap-2 sm:gap-2.5 min-w-0 text-[var(--text)] font-semibold tracking-tight hover:opacity-85 transition-opacity"
           onClick={(e) => {
             e.preventDefault();
             navigate("/");
           }}
         >
           <LogoIcon class="w-6 h-6 shrink-0" />
-          <span class="text-[15.5px] font-semibold tracking-[-0.02em]">pushdoc</span>
+          <span class="text-[15.5px] font-semibold tracking-[-0.02em] truncate">pushdoc</span>
         </a>
 
-        <div class="flex items-center gap-2">
+        <div class="flex items-center gap-1.5 sm:gap-2 shrink-0">
           <button
             type="button"
-            class="art-btn art-btn-ghost art-btn-sm"
+            class="art-btn art-btn-ghost art-btn-sm w-9 px-0 sm:w-auto sm:px-[0.65rem]"
             aria-label="Toggle color theme"
             onClick={() => toggleTheme()}
           >
@@ -67,7 +68,9 @@ export function Header(props: HeaderProps) {
                 <Show when={props.onOpenTokens}>
                   <button
                     type="button"
-                    class="art-btn art-btn-ghost art-btn-sm"
+                    class="art-btn art-btn-ghost art-btn-sm w-9 px-0 sm:w-auto sm:px-[0.65rem]"
+                    aria-label="CLI & Tokens"
+                    title="CLI & Tokens"
                     onClick={() => props.onOpenTokens?.()}
                   >
                     <KeyIcon class="w-3.5 h-3.5" />
@@ -86,22 +89,25 @@ export function Header(props: HeaderProps) {
                   </button>
                 </Show>
 
-                <div class="flex items-center gap-2 pl-2 ml-1 border-l border-[var(--border)]">
+                <div class="flex items-center gap-1.5 sm:gap-2 pl-1.5 ml-0.5 sm:pl-2 sm:ml-1 border-l border-[var(--border)]">
                   <Show when={user().image}>
                     {(img) => (
                       <img
                         src={img()}
                         alt={user().name || user().email}
-                        class="w-6 h-6 rounded-full border border-[var(--border)] object-cover"
+                        class="w-6 h-6 rounded-full border border-[var(--border)] object-cover shrink-0"
                       />
                     )}
                   </Show>
                   <button
                     type="button"
-                    class="art-btn art-btn-ghost art-btn-sm text-xs"
+                    class="art-btn art-btn-ghost art-btn-sm w-9 px-0 sm:w-auto sm:px-[0.65rem] text-xs"
+                    aria-label="Sign out"
+                    title="Sign out"
                     onClick={() => props.onSignOut?.()}
                   >
-                    Sign out
+                    <LogOutIcon class="w-3.5 h-3.5 sm:hidden" />
+                    <span class="hidden sm:inline">Sign out</span>
                   </button>
                 </div>
               </>

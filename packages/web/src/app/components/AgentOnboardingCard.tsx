@@ -115,8 +115,8 @@ export function AgentOnboardingCard(props: AgentOnboardingCardProps) {
           {devicePrompt}
         </pre>
 
-        <div class="flex flex-wrap items-center justify-between gap-2.5">
-          <div class="flex flex-wrap items-center gap-2">
+        <div class="flex flex-col sm:flex-row sm:flex-wrap sm:items-center justify-between gap-2.5">
+          <div class="flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-2">
             <button
               type="button"
               class="art-btn art-btn-primary art-btn-sm"

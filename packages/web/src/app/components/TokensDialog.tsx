@@ -83,7 +83,7 @@ function TokensDialogBody() {
     <div class="space-y-5 mt-4">
       <AgentOnboardingCard compact onTokenMinted={() => void refresh()} />
 
-      <form class="flex gap-2" onSubmit={(e) => void handleCreate(e)}>
+      <form class="flex flex-col sm:flex-row gap-2" onSubmit={(e) => void handleCreate(e)}>
         <input
           type="text"
           class="art-input flex-1"
@@ -93,7 +93,7 @@ function TokensDialogBody() {
         />
         <button
           type="submit"
-          class="art-btn art-btn-primary"
+          class="art-btn art-btn-primary shrink-0"
           disabled={creating() || !name().trim()}
         >
           {creating() ? "Creating..." : "Create token"}

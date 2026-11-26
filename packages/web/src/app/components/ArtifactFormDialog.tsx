@@ -223,8 +223,8 @@ function ArtifactFormBody(props: {
         </div>
         <textarea
           id="artifact-content"
-          rows={11}
-          class="art-textarea"
+          rows={8}
+          class="art-textarea sm:min-h-[14rem]"
           placeholder={
             type() === "html"
               ? "<!doctype html>\n<html>...</html>"
@@ -243,13 +243,13 @@ function ArtifactFormBody(props: {
         )}
       </Show>
 
-      <div class="flex items-center justify-end gap-2 pt-2 border-t border-[var(--border)]">
-        <button type="button" class="art-btn" onClick={() => props.onCancel()}>
+      <div class="flex items-center justify-end gap-2 pt-3 border-t border-[var(--border)]">
+        <button type="button" class="art-btn flex-1 sm:flex-initial" onClick={() => props.onCancel()}>
           Cancel
         </button>
         <button
           type="submit"
-          class="art-btn art-btn-primary"
+          class="art-btn art-btn-primary flex-1 sm:flex-initial"
           disabled={saving()}
         >
           {saving()

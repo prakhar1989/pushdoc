@@ -142,7 +142,7 @@ export function DashboardPage(props: DashboardPageProps) {
   }
 
   return (
-    <div class="min-h-screen flex flex-col">
+    <div class="min-h-dvh flex flex-col">
       <Header
         user={props.user}
         onNewArtifact={() => {
@@ -153,7 +153,7 @@ export function DashboardPage(props: DashboardPageProps) {
         onSignOut={() => props.onSignOut()}
       />
 
-      <main class="flex-1 max-w-5xl w-full mx-auto px-5 py-8 space-y-6">
+      <main class="flex-1 max-w-5xl w-full mx-auto px-4 sm:px-5 py-6 sm:py-8 space-y-5 sm:space-y-6">
         <div class="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
           <div>
             <h1 class="text-2xl font-semibold tracking-tight">Your Docs</h1>
@@ -162,7 +162,7 @@ export function DashboardPage(props: DashboardPageProps) {
             </p>
           </div>
 
-          <div class="flex flex-wrap items-center gap-2.5">
+          <div class="flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-2.5">
             <div class="relative w-full sm:w-60">
               <SearchIcon class="w-4 h-4 text-[var(--text-muted)] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
@@ -175,7 +175,7 @@ export function DashboardPage(props: DashboardPageProps) {
             </div>
 
             <SegmentedControl
-              class="art-segmented"
+              class="art-segmented w-full sm:w-auto"
               value={typeFilter()}
               onValueChange={(val) => {
                 if (val === "all" || val === "markdown" || val === "html") {
@@ -184,13 +184,13 @@ export function DashboardPage(props: DashboardPageProps) {
               }}
             >
               <SegmentedControlIndicator class="art-segmented-indicator" />
-              <SegmentedControlItem value="all" class="art-segmented-item">
+              <SegmentedControlItem value="all" class="art-segmented-item flex-1 sm:flex-initial">
                 All
               </SegmentedControlItem>
-              <SegmentedControlItem value="markdown" class="art-segmented-item">
+              <SegmentedControlItem value="markdown" class="art-segmented-item flex-1 sm:flex-initial">
                 Markdown
               </SegmentedControlItem>
-              <SegmentedControlItem value="html" class="art-segmented-item">
+              <SegmentedControlItem value="html" class="art-segmented-item flex-1 sm:flex-initial">
                 HTML
               </SegmentedControlItem>
             </SegmentedControl>
@@ -227,7 +227,7 @@ export function DashboardPage(props: DashboardPageProps) {
                   </p>
                 </div>
                 <Show when={artifacts().length === 0}>
-                  <div class="flex items-center justify-center gap-2.5 pt-1">
+                  <div class="flex flex-col sm:flex-row items-stretch sm:items-center justify-center gap-2.5 pt-1">
                     <button
                       type="button"
                       class="art-btn art-btn-primary"
@@ -254,12 +254,12 @@ export function DashboardPage(props: DashboardPageProps) {
             <div class="divide-y divide-[var(--border)] rounded-xl border border-[var(--border)] bg-[var(--surface)] shadow-[var(--shadow-sm)] overflow-hidden">
               <For each={filtered()}>
                 {(item) => (
-                  <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4 px-5 py-4 hover:bg-[var(--surface-hover)] transition-colors">
-                    <div class="min-w-0 flex-1 space-y-1">
-                      <div class="flex items-center gap-2.5 min-w-0">
+                  <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4 px-4 py-3.5 sm:px-5 sm:py-4 hover:bg-[var(--surface-hover)] transition-colors">
+                    <div class="min-w-0 flex-1 space-y-1.5 sm:space-y-1">
+                      <div class="flex items-start sm:items-center gap-2.5 min-w-0">
                         <span
                           class={[
-                            "shrink-0 font-mono text-[10.5px] font-medium uppercase px-1.5 py-0.5 rounded border",
+                            "shrink-0 font-mono text-[10.5px] font-medium uppercase px-1.5 py-0.5 rounded border mt-0.5 sm:mt-0",
                             {
                               "border-[var(--accent)]/30 bg-[var(--accent-soft)] text-[var(--accent)]":
                                 item.type === "html",
@@ -272,7 +272,7 @@ export function DashboardPage(props: DashboardPageProps) {
                         </span>
                         <a
                           href={`/a/${item.id}`}
-                          class="font-medium text-[15px] text-[var(--text)] hover:text-[var(--accent)] truncate transition-colors"
+                          class="font-medium text-[15px] leading-snug text-[var(--text)] hover:text-[var(--accent)] line-clamp-2 sm:truncate transition-colors"
                           onClick={(e) => {
                             e.preventDefault();
                             navigate(`/a/${item.id}`);
@@ -282,7 +282,7 @@ export function DashboardPage(props: DashboardPageProps) {
                         </a>
                       </div>
 
-                      <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[var(--text-muted)]">
+                      <div class="flex flex-wrap items-center gap-x-2 sm:gap-x-3 gap-y-0.5 text-xs text-[var(--text-muted)]">
                         <span class="font-mono">/a/{item.id}</span>
                         <span>·</span>
                         <span>{formatBytes(item.sizeBytes)}</span>
@@ -291,9 +291,9 @@ export function DashboardPage(props: DashboardPageProps) {
                       </div>
                     </div>
 
-                    <div class="flex flex-wrap items-center gap-2 shrink-0">
-                      <label class="inline-flex items-center gap-2 text-xs text-[var(--text-secondary)] mr-2 cursor-pointer select-none">
-                        <span class="inline-flex items-center gap-1 min-w-[4.6rem] justify-end">
+                    <div class="flex items-center justify-between sm:justify-end gap-2 pt-2.5 sm:pt-0 border-t border-[var(--border)]/70 sm:border-t-0 shrink-0">
+                      <label class="inline-flex items-center gap-2 text-xs text-[var(--text-secondary)] sm:mr-2 cursor-pointer select-none">
+                        <span class="inline-flex items-center gap-1 sm:min-w-[4.6rem] sm:justify-end">
                           {item.visibility === "public" ? (
                             <>
                               <GlobeIcon class="w-3.5 h-3.5 text-[var(--success)]" />
@@ -318,44 +318,56 @@ export function DashboardPage(props: DashboardPageProps) {
                         </Switch>
                       </label>
 
-                      <button
-                        type="button"
-                        class="art-btn art-btn-sm"
-                        onClick={() => void handleCopyLink(item)}
-                      >
-                        {copiedId() === item.id ? <CheckIcon /> : <CopyIcon />}
-                        <span>{copiedId() === item.id ? "Copied" : "Copy link"}</span>
-                      </button>
+                      <div class="flex items-center gap-1 sm:gap-2">
+                        <button
+                          type="button"
+                          class="art-btn art-btn-sm"
+                          onClick={() => void handleCopyLink(item)}
+                        >
+                          {copiedId() === item.id ? <CheckIcon /> : <CopyIcon />}
+                          <Show
+                            when={copiedId() === item.id}
+                            fallback={
+                              <>
+                                <span class="sm:hidden">Copy</span>
+                                <span class="hidden sm:inline">Copy link</span>
+                              </>
+                            }
+                          >
+                            <span>Copied</span>
+                          </Show>
+                        </button>
 
-                      <button
-                        type="button"
-                        class="art-btn art-btn-ghost art-btn-sm"
-                        aria-label={`Edit ${item.title}`}
-                        onClick={() => void handleOpenEdit(item)}
-                      >
-                        <EditIcon />
-                      </button>
+                        <button
+                          type="button"
+                          class="art-btn art-btn-ghost art-btn-sm w-9 px-0 sm:w-auto sm:px-[0.65rem]"
+                          aria-label={`Edit ${item.title}`}
+                          onClick={() => void handleOpenEdit(item)}
+                        >
+                          <EditIcon />
+                        </button>
 
-                      <a
-                        href={`/a/${item.id}`}
-                        class="art-btn art-btn-ghost art-btn-sm"
-                        aria-label={`Open ${item.title}`}
-                        onClick={(e) => {
-                          e.preventDefault();
-                          navigate(`/a/${item.id}`);
-                        }}
-                      >
-                        <ExternalLinkIcon />
-                      </a>
+                        <a
+                          href={`/a/${item.id}`}
+                          class="art-btn art-btn-ghost art-btn-sm w-9 px-0 sm:w-auto sm:px-[0.65rem]"
+                          aria-label={`Open ${item.title}`}
+                          onClick={(e) => {
+                            e.preventDefault();
+                            navigate(`/a/${item.id}`);
+                          }}
+                        >
+                          <ExternalLinkIcon />
+                        </a>
 
-                      <button
-                        type="button"
-                        class="art-btn art-btn-danger art-btn-sm"
-                        aria-label={`Delete ${item.title}`}
-                        onClick={() => void handleDelete(item)}
-                      >
-                        <TrashIcon />
-                      </button>
+                        <button
+                          type="button"
+                          class="art-btn art-btn-danger art-btn-sm w-9 px-0 sm:w-auto sm:px-[0.65rem]"
+                          aria-label={`Delete ${item.title}`}
+                          onClick={() => void handleDelete(item)}
+                        >
+                          <TrashIcon />
+                        </button>
+                      </div>
                     </div>
                   </div>
                 )}
