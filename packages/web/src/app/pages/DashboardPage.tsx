@@ -1633,7 +1633,7 @@ export function DashboardPage(props: DashboardPageProps) {
 
   return (
     <div class="h-dvh w-screen overflow-hidden flex flex-col bg-[var(--bg)]">
-      {/* Slim Direction A Dark Ink Workspace Header */}
+      {/* Slim Workspace Header */}
       <header class="art-sash-header shrink-0 h-12 px-3 sm:px-4 flex items-center justify-between gap-2 z-30 relative">
         <div class="flex items-center gap-2.5 min-w-0">
           <a
@@ -1654,7 +1654,7 @@ export function DashboardPage(props: DashboardPageProps) {
           <span class="opacity-30 hidden md:inline">/</span>
           <button
             type="button"
-            class="hidden md:inline text-xs text-[#c7bfa9] hover:text-white truncate bg-transparent border-0 p-0 cursor-pointer transition-colors"
+            class="art-sash-header-crumb hidden md:inline text-xs truncate bg-transparent border-0 p-0 cursor-pointer transition-colors"
             onClick={() => {
               const f = selectedFolder();
               if (f) {
@@ -1671,16 +1671,16 @@ export function DashboardPage(props: DashboardPageProps) {
         </div>
 
         {/* Desktop Layout Snap Presets (3-Pane / Reader 2:1 / Full Width) */}
-        <div class="hidden lg:flex items-center gap-1 bg-white/[0.06] p-0.5 rounded-lg border border-white/[0.08]">
+        <div class="art-sash-presets hidden lg:flex items-center gap-1 p-0.5 rounded-lg">
           <button
             type="button"
             title="3-Pane layout (1)"
             class={[
               "px-2 py-1 rounded-md text-[11px] font-medium cursor-pointer border-0 transition-colors",
               {
-                "bg-[#f6eedc] text-[#181715]":
+                "art-sash-preset-btn-active":
                   !isFullWidth() && !isTwoPane() && !previewClosed(),
-                "bg-transparent text-[#cfc5b0] hover:text-white":
+                "art-sash-preset-btn":
                   isFullWidth() || isTwoPane() || previewClosed(),
               },
             ]}
@@ -1694,9 +1694,8 @@ export function DashboardPage(props: DashboardPageProps) {
             class={[
               "px-2 py-1 rounded-md text-[11px] font-medium cursor-pointer border-0 transition-colors",
               {
-                "bg-[#f6eedc] text-[#181715]": isTwoPane() && !previewClosed(),
-                "bg-transparent text-[#cfc5b0] hover:text-white":
-                  !isTwoPane() || previewClosed(),
+                "art-sash-preset-btn-active": isTwoPane() && !previewClosed(),
+                "art-sash-preset-btn": !isTwoPane() || previewClosed(),
               },
             ]}
             onClick={() => applySplit(READER_SPLIT)}
@@ -1709,10 +1708,9 @@ export function DashboardPage(props: DashboardPageProps) {
             class={[
               "px-2 py-1 rounded-md text-[11px] font-medium cursor-pointer border-0 transition-colors",
               {
-                "bg-[#f6eedc] text-[#181715]":
+                "art-sash-preset-btn-active":
                   isFullWidth() && !previewClosed(),
-                "bg-transparent text-[#cfc5b0] hover:text-white":
-                  !isFullWidth() || previewClosed(),
+                "art-sash-preset-btn": !isFullWidth() || previewClosed(),
               },
             ]}
             onClick={() => applySplit(FULL_WIDTH_SPLIT)}
@@ -1791,7 +1789,7 @@ export function DashboardPage(props: DashboardPageProps) {
           </button>
 
           {/* Desktop avatar + sign out */}
-          <div class="hidden md:flex items-center gap-1.5 pl-1.5 ml-0.5 border-l border-white/15">
+          <div class="art-sash-header-divider hidden md:flex items-center gap-1.5 pl-1.5 ml-0.5 border-l">
             <Show
               when={props.user.image}
               fallback={
@@ -1809,7 +1807,7 @@ export function DashboardPage(props: DashboardPageProps) {
                 <img
                   src={img()}
                   alt={props.user.name || props.user.email}
-                  class="w-6 h-6 rounded-full border border-white/20 object-cover shrink-0"
+                  class="art-sash-header-avatar w-6 h-6 rounded-full border object-cover shrink-0"
                 />
               )}
             </Show>
@@ -1827,7 +1825,7 @@ export function DashboardPage(props: DashboardPageProps) {
           {/* Mobile compact avatar menu button */}
           <button
             type="button"
-            class="md:hidden inline-flex items-center justify-center w-8 h-8 rounded-full bg-transparent border border-white/15 p-0 cursor-pointer shrink-0"
+            class="art-sash-header-avatar md:hidden inline-flex items-center justify-center w-8 h-8 rounded-full bg-transparent border p-0 cursor-pointer shrink-0"
             aria-label="Account & workspace menu"
             aria-expanded={mobileMenuOpen() ? "true" : "false"}
             onClick={() => setMobileMenuOpen((v) => !v)}
@@ -2372,7 +2370,7 @@ export function DashboardPage(props: DashboardPageProps) {
                   {/* Slide-Up Share & Folder Sheet (on-demand, zero permanent footer height) */}
                   <Show when={mobileShareOpen()}>
                     <div
-                      class="fixed inset-0 z-40 bg-black/45 backdrop-blur-[2px]"
+                      class="fixed inset-0 z-40 bg-black/25 dark:bg-black/50 backdrop-blur-[2px]"
                       onClick={() => setMobileShareOpen(false)}
                     />
                     <div class="fixed inset-x-0 bottom-0 z-50 rounded-t-2xl border-t border-[var(--border)] bg-[var(--surface)] shadow-[var(--shadow-md)] p-4 pb-[calc(1.5rem+env(safe-area-inset-bottom,0px))] space-y-3 max-h-[75dvh] overflow-y-auto">
