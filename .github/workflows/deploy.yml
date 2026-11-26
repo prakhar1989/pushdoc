@@ -69,11 +69,20 @@ jobs:
         working-directory: packages/web
         run: pnpm exec wrangler d1 migrations apply artifacts-db --remote
 
+      - name: Build monorepo
+        run: pnpm build
+
+      - name: Deploy Worker
+        working-directory: packages/web
+        run: pnpm exec wrangler deploy
+
       - name: Ensure required Worker secrets exist
         working-directory: packages/web
         run: |
           set -euo pipefail
-          EXISTING=$(pnpm exec wrangler secret list --format json 2>/dev/null | jq -r '.[].name' || true)
+          EXISTING=$(pnpm exec wrangler secret list --format json | jq -r '.[].name')
+          echo "Existing secrets:"
+          echo "$EXISTING"
           if ! echo "$EXISTING" | grep -qx "BETTER_AUTH_SECRET"; then
             echo "Generating BETTER_AUTH_SECRET..."
             openssl rand -hex 32 | pnpm exec wrangler secret put BETTER_AUTH_SECRET
@@ -82,10 +91,3 @@ jobs:
             echo "Generating SIGNING_SECRET..."
             openssl rand -hex 32 | pnpm exec wrangler secret put SIGNING_SECRET
           fi
-
-      - name: Build monorepo
-        run: pnpm build
-
-      - name: Deploy Worker
-        working-directory: packages/web
-        run: pnpm exec wrangler deploy
