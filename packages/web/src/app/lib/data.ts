@@ -13,7 +13,7 @@
  */
 import type { ArtifactDetail, ArtifactSummary, UserSummary } from "@artifacts/shared";
 import { api, type MeResponse } from "./api.js";
-import { matchArtifactRoute } from "./router.js";
+import { isStandaloneView, matchArtifactRoute } from "./router.js";
 
 // ---------------------------------------------------------------------------
 // Code preloading (same specifiers as the lazy() calls, so chunks are shared)
@@ -209,14 +209,19 @@ export function clearDataCaches(): void {
  * Kick off the requests the first screen will need *in parallel* with
  * downloading its code, instead of waiting for the page chunk to mount.
  */
-export function bootPrefetch(pathname: string): void {
+export function bootPrefetch(pathname: string, search = ""): void {
   bootMePromise = api.me();
   swallow(bootMePromise);
 
   const artifactId = matchArtifactRoute(pathname);
   if (artifactId) {
     swallow(loadArtifact(artifactId));
-    swallow(preloadViewerPage());
+    if (readCachedUser() && !isStandaloneView(search)) {
+      swallow(loadArtifactList());
+      swallow(preloadDashboardPage());
+    } else {
+      swallow(preloadViewerPage());
+    }
     return;
   }
 

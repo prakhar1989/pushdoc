@@ -19,9 +19,15 @@ const [locationSignal, setLocationSignal] = createSignal<RouteLocation>(
   readLocation()
 );
 
+const popStateListeners = new Set<(loc: RouteLocation) => void>();
+
 if (typeof window !== "undefined") {
   window.addEventListener("popstate", () => {
-    setLocationSignal(readLocation());
+    const loc = readLocation();
+    setLocationSignal(loc);
+    for (const listener of popStateListeners) {
+      listener(loc);
+    }
   });
 }
 
@@ -29,18 +35,61 @@ export function useLocation() {
   return locationSignal;
 }
 
-export function navigate(to: string, options?: { replace?: boolean }) {
+export function onPopState(listener: (loc: RouteLocation) => void): () => void {
+  popStateListeners.add(listener);
+  return () => {
+    popStateListeners.delete(listener);
+  };
+}
+
+export function navigate(
+  to: string,
+  options?: { replace?: boolean; scrollToTop?: boolean }
+) {
   if (typeof window === "undefined") return;
-  if (options?.replace) {
-    window.history.replaceState(null, "", to);
-  } else {
-    window.history.pushState(null, "", to);
+  const current = `${window.location.pathname}${window.location.search}`;
+  if (current !== to) {
+    if (options?.replace) {
+      window.history.replaceState(null, "", to);
+    } else {
+      window.history.pushState(null, "", to);
+    }
   }
   setLocationSignal(readLocation());
-  window.scrollTo({ top: 0 });
+  if (options?.scrollToTop !== false) {
+    window.scrollTo({ top: 0 });
+  }
 }
 
 export function matchArtifactRoute(pathname: string): string | null {
   const match = pathname.match(/^\/a\/([A-Za-z0-9_-]+)\/?$/);
   return match ? match[1] : null;
+}
+
+export function isStandaloneView(search: string): boolean {
+  const params = new URLSearchParams(search);
+  return params.get("view") === "standalone";
+}
+
+export function buildArtifactUrl(id: string): string {
+  return `/a/${id}`;
+}
+
+export function buildStandaloneArtifactUrl(id: string): string {
+  return `/a/${id}?view=standalone`;
+}
+
+export function buildWorkspaceUrl(options: {
+  docId?: string | null;
+  folderPath?: string | null;
+}): string {
+  if (options.docId) {
+    return buildArtifactUrl(options.docId);
+  }
+  if (options.folderPath) {
+    const params = new URLSearchParams();
+    params.set("folder", options.folderPath);
+    return `/?${params.toString()}`;
+  }
+  return "/";
 }

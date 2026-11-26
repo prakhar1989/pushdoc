@@ -1,4 +1,14 @@
-import { Loading, Match, Switch, createMemo, createSignal, lazy, onSettled } from "solid-js";
+import {
+  Loading,
+  Match,
+  Show,
+  Switch,
+  createEffect,
+  createMemo,
+  createSignal,
+  lazy,
+  onSettled,
+} from "solid-js";
 import {
   Toast,
   ToastDescription,
@@ -8,8 +18,21 @@ import {
 import type { UserSummary } from "@artifacts/shared";
 import { ShortcutsDialog } from "./components/ShortcutsDialog.js";
 import { api, type AuthProviders } from "./lib/api.js";
-import { clearDataCaches, loadMe, readCachedUser, writeCachedUser } from "./lib/data.js";
-import { matchArtifactRoute, navigate, useLocation } from "./lib/router.js";
+import {
+  clearDataCaches,
+  loadArtifact,
+  loadMe,
+  peekArtifact,
+  peekArtifactList,
+  readCachedUser,
+  writeCachedUser,
+} from "./lib/data.js";
+import {
+  isStandaloneView,
+  matchArtifactRoute,
+  navigate,
+  useLocation,
+} from "./lib/router.js";
 import { hasOpenDialog, isEditableTarget } from "./lib/shortcuts.js";
 import { useTheme } from "./lib/theme.js";
 import { notify, toaster } from "./lib/toast.js";
@@ -52,6 +75,26 @@ export function App() {
     email: false,
   });
   const [authReady, setAuthReady] = createSignal(cachedUser !== null);
+  const [ownershipById, setOwnershipById] = createSignal<
+    Record<string, "owned" | "other">
+  >({});
+
+  function markOwnedIds(ids: string[]) {
+    if (ids.length === 0) return;
+    setOwnershipById((prev) => {
+      let changed = false;
+      for (const id of ids) {
+        if (prev[id] !== "owned") {
+          changed = true;
+          break;
+        }
+      }
+      if (!changed) return prev;
+      const next = { ...prev };
+      for (const id of ids) next[id] = "owned";
+      return next;
+    });
+  }
 
   async function refreshAuth() {
     try {
@@ -59,6 +102,7 @@ export function App() {
       const prevId = readCachedUser()?.id ?? null;
       if ((me.user?.id ?? null) !== prevId) {
         clearDataCaches();
+        setOwnershipById({});
       }
       writeCachedUser(me.user);
       setUser(me.user);
@@ -107,12 +151,14 @@ export function App() {
     await api.signOut();
     writeCachedUser(null);
     clearDataCaches();
+    setOwnershipById({});
     setUser(null);
     notify("Signed out");
     navigate("/");
   }
 
   const artifactId = createMemo(() => matchArtifactRoute(location().pathname));
+  const standalone = createMemo(() => isStandaloneView(location().search));
   const isCliAuth = createMemo(() =>
     location().pathname.startsWith("/cli-auth")
   );
@@ -121,11 +167,82 @@ export function App() {
     return params.get("code") ?? "";
   });
 
+  // Resolve whether a directly opened /a/:id route belongs to the signed-in
+  // user so their own docs open in the workbench while shared docs open in
+  // the standalone viewer.
+  createEffect(
+    () => {
+      const id = artifactId();
+      const userId = user()?.id ?? null;
+      const isStandalone = standalone();
+      const known = id ? ownershipById()[id] : undefined;
+      return { id, userId, isStandalone, known };
+    },
+    ({ id, userId, isStandalone, known }) => {
+      if (!id || !userId || isStandalone || known) return;
+
+      const cached = peekArtifact(id);
+      if (cached) {
+        setOwnershipById((prev) => ({
+          ...prev,
+          [id]: cached.data.isOwner ? "owned" : "other",
+        }));
+        return;
+      }
+
+      const cachedList = peekArtifactList();
+      if (cachedList?.some((a) => a.id === id)) {
+        setOwnershipById((prev) => ({ ...prev, [id]: "owned" }));
+        return;
+      }
+
+      let cancelled = false;
+      void loadArtifact(id)
+        .then((detail) => {
+          if (cancelled) return;
+          setOwnershipById((prev) => ({
+            ...prev,
+            [id]: detail.isOwner ? "owned" : "other",
+          }));
+        })
+        .catch(() => {
+          if (cancelled) return;
+          setOwnershipById((prev) => ({ ...prev, [id]: "other" }));
+        });
+
+      return () => {
+        cancelled = true;
+      };
+    }
+  );
+
+  const activeView = createMemo<
+    "loading" | "viewer" | "cli-auth" | "dashboard" | "landing"
+  >(() => {
+    if (isCliAuth()) {
+      return authReady() ? "cli-auth" : "loading";
+    }
+    const id = artifactId();
+    if (id) {
+      if (standalone() || !user()) return "viewer";
+      const status = ownershipById()[id];
+      if (status === "owned") return "dashboard";
+      if (status === "other") return "viewer";
+      return "loading";
+    }
+    if (!authReady()) return "loading";
+    return user() ? "dashboard" : "landing";
+  });
+
   return (
     <>
       <Loading fallback={<AppFallback />}>
         <Switch>
-          <Match when={artifactId()}>
+          <Match when={activeView() === "loading"}>
+            <AppFallback />
+          </Match>
+
+          <Match when={activeView() === "viewer" && artifactId()}>
             {(id) => (
               <ArtifactViewerPage
                 artifactId={id()}
@@ -136,11 +253,7 @@ export function App() {
             )}
           </Match>
 
-          <Match when={!authReady()}>
-            <AppFallback />
-          </Match>
-
-          <Match when={isCliAuth()}>
+          <Match when={activeView() === "cli-auth"}>
             <CliAuthPage
               user={user()}
               providers={providers()}
@@ -149,17 +262,20 @@ export function App() {
             />
           </Match>
 
-          <Match when={user()}>
-            {(signedInUser) => (
-              <DashboardPage
-                user={signedInUser()}
-                onSignOut={() => void handleSignOut()}
-                onOpenShortcuts={() => setShortcutsOpen(true)}
-              />
-            )}
+          <Match when={activeView() === "dashboard"}>
+            <Show when={user()}>
+              {(signedInUser) => (
+                <DashboardPage
+                  user={signedInUser()}
+                  onOwnedIds={markOwnedIds}
+                  onSignOut={() => void handleSignOut()}
+                  onOpenShortcuts={() => setShortcutsOpen(true)}
+                />
+              )}
+            </Show>
           </Match>
 
-          <Match when={!user()}>
+          <Match when={activeView() === "landing"}>
             <LandingPage
               providers={providers()}
               onAuthSuccess={() => void refreshAuth()}

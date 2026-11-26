@@ -1,4 +1,4 @@
-import { Loading, Show, createEffect, createSignal, lazy, onSettled } from "solid-js";
+import { Loading, Show, createEffect, createMemo, createSignal, lazy, onSettled } from "solid-js";
 import {
   Popover,
   PopoverContent,
@@ -49,7 +49,12 @@ import {
 } from "../components/MarkdownOutline.js";
 import type { NotionMarkdownEditorHandle } from "../components/NotionMarkdownEditor.js";
 import type { OutlineHeading } from "../lib/markdown.js";
-import { navigate } from "../lib/router.js";
+import {
+  buildArtifactUrl,
+  isStandaloneView,
+  navigate,
+  useLocation,
+} from "../lib/router.js";
 import { hasOpenDialog, isEditableTarget } from "../lib/shortcuts.js";
 import { useTheme } from "../lib/theme.js";
 import { notify } from "../lib/toast.js";
@@ -83,6 +88,7 @@ export interface ArtifactViewerPageProps {
 
 export function ArtifactViewerPage(props: ArtifactViewerPageProps) {
   const { theme, toggleTheme } = useTheme();
+  const location = useLocation();
   const [artifact, setArtifact] = createSignal<ArtifactDetail | null>(null);
   const [loading, setLoading] = createSignal(true);
   const [error, setError] = createSignal<{ message: string; status: number } | null>(null);
@@ -374,6 +380,12 @@ export function ArtifactViewerPage(props: ArtifactViewerPageProps) {
     );
   }
 
+  const backHref = createMemo(() =>
+    props.user && artifact()?.isOwner && isStandaloneView(location().search)
+      ? buildArtifactUrl(props.artifactId)
+      : "/"
+  );
+
   return (
     <div class="min-h-dvh flex flex-col bg-[var(--bg)]">
       {/* Slim editorial viewer bar */}
@@ -381,12 +393,12 @@ export function ArtifactViewerPage(props: ArtifactViewerPageProps) {
         <div class="max-w-7xl mx-auto px-3.5 sm:px-4 h-13 flex items-center justify-between gap-2 sm:gap-3">
           <div class="flex items-center gap-2 sm:gap-2.5 min-w-0 flex-1">
             <a
-              href="/"
+              href={backHref()}
               class="art-btn art-btn-ghost art-btn-sm w-9 px-0 sm:w-auto sm:px-[0.65rem] shrink-0"
               aria-label="Back to Artifacts"
               onClick={(e) => {
                 e.preventDefault();
-                navigate("/");
+                navigate(backHref());
               }}
             >
               {props.user ? (

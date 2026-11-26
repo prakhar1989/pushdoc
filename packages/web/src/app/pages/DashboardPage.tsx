@@ -63,9 +63,24 @@ import type { NotionMarkdownEditorHandle } from "../components/NotionMarkdownEdi
 import { SashayFrame } from "../components/Sashay.js";
 import { TokensDialog } from "../components/TokensDialog.js";
 import { api } from "../lib/api.js";
-import { preloadNotionMarkdownEditor } from "../lib/data.js";
+import {
+  invalidateArtifact,
+  loadArtifact,
+  loadArtifactList,
+  peekArtifact,
+  preloadNotionMarkdownEditor,
+  removeListItem,
+  setArtifactListCache,
+  upsertListItem,
+} from "../lib/data.js";
 import type { OutlineHeading } from "../lib/markdown.js";
-import { navigate } from "../lib/router.js";
+import {
+  buildStandaloneArtifactUrl,
+  buildWorkspaceUrl,
+  matchArtifactRoute,
+  navigate,
+  onPopState,
+} from "../lib/router.js";
 import { hasOpenDialog, isEditableTarget } from "../lib/shortcuts.js";
 import { useTheme } from "../lib/theme.js";
 import { notify } from "../lib/toast.js";
@@ -88,6 +103,7 @@ const SourceViewer = lazy(() =>
 
 export interface DashboardPageProps {
   user: UserSummary;
+  onOwnedIds?: (ids: string[]) => void;
   onSignOut: () => void;
   onOpenShortcuts?: () => void;
 }
@@ -103,16 +119,35 @@ type MobilePane = "folders" | "list" | "preview";
 const DEFAULT_SPLIT: number[] = [0.2, 0.5];
 const READER_SPLIT: number[] = [0, 0.333];
 const FULL_WIDTH_SPLIT: number[] = [0, 0];
+const LAYOUT_STORAGE_KEY = "pushdoc-layout";
+
+function readStoredLayout(): string {
+  try {
+    return localStorage.getItem(LAYOUT_STORAGE_KEY) ?? "";
+  } catch {
+    return "";
+  }
+}
+
+function writeStoredLayout(code: string): void {
+  try {
+    if (code) localStorage.setItem(LAYOUT_STORAGE_KEY, code);
+    else localStorage.removeItem(LAYOUT_STORAGE_KEY);
+  } catch {
+    // ignore storage errors (private mode, quota)
+  }
+}
 
 function readInitialQuery() {
   if (typeof window === "undefined") {
     return { folder: "", doc: "", layout: "" };
   }
   const params = new URLSearchParams(window.location.search);
+  const pathDoc = matchArtifactRoute(window.location.pathname);
   return {
     folder: params.get("folder") ?? "",
-    doc: params.get("doc") ?? "",
-    layout: params.get("layout") ?? "",
+    doc: pathDoc ?? params.get("doc") ?? "",
+    layout: params.get("layout") ?? readStoredLayout(),
   };
 }
 
@@ -221,6 +256,7 @@ export function DashboardPage(props: DashboardPageProps) {
   let suppressLayoutUrl = false;
   let skipNextDetailFetchId: string | null = null;
   let pendingInitialViewMode: "preview" | "edit" | null = null;
+  let nextUrlNavMode: "push" | "replace" = "replace";
 
   // Derived folder structures
   const folderById = createMemo(() => {
@@ -412,33 +448,15 @@ export function DashboardPage(props: DashboardPageProps) {
     },
   ]);
 
-  function syncUrl() {
-    if (typeof window === "undefined") return;
-    const params = new URLSearchParams();
-    const f = selectedFolder();
-    if (f) params.set("folder", f.path);
-    const docId = selectedId();
-    const showDocInUrl = isMobile()
-      ? mobilePane() === "preview"
-      : !previewClosed();
-    if (docId && showDocInUrl) params.set("doc", docId);
-    const code = layoutCode();
-    if (code && !isMobile()) params.set("layout", code);
-    const qs = params.toString();
-    const nextUrl = qs ? `/?${qs}` : "/";
-    if (`${window.location.pathname}${window.location.search}` !== nextUrl) {
-      window.history.replaceState(null, "", nextUrl);
-    }
-  }
-
   async function loadWorkspace() {
     setLoading(true);
     try {
-      const [artRes, folderRes] = await Promise.all([
-        api.listArtifacts(),
+      const [artList, folderRes] = await Promise.all([
+        loadArtifactList(),
         api.listFolders(),
       ]);
-      setArtifacts(artRes.artifacts);
+      props.onOwnedIds?.(artList.map((a) => a.id));
+      setArtifacts(artList);
       setFolders(folderRes.folders);
 
       const exp: Record<string, boolean> = {};
@@ -459,11 +477,11 @@ export function DashboardPage(props: DashboardPageProps) {
       const existingSelected = selectedId();
       if (
         existingSelected &&
-        artRes.artifacts.some((a) => a.id === existingSelected)
+        artList.some((a) => a.id === existingSelected)
       ) {
         setSelectedId(existingSelected);
-      } else if (artRes.artifacts.length > 0) {
-        setSelectedId(artRes.artifacts[0].id);
+      } else if (artList.length > 0) {
+        setSelectedId(artList[0].id);
       } else {
         setSelectedId(null);
       }
@@ -488,6 +506,46 @@ export function DashboardPage(props: DashboardPageProps) {
     };
     setIsMobile(mql.matches);
     mql.addEventListener("change", onMediaChange);
+
+    const stopPopState = onPopState((loc) => {
+      const docFromPath = matchArtifactRoute(loc.pathname);
+      const params = new URLSearchParams(loc.search);
+      const docFromQuery = params.get("doc");
+      const nextDocId = docFromPath ?? docFromQuery;
+
+      nextUrlNavMode = "replace";
+      setDraftDoc(null);
+      setMobileShareOpen(false);
+
+      if (nextDocId) {
+        setSelectedId(nextDocId);
+        setPreviewClosed(false);
+        if (isMobile()) {
+          setMobilePane("preview");
+        } else {
+          sashayHandle?.reveal("preview");
+        }
+        return;
+      }
+
+      const folderParam = params.get("folder");
+      if (folderParam) {
+        const match = folders().find(
+          (f) => f.path.toLowerCase() === folderParam.toLowerCase()
+        );
+        if (match) {
+          setSelection({ kind: "folder", folderId: match.id });
+        }
+      } else {
+        setSelection({ kind: "all" });
+      }
+
+      if (isMobile()) {
+        setMobilePane("list");
+      } else {
+        setSelectedId(null);
+      }
+    });
 
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.defaultPrevented) return;
@@ -585,7 +643,7 @@ export function DashboardPage(props: DashboardPageProps) {
         const current = selectedSummary();
         if (current) {
           e.preventDefault();
-          navigate(`/a/${current.id}`);
+          navigate(buildStandaloneArtifactUrl(current.id));
         }
       } else if (key === "n") {
         e.preventDefault();
@@ -597,6 +655,7 @@ export function DashboardPage(props: DashboardPageProps) {
 
     window.addEventListener("keydown", onKeyDown);
     return () => {
+      stopPopState();
       mql.removeEventListener("change", onMediaChange);
       window.removeEventListener("keydown", onKeyDown);
     };
@@ -606,7 +665,6 @@ export function DashboardPage(props: DashboardPageProps) {
   createEffect(
     () => selectedId(),
     (id) => {
-      syncUrl();
       if (!id) {
         setSelectedDetail(null);
         setSourceCode(null);
@@ -619,12 +677,20 @@ export function DashboardPage(props: DashboardPageProps) {
       const seq = ++detailRequestSeq;
       const nextMode = pendingInitialViewMode ?? "preview";
       pendingInitialViewMode = null;
-      setLoadingDetail(true);
       setViewMode(nextMode);
-      setSourceCode(null);
 
-      void api
-        .getArtifact(id)
+      const cached = peekArtifact(id);
+      if (cached) {
+        setSelectedDetail(cached.data);
+        setSourceCode(cached.data.content !== undefined ? cached.data.content : null);
+        setLoadingDetail(false);
+        if (!cached.stale) return;
+      } else {
+        setLoadingDetail(true);
+        setSourceCode(null);
+      }
+
+      void loadArtifact(id)
         .then((detail) => {
           if (seq !== detailRequestSeq) return;
           setSelectedDetail(detail);
@@ -634,8 +700,10 @@ export function DashboardPage(props: DashboardPageProps) {
         })
         .catch(() => {
           if (seq !== detailRequestSeq) return;
-          setSelectedDetail(null);
-          notify("Failed to load artifact preview");
+          if (!cached) {
+            setSelectedDetail(null);
+            notify("Failed to load artifact preview");
+          }
         })
         .finally(() => {
           if (seq === detailRequestSeq) setLoadingDetail(false);
@@ -643,18 +711,49 @@ export function DashboardPage(props: DashboardPageProps) {
     }
   );
 
+  // Sync the browser URL to clean slash-based /a/:id paths while browsing docs
   createEffect(
     () => ({
-      sel: selection(),
-      code: layoutCode(),
+      docId: selectedId(),
+      folderPath: selectedFolder()?.path ?? null,
       closed: previewClosed(),
       mobile: isMobile(),
       pane: mobilePane(),
+      isDraft: Boolean(draftDoc()),
     }),
-    () => {
-      syncUrl();
-    },
-    { defer: true }
+    ({ docId, folderPath, closed, mobile, pane, isDraft }) => {
+      if (typeof window === "undefined") return;
+      const showDocInUrl = !isDraft && (mobile ? pane === "preview" : !closed);
+      const targetDocId = docId && showDocInUrl ? docId : null;
+      if (targetDocId) {
+        props.onOwnedIds?.([targetDocId]);
+      }
+      const nextUrl = buildWorkspaceUrl({
+        docId: targetDocId,
+        folderPath: targetDocId ? null : folderPath,
+      });
+      const mode = nextUrlNavMode;
+      nextUrlNavMode = "replace";
+      if (`${window.location.pathname}${window.location.search}` !== nextUrl) {
+        navigate(nextUrl, {
+          replace: mode !== "push",
+          scrollToTop: false,
+        });
+      }
+    }
+  );
+
+  createEffect(
+    () => ({
+      title: selectedSummary()?.title ?? selectedDetail()?.title ?? null,
+      showing:
+        !draftDoc() &&
+        (isMobile() ? mobilePane() === "preview" : !previewClosed()),
+    }),
+    ({ title, showing }) => {
+      if (typeof document === "undefined") return;
+      document.title = showing && title ? `${title} — Pushdoc` : "Pushdoc";
+    }
   );
 
   function selectNav(next: NavSelection) {
@@ -670,6 +769,14 @@ export function DashboardPage(props: DashboardPageProps) {
     if (viewMode() === "edit" && selectedId() !== item.id) {
       void editorHandle?.flushSave();
     }
+    if (
+      item.id !== selectedId() ||
+      previewClosed() ||
+      (isMobile() && mobilePane() !== "preview")
+    ) {
+      nextUrlNavMode = "push";
+    }
+    props.onOwnedIds?.([item.id]);
     setDraftDoc(null);
     setSelectedId(item.id);
     setPreviewClosed(false);
@@ -717,6 +824,8 @@ export function DashboardPage(props: DashboardPageProps) {
       content: payload.content,
       rawUrl: `${window.location.origin}/raw/${created.id}`,
     };
+    props.onOwnedIds?.([created.id]);
+    upsertListItem(created);
     setArtifacts((prev) => [created, ...prev]);
     skipNextDetailFetchId = created.id;
     setSelectedDetail(detail);
@@ -734,6 +843,8 @@ export function DashboardPage(props: DashboardPageProps) {
       title: payload.title,
       content: payload.content,
     });
+    invalidateArtifact(updated.id);
+    upsertListItem(updated);
     setArtifacts((prev) => prev.map((a) => (a.id === updated.id ? updated : a)));
     setSelectedDetail((prev) =>
       prev && prev.id === updated.id
@@ -784,6 +895,8 @@ export function DashboardPage(props: DashboardPageProps) {
       void editorHandle?.flushSave();
     }
     suppressLayoutUrl = true;
+    nextUrlNavMode = "push";
+    writeStoredLayout("");
     setDraftDoc(null);
     setSelection({ kind: "all" });
     setSearch("");
@@ -803,7 +916,7 @@ export function DashboardPage(props: DashboardPageProps) {
     if (typeof document !== "undefined") {
       document.title = "Pushdoc";
     }
-    navigate("/");
+    navigate("/", { scrollToTop: false });
     queueMicrotask(() => {
       suppressLayoutUrl = false;
     });
@@ -888,9 +1001,11 @@ export function DashboardPage(props: DashboardPageProps) {
     const nextVis = nextPublic ? "public" : "private";
     try {
       const updated = await api.updateArtifact(item.id, { visibility: nextVis });
+      invalidateArtifact(item.id);
+      upsertListItem(updated);
       setArtifacts((prev) => prev.map((a) => (a.id === item.id ? updated : a)));
       if (selectedDetail()?.id === item.id) {
-        const refreshed = await api.getArtifact(item.id);
+        const refreshed = await loadArtifact(item.id);
         setSelectedDetail(refreshed);
       }
       notify(
@@ -911,6 +1026,8 @@ export function DashboardPage(props: DashboardPageProps) {
       const updated = await api.updateArtifact(item.id, {
         folderId: nextFolderId,
       });
+      invalidateArtifact(item.id);
+      upsertListItem(updated);
       setArtifacts((prev) => prev.map((a) => (a.id === item.id ? updated : a)));
       if (selectedDetail()?.id === item.id) {
         setSelectedDetail((prev) =>
@@ -960,8 +1077,11 @@ export function DashboardPage(props: DashboardPageProps) {
     setMobileShareOpen(false);
     try {
       await api.deleteArtifact(item.id);
+      invalidateArtifact(item.id);
+      removeListItem(item.id);
       const remaining = artifacts().filter((a) => a.id !== item.id);
       setArtifacts(remaining);
+      setArtifactListCache(remaining);
       if (selectedId() === item.id) {
         setSelectedId(remaining[0]?.id ?? null);
         if (isMobile()) setMobilePane("list");
@@ -1950,12 +2070,12 @@ export function DashboardPage(props: DashboardPageProps) {
                 <div class="flex items-center gap-1">
                   <Show when={isMobile()}>
                     <a
-                      href={`/a/${item().id}`}
+                      href={buildStandaloneArtifactUrl(item().id)}
                       class="art-btn art-btn-sm h-8 px-2.5 text-xs"
                       onClick={(e) => {
                         e.preventDefault();
                         setMobileShareOpen(false);
-                        navigate(`/a/${item().id}`);
+                        navigate(buildStandaloneArtifactUrl(item().id));
                       }}
                     >
                       <ExternalLinkIcon class="w-3.5 h-3.5" />
@@ -2322,9 +2442,11 @@ export function DashboardPage(props: DashboardPageProps) {
               onChange={(code) => {
                 if (suppressLayoutUrl) {
                   setLayoutCode("");
+                  writeStoredLayout("");
                   return;
                 }
                 setLayoutCode(code);
+                writeStoredLayout(code);
               }}
               onClose={(id) => {
                 if (id === "preview") setPreviewClosed(true);
@@ -2596,13 +2718,13 @@ export function DashboardPage(props: DashboardPageProps) {
                               </button>
 
                               <a
-                                href={`/a/${summary().id}`}
+                                href={buildStandaloneArtifactUrl(summary().id)}
                                 class="art-btn art-btn-ghost art-btn-sm w-7 h-7 px-0 shrink-0"
                                 title="Open standalone viewer"
                                 aria-label="Open standalone viewer"
                                 onClick={(e) => {
                                   e.preventDefault();
-                                  navigate(`/a/${summary().id}`);
+                                  navigate(buildStandaloneArtifactUrl(summary().id));
                                 }}
                               >
                                 <ExternalLinkIcon />
@@ -2842,6 +2964,9 @@ export function DashboardPage(props: DashboardPageProps) {
         onOpenChange={(open) => setFormOpen(open)}
         onOpenVisualEditor={() => void startNewDraftDoc()}
         onSaved={(saved) => {
+          props.onOwnedIds?.([saved.id]);
+          invalidateArtifact(saved.id);
+          upsertListItem(saved);
           setArtifacts((prev) => {
             const exists = prev.some((a) => a.id === saved.id);
             if (exists) {
@@ -2857,7 +2982,7 @@ export function DashboardPage(props: DashboardPageProps) {
             sashayHandle?.reveal("preview");
           }
           if (selectedDetail()?.id === saved.id) {
-            void api.getArtifact(saved.id).then((d) => {
+            void loadArtifact(saved.id).then((d) => {
               setSelectedDetail(d);
               if (d.content !== undefined) setSourceCode(d.content);
             });
