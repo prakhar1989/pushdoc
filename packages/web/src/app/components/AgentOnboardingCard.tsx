@@ -82,7 +82,7 @@ export function AgentOnboardingCard(props: AgentOnboardingCardProps) {
 
   return (
     <div class="rounded-xl border border-[var(--border)] bg-[var(--surface)] shadow-[var(--shadow-sm)] overflow-hidden">
-      <div class="flex items-start justify-between gap-3 px-4 py-3.5 border-b border-[var(--border)] bg-[var(--bg-subtle)]/60">
+      <div class="flex items-start justify-between gap-3 px-3.5 py-3 sm:px-4 sm:py-3.5 border-b border-[var(--border)] bg-[var(--bg-subtle)]/60">
         <div class="flex items-start gap-2.5 min-w-0">
           <div class="w-7 h-7 rounded-lg bg-[var(--accent-soft)] text-[var(--accent)] flex items-center justify-center shrink-0 mt-0.5">
             <TerminalIcon class="w-3.5 h-3.5" />
@@ -110,8 +110,12 @@ export function AgentOnboardingCard(props: AgentOnboardingCardProps) {
         </Show>
       </div>
 
-      <div class="p-4 flex flex-col gap-3.5">
-        <pre class="font-mono text-[11.5px] leading-relaxed text-[var(--text-secondary)] bg-[var(--bg-subtle)] border border-[var(--border)] rounded-lg p-3 overflow-x-auto m-0 whitespace-pre-wrap">
+      <div class="p-3.5 sm:p-4 flex flex-col gap-3 sm:gap-3.5">
+        <pre
+          class={`font-mono text-[11.5px] leading-relaxed text-[var(--text-secondary)] bg-[var(--bg-subtle)] border border-[var(--border)] rounded-lg p-3 overflow-x-auto m-0 whitespace-pre-wrap ${
+            props.compact ? "max-h-40 sm:max-h-none overflow-y-auto" : ""
+          }`}
+        >
           {devicePrompt}
         </pre>
 
