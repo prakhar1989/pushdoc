@@ -122,6 +122,12 @@ export async function highlightCode(code: string, lang: string): Promise<string>
   }
 }
 
+export {
+  extractOutlineHeadings,
+  slugifyHeading,
+  type OutlineHeading,
+} from "./outline.js";
+
 /**
  * Enhances a container already populated with sanitized Markdown HTML:
  * 1. Renders ```mermaid blocks via lazy-loaded Pele (CSS-variable themed SVG).

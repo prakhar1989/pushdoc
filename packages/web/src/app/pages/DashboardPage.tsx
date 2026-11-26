@@ -55,11 +55,16 @@ import {
   SunIcon,
   TrashIcon,
 } from "../components/Icons.js";
+import {
+  MobileOutlineSheet,
+  OutlinePopover,
+} from "../components/MarkdownOutline.js";
 import type { NotionMarkdownEditorHandle } from "../components/NotionMarkdownEditor.js";
 import { SashayFrame } from "../components/Sashay.js";
 import { TokensDialog } from "../components/TokensDialog.js";
 import { api } from "../lib/api.js";
 import { preloadNotionMarkdownEditor } from "../lib/data.js";
+import type { OutlineHeading } from "../lib/markdown.js";
 import { navigate } from "../lib/router.js";
 import { hasOpenDialog, isEditableTarget } from "../lib/shortcuts.js";
 import { useTheme } from "../lib/theme.js";
@@ -160,6 +165,15 @@ export function DashboardPage(props: DashboardPageProps) {
   );
   const [mobileMenuOpen, setMobileMenuOpen] = createSignal(false);
   const [mobileShareOpen, setMobileShareOpen] = createSignal(false);
+  const [outlineHeadings, setOutlineHeadings] = createSignal<OutlineHeading[]>([]);
+  const [previewScrollEl, setPreviewScrollEl] = createSignal<HTMLElement | null>(null);
+
+  createEffect(
+    () => selectedId(),
+    () => {
+      setOutlineHeadings([]);
+    }
+  );
 
   const [artifacts, setArtifacts] = createSignal<ArtifactSummary[]>([]);
   const [folders, setFolders] = createSignal<FolderSummary[]>([]);
@@ -1719,7 +1733,10 @@ export function DashboardPage(props: DashboardPageProps) {
 
   function renderPreviewContent() {
     return (
-      <div class="flex-1 min-h-0 overflow-y-auto overflow-x-hidden art-thin-scroll flex flex-col">
+      <div
+        ref={(el) => setPreviewScrollEl(el)}
+        class="flex-1 min-h-0 overflow-y-auto overflow-x-hidden art-thin-scroll flex flex-col"
+      >
         <Show
           when={!loadingDetail() && selectedDetail()}
           fallback={
@@ -1750,7 +1767,10 @@ export function DashboardPage(props: DashboardPageProps) {
                               </div>
                             }
                           >
-                            <MarkdownRenderer content={detail().content ?? ""} />
+                            <MarkdownRenderer
+                              content={detail().content ?? ""}
+                              onOutlineChange={setOutlineHeadings}
+                            />
                           </Loading>
                         </div>
                       }
@@ -2505,6 +2525,18 @@ export function DashboardPage(props: DashboardPageProps) {
 
                               <Show
                                 when={
+                                  summary().type === "markdown" &&
+                                  viewMode() === "preview"
+                                }
+                              >
+                                <OutlinePopover
+                                  headings={outlineHeadings()}
+                                  scrollContainer={previewScrollEl}
+                                />
+                              </Show>
+
+                              <Show
+                                when={
                                   summary().type === "html" &&
                                   viewMode() === "preview"
                                 }
@@ -2748,6 +2780,18 @@ export function DashboardPage(props: DashboardPageProps) {
 
                       {/* Full-Width 390px Reading / Editing Canvas */}
                       {renderPreviewContent()}
+
+                      <Show
+                        when={
+                          summary().type === "markdown" &&
+                          viewMode() === "preview"
+                        }
+                      >
+                        <MobileOutlineSheet
+                          headings={outlineHeadings()}
+                          scrollContainer={previewScrollEl}
+                        />
+                      </Show>
 
                       {/* Slide-Up Share & Folder Sheet (on-demand, zero permanent footer height) */}
                       <Show when={mobileShareOpen()}>

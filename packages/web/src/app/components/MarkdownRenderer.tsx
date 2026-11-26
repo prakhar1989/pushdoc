@@ -1,9 +1,15 @@
 import { createEffect, createSignal } from "solid-js";
-import { enhanceMarkdownDom, renderSanitizedMarkdown } from "../lib/markdown.js";
+import {
+  enhanceMarkdownDom,
+  extractOutlineHeadings,
+  renderSanitizedMarkdown,
+  type OutlineHeading,
+} from "../lib/markdown.js";
 
 export interface MarkdownRendererProps {
   content: string;
   class?: string;
+  onOutlineChange?: (headings: OutlineHeading[]) => void;
 }
 
 export function MarkdownRenderer(props: MarkdownRendererProps) {
@@ -19,6 +25,7 @@ export function MarkdownRenderer(props: MarkdownRendererProps) {
         const html = await renderSanitizedMarkdown(content);
         if (controller.signal.aborted) return;
         el.innerHTML = html;
+        props.onOutlineChange?.(extractOutlineHeadings(el));
         await enhanceMarkdownDom(el, controller.signal);
       })();
 

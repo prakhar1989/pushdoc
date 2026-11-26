@@ -43,7 +43,12 @@ import {
   upsertListItem,
   whenIdle,
 } from "../lib/data.js";
+import {
+  DesktopOutlineRail,
+  MobileOutlineSheet,
+} from "../components/MarkdownOutline.js";
 import type { NotionMarkdownEditorHandle } from "../components/NotionMarkdownEditor.js";
+import type { OutlineHeading } from "../lib/markdown.js";
 import { navigate } from "../lib/router.js";
 import { hasOpenDialog, isEditableTarget } from "../lib/shortcuts.js";
 import { useTheme } from "../lib/theme.js";
@@ -89,6 +94,7 @@ export function ArtifactViewerPage(props: ArtifactViewerPageProps) {
   const [editOpen, setEditOpen] = createSignal(false);
   const [editMounted, setEditMounted] = createSignal(false);
   const [editingDetail, setEditingDetail] = createSignal<ArtifactDetail | null>(null);
+  const [outlineHeadings, setOutlineHeadings] = createSignal<OutlineHeading[]>([]);
 
   let editorHandle: NotionMarkdownEditorHandle | null = null;
   let cancelIdlePreload: (() => void) | undefined;
@@ -115,6 +121,7 @@ export function ArtifactViewerPage(props: ArtifactViewerPageProps) {
   async function fetchArtifact(id: string, options?: { force?: boolean }) {
     setError(null);
     setViewMode("preview");
+    setOutlineHeadings([]);
 
     const cached = options?.force ? null : peekArtifact(id);
     if (cached) {
@@ -688,18 +695,37 @@ export function ArtifactViewerPage(props: ArtifactViewerPageProps) {
                     <Show
                       when={a().type === "html"}
                       fallback={
-                        <div class="max-w-[68rem] w-full mx-auto px-5 sm:px-8 lg:px-12 py-10 sm:py-14">
-                          <Loading
-                            fallback={
-                              <div class="space-y-3 py-4">
-                                <div class="h-6 w-2/3 rounded bg-[var(--surface)] border border-[var(--border)] animate-pulse" />
-                                <div class="h-4 w-full rounded bg-[var(--surface)] border border-[var(--border)] animate-pulse" />
-                                <div class="h-4 w-4/5 rounded bg-[var(--surface)] border border-[var(--border)] animate-pulse" />
-                              </div>
-                            }
-                          >
-                            <MarkdownRenderer content={a().content ?? ""} />
-                          </Loading>
+                        <div
+                          class={[
+                            "w-full mx-auto px-5 sm:px-8 lg:px-12 py-10 sm:py-14",
+                            outlineHeadings().length >= 2
+                              ? "max-w-[78rem]"
+                              : "max-w-[68rem]",
+                          ]}
+                        >
+                          <div class="flex items-start gap-10">
+                            <div class="flex-1 min-w-0">
+                              <Loading
+                                fallback={
+                                  <div class="space-y-3 py-4">
+                                    <div class="h-6 w-2/3 rounded bg-[var(--surface)] border border-[var(--border)] animate-pulse" />
+                                    <div class="h-4 w-full rounded bg-[var(--surface)] border border-[var(--border)] animate-pulse" />
+                                    <div class="h-4 w-4/5 rounded bg-[var(--surface)] border border-[var(--border)] animate-pulse" />
+                                  </div>
+                                }
+                              >
+                                <MarkdownRenderer
+                                  content={a().content ?? ""}
+                                  onOutlineChange={setOutlineHeadings}
+                                />
+                              </Loading>
+                            </div>
+                            <DesktopOutlineRail headings={outlineHeadings()} />
+                          </div>
+                          <MobileOutlineSheet
+                            headings={outlineHeadings()}
+                            class="lg:hidden"
+                          />
                         </div>
                       }
                     >
