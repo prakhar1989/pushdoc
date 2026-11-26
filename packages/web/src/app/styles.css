@@ -8,6 +8,7 @@
 @import "@fontsource-variable/jetbrains-mono/wght.css";
 
 :root {
+  color-scheme: light;
   --bg: #faf9f5;
   --bg-subtle: #f3f1ea;
   --surface: #ffffff;
@@ -45,6 +46,7 @@
 }
 
 :root[data-theme="dark"] {
+  color-scheme: dark;
   --bg: #111110;
   --bg-subtle: #171715;
   --surface: #1c1c19;

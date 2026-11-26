@@ -13,6 +13,10 @@ export function syncThemeColorMeta(theme: Theme) {
   if (meta) {
     meta.setAttribute("content", THEME_COLORS[theme]);
   }
+  const colorScheme = document.querySelector('meta[name="color-scheme"]');
+  if (colorScheme) {
+    colorScheme.setAttribute("content", theme);
+  }
 }
 
 function readInitialTheme(): Theme {

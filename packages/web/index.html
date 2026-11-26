@@ -9,6 +9,7 @@
       content="Lightweight, agent-first platform for publishing and sharing HTML prototypes and Markdown documents with theme-aware Mermaid diagrams."
     />
     <meta name="theme-color" content="#faf9f5" />
+    <meta name="color-scheme" content="light dark" />
     <meta name="application-name" content="Pushdoc" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
@@ -32,6 +33,8 @@
           if (theme === "dark") document.documentElement.classList.add("dark");
           var meta = document.querySelector('meta[name="theme-color"]');
           if (meta) meta.setAttribute("content", theme === "dark" ? "#111110" : "#faf9f5");
+          var cs = document.querySelector('meta[name="color-scheme"]');
+          if (cs) cs.setAttribute("content", theme);
         } catch (_) {}
       })();
     </script>
