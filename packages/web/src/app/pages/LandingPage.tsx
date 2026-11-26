@@ -1,29 +1,34 @@
 import { Show, createSignal } from "solid-js";
-import { api, type AuthProviders } from "../lib/api.js";
 import { Header } from "../components/Header.js";
-import { GitHubIcon, TerminalIcon } from "../components/Icons.js";
+import {
+  CheckIcon,
+  CopyIcon,
+  GitHubIcon,
+  GlobeIcon,
+  TerminalIcon,
+} from "../components/Icons.js";
 import { MarkdownRenderer } from "../components/MarkdownRenderer.js";
+import { api, type AuthProviders } from "../lib/api.js";
+import { notify } from "../lib/toast.js";
 
 export interface LandingPageProps {
   providers: AuthProviders;
   onAuthSuccess: () => void;
 }
 
-const DEMO_MARKDOWN = `# Instant Agent Publishing
+const DEMO_MARKDOWN = `# Checkout Redesign RFC
 
-Publish **Markdown** docs or **HTML** prototypes straight from your coding agent.
+Share architecture notes, diagrams, and live prototypes straight from your terminal or coding agent.
 
 \`\`\`mermaid
 flowchart LR
-  Agent["Coding Agent"] -->|pushdoc push| Worker["Cloudflare Worker"]
-  Worker --> D1["D1 SQLite"]
-  Worker --> R2["R2 Storage"]
-  Worker -->|Unlisted URL| Share["pushdoc.dev/a/x9K2mP7qR4vN"]
+  Agent["Agent writes doc"] -->|pushdoc push| Link["pushdoc.dev/a/x9K2mP7qR4vN"]
+  Link --> Review["Team reviews live"]
 \`\`\`
 
-- **Fast Mermaid via Pele** — synchronous, theme-aware SVG
-- **Sandboxed HTML** — isolated \`view.pushdoc.dev\` origin
-- **Zero-friction CLI** — \`pushdoc push report.md\`
+- **Unlisted by default** — share a clean link without making it public
+- **Update in place** — iterate with \`--id\` and keep the same URL
+- **Works everywhere** — Antigravity, Claude Code, Codex, and Cursor
 `;
 
 export function LandingPage(props: LandingPageProps) {
@@ -33,6 +38,22 @@ export function LandingPage(props: LandingPageProps) {
   const [name, setName] = createSignal("");
   const [isSignUp, setIsSignUp] = createSignal(false);
   const [authError, setAuthError] = createSignal<string | null>(null);
+  const [copiedInstall, setCopiedInstall] = createSignal(false);
+
+  const origin =
+    typeof window !== "undefined" ? window.location.origin : "https://pushdoc.dev";
+  const installCmd = `curl -fsSL ${origin}/install.sh | sh`;
+
+  async function handleCopyInstall() {
+    try {
+      await navigator.clipboard.writeText(installCmd);
+      setCopiedInstall(true);
+      notify("Install command copied");
+      setTimeout(() => setCopiedInstall(false), 1800);
+    } catch {
+      notify("Failed to copy command");
+    }
+  }
 
   async function handleOAuth(provider: "github" | "google") {
     setAuthLoading(true);
@@ -51,7 +72,11 @@ export function LandingPage(props: LandingPageProps) {
     setAuthError(null);
     try {
       if (isSignUp()) {
-        await api.signUpEmail(name().trim() || "Developer", email().trim(), password());
+        await api.signUpEmail(
+          name().trim() || "Developer",
+          email().trim(),
+          password()
+        );
       } else {
         await api.signInEmail(email().trim(), password());
       }
@@ -64,35 +89,32 @@ export function LandingPage(props: LandingPageProps) {
   }
 
   return (
-    <div class="min-h-screen flex flex-col">
+    <div class="min-h-dvh flex flex-col">
       <Header
         user={null}
         onSignIn={
-          props.providers.github
-            ? () => void handleOAuth("github")
-            : undefined
+          props.providers.github ? () => void handleOAuth("github") : undefined
         }
       />
 
-      <main class="flex-1 max-w-5xl w-full mx-auto px-5 py-12 md:py-20">
-        <div class="grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-12 items-start">
-          {/* Left column: Value prop + Sign in */}
-          <div class="lg:col-span-5 space-y-7">
-            <div class="space-y-4">
+      <main class="flex-1 flex items-center max-w-5xl w-full mx-auto px-5 py-6 lg:py-8">
+        <div class="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-12 items-center w-full">
+          {/* Left column: Value prop, use-cases, CTA */}
+          <div class="lg:col-span-5 flex flex-col gap-5">
+            <div class="space-y-3">
               <h1
-                class="text-4xl sm:text-[2.65rem] leading-[1.08] tracking-tight font-semibold text-[var(--text)]"
+                class="text-4xl sm:text-[2.65rem] leading-[1.06] tracking-tight font-semibold text-[var(--text)]"
                 style={{ "font-family": "var(--font-serif)" }}
               >
                 Share what your coding agent builds.
               </h1>
               <p class="text-[15px] leading-relaxed text-[var(--text-secondary)]">
-                A lightweight, agent-first publishing shelf for interactive HTML
-                prototypes and Markdown design docs—with theme-aware Mermaid
-                diagrams rendered via Pele and sandboxed previews.
+                Turn Markdown specs, diagrams, and interactive HTML prototypes
+                into clean, shareable links in one command.
               </p>
             </div>
 
-            <div class="space-y-3">
+            <div class="space-y-2.5">
               <Show when={props.providers.github}>
                 <button
                   type="button"
@@ -102,7 +124,9 @@ export function LandingPage(props: LandingPageProps) {
                 >
                   <GitHubIcon class="w-4 h-4" />
                   <span>
-                    {authLoading() ? "Redirecting to GitHub..." : "Continue with GitHub"}
+                    {authLoading()
+                      ? "Redirecting to GitHub..."
+                      : "Continue with GitHub"}
                   </span>
                 </button>
               </Show>
@@ -120,7 +144,7 @@ export function LandingPage(props: LandingPageProps) {
 
               <Show when={props.providers.email}>
                 <form
-                  class="space-y-3 p-4 rounded-xl border border-[var(--border)] bg-[var(--surface)]"
+                  class="space-y-2.5 p-4 rounded-xl border border-[var(--border)] bg-[var(--surface)]"
                   onSubmit={(e) => void handleEmailAuth(e)}
                 >
                   <div class="text-xs font-medium text-[var(--text-secondary)]">
@@ -184,21 +208,48 @@ export function LandingPage(props: LandingPageProps) {
               </Show>
             </div>
 
-            <div class="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4 space-y-2.5 shadow-[var(--shadow-sm)]">
-              <div class="flex items-center gap-2 text-xs font-medium text-[var(--text-secondary)]">
-                <TerminalIcon class="w-3.5 h-3.5 text-[var(--accent)]" />
-                <span>Install CLI + Agent Skill in one command</span>
+            {/* Use-cases */}
+            <ul class="space-y-2 text-[13.5px] text-[var(--text-secondary)] list-none p-0 m-0">
+              <li class="flex items-baseline gap-2">
+                <span class="w-1.5 h-1.5 rounded-full bg-[var(--accent)] shrink-0 translate-y-[-1px]" />
+                <span>
+                  <strong class="font-medium text-[var(--text)]">Design docs & RFCs</strong> — crisp reading view with diagrams & code.
+                </span>
+              </li>
+              <li class="flex items-baseline gap-2">
+                <span class="w-1.5 h-1.5 rounded-full bg-[var(--accent)] shrink-0 translate-y-[-1px]" />
+                <span>
+                  <strong class="font-medium text-[var(--text)]">Interactive prototypes</strong> — host working HTML demos & calculators.
+                </span>
+              </li>
+              <li class="flex items-baseline gap-2">
+                <span class="w-1.5 h-1.5 rounded-full bg-[var(--accent)] shrink-0 translate-y-[-1px]" />
+                <span>
+                  <strong class="font-medium text-[var(--text)]">Private or unlisted</strong> — share via link or keep owner-only.
+                </span>
+              </li>
+            </ul>
+
+            {/* One-line CLI install */}
+            <div class="flex items-center justify-between gap-2 rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3.5 py-2.5 shadow-[var(--shadow-sm)]">
+              <div class="flex items-center gap-2 min-w-0">
+                <TerminalIcon class="w-3.5 h-3.5 text-[var(--accent)] shrink-0" />
+                <code class="font-mono text-[11.5px] text-[var(--text-secondary)] truncate">
+                  {installCmd}
+                </code>
               </div>
-              <pre class="font-mono text-xs leading-relaxed text-[var(--text)] overflow-x-auto m-0">
-{`$ curl -fsSL ${typeof window !== "undefined" ? window.location.origin : "https://pushdoc.dev"}/install.sh | sh
-$ pushdoc login
-$ pushdoc push architecture.md
-${typeof window !== "undefined" ? window.location.origin : "https://pushdoc.dev"}/a/x9K2mP7qR4vN`}
-              </pre>
+              <button
+                type="button"
+                class="art-btn art-btn-ghost art-btn-sm shrink-0"
+                onClick={() => void handleCopyInstall()}
+              >
+                {copiedInstall() ? <CheckIcon /> : <CopyIcon />}
+                <span>{copiedInstall() ? "Copied" : "Copy"}</span>
+              </button>
             </div>
           </div>
 
-          {/* Right column: Live Markdown + Pele Mermaid preview */}
+          {/* Right column: Compact live doc preview */}
           <div class="lg:col-span-7">
             <div class="rounded-2xl border border-[var(--border)] bg-[var(--surface)] shadow-[var(--shadow-md)] overflow-hidden">
               <div class="flex items-center justify-between px-4 py-2.5 border-b border-[var(--border)] bg-[var(--bg-subtle)] text-xs text-[var(--text-muted)]">
@@ -207,22 +258,24 @@ ${typeof window !== "undefined" ? window.location.origin : "https://pushdoc.dev"
                     MD
                   </span>
                   <span class="font-medium text-[var(--text-secondary)]">
-                    live-preview.md
+                    checkout-redesign.md
                   </span>
                 </div>
-                <span class="font-mono text-[11px]">Rendered with Pele + Shiki</span>
+                <span class="inline-flex items-center gap-1 text-[11.5px]">
+                  <GlobeIcon class="w-3 h-3 text-[var(--success)]" />
+                  <span>Unlisted link</span>
+                </span>
               </div>
-              <div class="p-6 sm:p-8">
-                <MarkdownRenderer content={DEMO_MARKDOWN} />
+              <div class="p-5 sm:p-7">
+                <MarkdownRenderer
+                  content={DEMO_MARKDOWN}
+                  class="text-[0.95rem] [&_h1]:text-[1.75rem] [&_h1]:mb-3 [&_.art-mermaid-card]:my-4 [&_.art-mermaid-card]:p-3 [&_ul]:mb-0"
+                />
               </div>
             </div>
           </div>
         </div>
       </main>
-
-      <footer class="border-t border-[var(--border)] py-5 text-center text-xs text-[var(--text-muted)]">
-        Pushdoc · Cloudflare Workers + D1 + R2 · Solid 2 + Pele
-      </footer>
     </div>
   );
 }
