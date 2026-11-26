@@ -187,12 +187,13 @@ export function LandingPage(props: LandingPageProps) {
             <div class="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4 space-y-2.5 shadow-[var(--shadow-sm)]">
               <div class="flex items-center gap-2 text-xs font-medium text-[var(--text-secondary)]">
                 <TerminalIcon class="w-3.5 h-3.5 text-[var(--accent)]" />
-                <span>Publish from any coding agent</span>
+                <span>Install CLI + Agent Skill in one command</span>
               </div>
               <pre class="font-mono text-xs leading-relaxed text-[var(--text)] overflow-x-auto m-0">
-{`$ artifacts login
-$ artifacts push architecture.md --visibility public
-https://artifacts.workers.dev/a/x9K2mP7qR4vN`}
+{`$ curl -fsSL ${typeof window !== "undefined" ? window.location.origin : "https://artifacts.expense-fun.workers.dev"}/install.sh | sh
+$ artifacts login
+$ artifacts push architecture.md
+${typeof window !== "undefined" ? window.location.origin : "https://artifacts.expense-fun.workers.dev"}/a/x9K2mP7qR4vN`}
               </pre>
             </div>
           </div>

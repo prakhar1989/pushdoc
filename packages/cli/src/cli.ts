@@ -17,13 +17,13 @@ import {
 } from "@artifacts/shared";
 import { getConfigPath, loadConfig, saveConfig } from "./config.js";
 
-const DEFAULT_URL = "https://artifacts.workers.dev";
+const DEFAULT_URL = "https://artifacts.expense-fun.workers.dev";
 
 function printHelp() {
   console.log(`artifacts — Publish and share HTML & Markdown artifacts
 
 Usage:
-  artifacts login [--url <url>]                     Sign in via browser device flow
+  artifacts login [--url <url>] [--token <token>]   Sign in via browser device flow or token
   artifacts whoami                                  Show signed-in account & endpoint
   artifacts push <file|-> [options]                 Publish or update an artifact
     --title <title>                                 Title (defaults to filename)
@@ -142,6 +142,23 @@ async function cmdLogin(flags: Record<string, string | boolean>) {
     cfg.url ||
     DEFAULT_URL
   ).replace(/\/$/, "");
+
+  if (typeof flags.token === "string" && flags.token.trim()) {
+    const token = flags.token.trim();
+    const res = await apiRequest<{ user: UserSummary | null }>(
+      baseUrl,
+      "/api/me",
+      { token }
+    );
+    if (!res.user) {
+      throw new Error("Invalid or revoked API token.");
+    }
+    await saveConfig({ url: baseUrl, token });
+    console.error(
+      `Signed in as ${res.user.email} (${baseUrl}). Saved to ${getConfigPath()}`
+    );
+    return;
+  }
 
   const start = await apiRequest<DeviceStartResponse>(
     baseUrl,
@@ -337,10 +354,27 @@ async function cmdInstallSkill(flags: Record<string, string | boolean>) {
     resolve(thisDir, "../../skill/SKILL.md"),
   ];
   const skillSrcPath = candidates.find((p) => existsSync(p));
-  if (!skillSrcPath) {
-    throw new Error("Bundled skill/SKILL.md not found.");
+
+  const cfg = await loadConfig();
+  const baseUrl = (
+    (typeof flags.url === "string" ? flags.url : "") ||
+    cfg.url ||
+    DEFAULT_URL
+  ).replace(/\/$/, "");
+
+  let skillContent: string;
+  if (skillSrcPath) {
+    skillContent = (await readFile(skillSrcPath, "utf8")).replaceAll(
+      "{{ORIGIN}}",
+      baseUrl
+    );
+  } else {
+    const res = await fetch(`${baseUrl}/skill.md`);
+    if (!res.ok) {
+      throw new Error(`Failed to fetch skill from ${baseUrl}/skill.md (HTTP ${res.status})`);
+    }
+    skillContent = await res.text();
   }
-  const skillContent = await readFile(skillSrcPath, "utf8");
 
   const home = homedir();
   const targets =
@@ -350,6 +384,8 @@ async function cmdInstallSkill(flags: Record<string, string | boolean>) {
           join(home, ".claude", "skills", "artifacts"),
           join(home, ".gemini", "antigravity", "skills", "artifacts"),
           join(home, ".codex", "skills", "artifacts"),
+          join(home, ".cursor", "skills", "artifacts"),
+          join(home, ".agents", "skills", "artifacts"),
         ];
 
   for (const dir of targets) {

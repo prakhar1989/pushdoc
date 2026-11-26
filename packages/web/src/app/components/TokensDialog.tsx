@@ -10,6 +10,7 @@ import {
 import { formatRelativeTime, type ApiTokenSummary } from "@artifacts/shared";
 import { api } from "../lib/api.js";
 import { notify } from "../lib/toast.js";
+import { AgentOnboardingCard } from "./AgentOnboardingCard.js";
 import { CheckIcon, CloseIcon, CopyIcon, TrashIcon } from "./Icons.js";
 
 export interface TokensDialogProps {
@@ -78,19 +79,9 @@ function TokensDialogBody() {
     setTimeout(() => setCopiedToken(false), 1800);
   }
 
-  const origin =
-    typeof window !== "undefined" ? window.location.origin : "https://artifacts.workers.dev";
-
   return (
     <div class="space-y-5 mt-4">
-      <div class="rounded-lg border border-[var(--border)] bg-[var(--bg-subtle)] p-3.5 text-xs space-y-2">
-        <div class="font-medium text-[var(--text)]">Quick CLI & Agent Setup</div>
-        <pre class="font-mono text-[11.5px] leading-relaxed overflow-x-auto text-[var(--text-secondary)] m-0">
-{`artifacts login --url ${origin}
-artifacts install-skill
-artifacts push design.md --title "Architecture RFC"`}
-        </pre>
-      </div>
+      <AgentOnboardingCard compact onTokenMinted={() => void refresh()} />
 
       <form class="flex gap-2" onSubmit={(e) => void handleCreate(e)}>
         <input

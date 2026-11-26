@@ -1,0 +1,182 @@
+import { Show, createSignal } from "solid-js";
+import { api } from "../lib/api.js";
+import { notify } from "../lib/toast.js";
+import { CheckIcon, CloseIcon, CopyIcon, TerminalIcon } from "./Icons.js";
+
+export interface AgentOnboardingCardProps {
+  compact?: boolean;
+  onDismiss?: () => void;
+  onTokenMinted?: () => void;
+}
+
+export function buildAgentDevicePrompt(origin: string): string {
+  return `Set up the Artifacts CLI and skill so you can publish HTML prototypes and Markdown docs for me:
+1. Run: curl -fsSL ${origin}/install.sh | sh
+2. Run: ~/.local/bin/artifacts login --url ${origin}
+3. Share the verification URL and code it prints so I can approve it in my browser, then verify with ~/.local/bin/artifacts whoami.`;
+}
+
+export function buildAgentInstantPrompt(origin: string, token: string): string {
+  return `Set up the Artifacts CLI and skill and connect my account so you can publish HTML and Markdown artifacts for me:
+curl -fsSL ${origin}/install.sh | sh && ~/.local/bin/artifacts login --url ${origin} --token ${token} && ~/.local/bin/artifacts whoami`;
+}
+
+export function AgentOnboardingCard(props: AgentOnboardingCardProps) {
+  const [copiedMode, setCopiedMode] = createSignal<"device" | "instant" | "curl" | null>(null);
+  const [minting, setMinting] = createSignal(false);
+
+  const origin =
+    typeof window !== "undefined"
+      ? window.location.origin
+      : "https://artifacts.expense-fun.workers.dev";
+
+  const curlCmd = `curl -fsSL ${origin}/install.sh | sh`;
+  const devicePrompt = buildAgentDevicePrompt(origin);
+
+  function markCopied(mode: "device" | "instant" | "curl") {
+    setCopiedMode(mode);
+    setTimeout(() => {
+      if (copiedMode() === mode) setCopiedMode(null);
+    }, 2000);
+  }
+
+  async function handleCopyDevicePrompt() {
+    try {
+      await navigator.clipboard.writeText(devicePrompt);
+      markCopied("device");
+      notify("Agent setup prompt copied", "Paste into Antigravity, Claude Code, Codex, or Cursor");
+    } catch {
+      notify("Failed to copy prompt");
+    }
+  }
+
+  async function handleCopyInstantPrompt() {
+    setMinting(true);
+    try {
+      const stamp = new Date().toISOString().slice(0, 10);
+      const created = await api.createToken(`Coding Agent (${stamp})`);
+      const prompt = buildAgentInstantPrompt(origin, created.token);
+      await navigator.clipboard.writeText(prompt);
+      markCopied("instant");
+      props.onTokenMinted?.();
+      notify(
+        "1-click setup prompt copied",
+        `Minted token "${created.name}" — paste into your agent to connect immediately`
+      );
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "Failed to generate instant prompt");
+    } finally {
+      setMinting(false);
+    }
+  }
+
+  async function handleCopyCurl() {
+    try {
+      await navigator.clipboard.writeText(curlCmd);
+      markCopied("curl");
+      notify("Install command copied");
+    } catch {
+      notify("Failed to copy command");
+    }
+  }
+
+  return (
+    <div class="rounded-xl border border-[var(--border)] bg-[var(--surface)] shadow-[var(--shadow-sm)] overflow-hidden">
+      <div class="flex items-start justify-between gap-3 px-4 py-3.5 border-b border-[var(--border)] bg-[var(--bg-subtle)]/60">
+        <div class="flex items-start gap-2.5 min-w-0">
+          <div class="w-7 h-7 rounded-lg bg-[var(--accent-soft)] text-[var(--accent)] flex items-center justify-center shrink-0 mt-0.5">
+            <TerminalIcon class="w-3.5 h-3.5" />
+          </div>
+          <div class="min-w-0">
+            <div class="text-sm font-semibold tracking-tight text-[var(--text)]">
+              Connect your coding agent
+            </div>
+            <p class="text-xs text-[var(--text-secondary)] mt-0.5">
+              Installs the <code class="font-mono text-[11px]">artifacts</code> CLI and{" "}
+              <code class="font-mono text-[11px]">SKILL.md</code> for Antigravity, Claude Code, Codex, and Cursor.
+            </p>
+          </div>
+        </div>
+
+        <Show when={props.onDismiss}>
+          <button
+            type="button"
+            class="art-btn art-btn-ghost art-btn-sm shrink-0"
+            aria-label="Dismiss agent onboarding card"
+            onClick={() => props.onDismiss?.()}
+          >
+            <CloseIcon class="w-3.5 h-3.5" />
+          </button>
+        </Show>
+      </div>
+
+      <div class="p-4 space-y-3">
+        <pre class="font-mono text-[11.5px] leading-relaxed text-[var(--text-secondary)] bg-[var(--bg-subtle)] border border-[var(--border)] rounded-lg p-3 overflow-x-auto m-0 whitespace-pre-wrap">
+          {devicePrompt}
+        </pre>
+
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              class="art-btn art-btn-primary art-btn-sm"
+              onClick={() => void handleCopyDevicePrompt()}
+            >
+              {copiedMode() === "device" ? <CheckIcon /> : <CopyIcon />}
+              <span>
+                {copiedMode() === "device" ? "Prompt copied" : "Copy agent prompt"}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              class="art-btn art-btn-sm"
+              disabled={minting()}
+              title="Mints a new personal API token and copies a single non-interactive setup command"
+              onClick={() => void handleCopyInstantPrompt()}
+            >
+              {copiedMode() === "instant" ? <CheckIcon /> : <CopyIcon />}
+              <span>
+                {minting()
+                  ? "Minting token..."
+                  : copiedMode() === "instant"
+                    ? "1-click prompt copied"
+                    : "Copy 1-click prompt (with token)"}
+              </span>
+            </button>
+          </div>
+
+          <Show when={!props.compact}>
+            <div class="flex items-center gap-1.5 text-xs text-[var(--text-muted)]">
+              <span class="hidden md:inline">Or run directly:</span>
+              <button
+                type="button"
+                class="inline-flex items-center gap-1.5 font-mono text-[11px] px-2 py-1 rounded-md border border-[var(--border)] bg-[var(--bg-subtle)] text-[var(--text-secondary)] hover:text-[var(--text)] hover:border-[var(--border-strong)] cursor-pointer transition-colors"
+                onClick={() => void handleCopyCurl()}
+              >
+                <span class="truncate max-w-[16rem] sm:max-w-[22rem]">{curlCmd}</span>
+                {copiedMode() === "curl" ? <CheckIcon class="w-3 h-3 shrink-0" /> : <CopyIcon class="w-3 h-3 shrink-0" />}
+              </button>
+            </div>
+          </Show>
+        </div>
+
+        <Show when={props.compact}>
+          <div class="flex items-center justify-between gap-2 pt-1 text-xs">
+            <code class="font-mono text-[11px] text-[var(--text-muted)] truncate">
+              {curlCmd}
+            </code>
+            <button
+              type="button"
+              class="art-btn art-btn-ghost art-btn-sm shrink-0"
+              onClick={() => void handleCopyCurl()}
+            >
+              {copiedMode() === "curl" ? <CheckIcon /> : <CopyIcon />}
+              <span>{copiedMode() === "curl" ? "Copied" : "Copy curl"}</span>
+            </button>
+          </div>
+        </Show>
+      </div>
+    </div>
+  );
+}

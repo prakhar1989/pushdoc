@@ -3,6 +3,7 @@ import { authMiddleware, createAuth, getAuthProviders } from "./api/auth.js";
 import { getAppOrigin, type AppEnv } from "./api/env.js";
 import { artifactsRoutes } from "./api/routes/artifacts.js";
 import { deviceRoutes } from "./api/routes/device.js";
+import { installRoutes } from "./api/routes/install.js";
 import { sandboxRoutes } from "./api/routes/sandbox.js";
 import { tokensRoutes } from "./api/routes/tokens.js";
 
@@ -15,6 +16,9 @@ app.get("/api/health", (c) => {
     providers: getAuthProviders(c.env),
   });
 });
+
+// Self-hosted CLI installer (/install.sh) and Agent Skill (/skill.md)
+app.route("/", installRoutes);
 
 // Cookie-less sandbox route (never parses auth cookies)
 app.route("/raw", sandboxRoutes);

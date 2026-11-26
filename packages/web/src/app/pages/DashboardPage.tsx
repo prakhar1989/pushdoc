@@ -12,6 +12,7 @@ import {
   type ArtifactSummary,
   type UserSummary,
 } from "@artifacts/shared";
+import { AgentOnboardingCard } from "../components/AgentOnboardingCard.js";
 import { ArtifactFormDialog } from "../components/ArtifactFormDialog.js";
 import { Header } from "../components/Header.js";
 import {
@@ -35,6 +36,14 @@ export interface DashboardPageProps {
   onSignOut: () => void;
 }
 
+function readOnboardingDismissed(): boolean {
+  try {
+    return localStorage.getItem("artifacts-onboarding-dismissed") === "1";
+  } catch {
+    return false;
+  }
+}
+
 export function DashboardPage(props: DashboardPageProps) {
   const [artifacts, setArtifacts] = createSignal<ArtifactSummary[]>([]);
   const [loading, setLoading] = createSignal(true);
@@ -44,6 +53,18 @@ export function DashboardPage(props: DashboardPageProps) {
   const [editing, setEditing] = createSignal<ArtifactDetail | null>(null);
   const [tokensOpen, setTokensOpen] = createSignal(false);
   const [copiedId, setCopiedId] = createSignal<string | null>(null);
+  const [onboardingDismissed, setOnboardingDismissed] = createSignal(
+    readOnboardingDismissed()
+  );
+
+  function dismissOnboarding() {
+    setOnboardingDismissed(true);
+    try {
+      localStorage.setItem("artifacts-onboarding-dismissed", "1");
+    } catch {
+      // ignore storage errors
+    }
+  }
 
   async function loadArtifacts() {
     setLoading(true);
@@ -175,6 +196,10 @@ export function DashboardPage(props: DashboardPageProps) {
             </SegmentedControl>
           </div>
         </div>
+
+        <Show when={!onboardingDismissed()}>
+          <AgentOnboardingCard onDismiss={() => dismissOnboarding()} />
+        </Show>
 
         <Show
           when={!loading()}

@@ -11,7 +11,7 @@
   "assets": {
     "binding": "ASSETS",
     "not_found_handling": "single-page-application",
-    "run_worker_first": ["/api/*", "/raw/*", "/a/*"]
+    "run_worker_first": ["/api/*", "/raw/*", "/a/*", "/install.sh", "/skill.md"]
   },
   "d1_databases": [
     {

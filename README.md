@@ -24,11 +24,18 @@ When GitHub/Google OAuth secrets are not configured locally, email/password sign
 
 ## CLI & Agent Skill
 
+Install the CLI and Agent Skill (for Antigravity, Claude Code, Codex, and Cursor) in one command:
+
 ```bash
-pnpm build
-node packages/cli/dist/cli.mjs login --url https://artifacts.<your-subdomain>.workers.dev
-node packages/cli/dist/cli.mjs install-skill
-node packages/cli/dist/cli.mjs push ./PLAN.md --title "Artifacts Plan" --visibility public
+curl -fsSL https://artifacts.expense-fun.workers.dev/install.sh | sh
+artifacts login
+artifacts push ./PLAN.md --title "Artifacts Plan" --visibility public
+```
+
+Or authenticate non-interactively with a personal API token from **CLI & Tokens**:
+
+```bash
+artifacts login --token art_...
 ```
 
 ## Deployment (Cloudflare Workers)

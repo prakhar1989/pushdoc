@@ -5,34 +5,47 @@ description: Publish and share interactive HTML prototypes or Markdown documents
 
 # Artifacts Publishing Skill
 
-Use the `artifacts` CLI to publish self-contained **HTML** apps/prototypes or **Markdown** design docs, RFCs, and reports and immediately return a clean shareable URL to the user.
+Use the `artifacts` CLI to publish self-contained **HTML** prototypes or **Markdown** design docs, RFCs, and reports and immediately return a clean shareable URL to the user.
 
 ## When to Use
 - The user asks to share, publish, or host a Markdown document, report, RFC, or architecture diagram.
 - The user asks to share an interactive HTML prototype, visualization, dashboard, or mini-app.
 - The user asks to update a previously published artifact in-place.
 
-## Workflow
+## Publishing Workflow
 
 1. **Write the content locally** to a `.md` or `.html` file:
-   - For **Markdown**: use standard GFM, fenced code blocks with language tags (highlighted via Shiki), and `mermaid` fenced code blocks (rendered synchronously with theme-aware SVG via Pele).
-   - For **HTML**: produce a self-contained `.html` file (inline CSS/JS or CDN links). Remember it runs inside a sandboxed iframe (`allow-scripts allow-forms allow-popups`).
+   - **Markdown:** Standard GFM, fenced code blocks with language tags (syntax-highlighted via Shiki), and `mermaid` fenced code blocks (rendered synchronously as theme-aware SVG via Pele).
+   - **HTML:** Self-contained `.html` file (inline CSS/JS or CDN links). Runs inside a sandboxed iframe (`allow-scripts allow-forms allow-popups`).
 2. **Publish with `artifacts push`**:
    ```bash
    artifacts push ./report.md --title "Architecture RFC" --visibility public
    ```
    - Prints the shareable URL directly to stdout (e.g. `https://<host>/a/x9K2mP7qR4vN`).
-   - Add `--json` if you need structured metadata including the `id` for future updates.
-   - Use `--visibility private` if the user asks for an owner-only link.
-3. **Iterate in-place** using `--id` so the shareable URL stays stable:
+   - Add `--json` for structured metadata including `id`.
+   - Use `--visibility private` for an owner-only link.
+   - If `artifacts` isn't on `PATH`, run `~/.local/bin/artifacts`.
+3. **Iterate in-place** using `--id` so the URL stays stable:
    ```bash
    artifacts push ./report.md --id x9K2mP7qR4vN
    ```
-4. **Return the URL** clearly to the user.
+4. **Return the URL** directly to the user.
 
-## First-Time Auth
-If `artifacts push` reports `Not logged in`, ask the user to run:
+## First-Time Install & Login
+
+If `artifacts` is not installed yet:
 ```bash
-artifacts login --url <your-artifacts-url>
+curl -fsSL {{ORIGIN}}/install.sh | sh
 ```
-(Or set `ARTIFACTS_URL` and `ARTIFACTS_TOKEN` in their environment.)
+
+If `artifacts push` reports `Not logged in`:
+- Run `artifacts login` and give the printed verification URL + code to the user to approve in their browser (or run `artifacts login --token <token>` if they gave you a personal API token).
+
+## Curl Fallback (without CLI)
+If `ARTIFACTS_TOKEN` is available in an environment without the CLI:
+```bash
+curl -sS -X POST "{{ORIGIN}}/api/artifacts" \
+  -H "Authorization: Bearer $ARTIFACTS_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d "$(jq -n --arg title "Doc" --arg type "markdown" --arg content "$(cat ./report.md)" '{title:$title,type:$type,visibility:"public",content:$content}')"
+```
