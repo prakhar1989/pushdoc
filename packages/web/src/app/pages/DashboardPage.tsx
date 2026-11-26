@@ -1,4 +1,4 @@
-import { For, Show, createMemo, createSignal, onSettled } from "solid-js";
+import { For, Loading, Show, createMemo, createSignal, lazy, onSettled } from "solid-js";
 import {
   SegmentedControl,
   SegmentedControlIndicator,
@@ -6,14 +6,12 @@ import {
 } from "@ui-sdk/solid/segmented-control";
 import { Switch, SwitchThumb } from "@ui-sdk/solid/switch";
 import {
-  formatBytes,
-  formatRelativeTime,
   type ArtifactDetail,
   type ArtifactSummary,
   type UserSummary,
 } from "@artifacts/shared";
+import { formatBytes, formatRelativeTime } from "@artifacts/shared/utils";
 import { AgentOnboardingCard } from "../components/AgentOnboardingCard.js";
-import { ArtifactFormDialog } from "../components/ArtifactFormDialog.js";
 import { Header } from "../components/Header.js";
 import {
   CheckIcon,
@@ -26,10 +24,28 @@ import {
   SearchIcon,
   TrashIcon,
 } from "../components/Icons.js";
-import { TokensDialog } from "../components/TokensDialog.js";
-import { api } from "../lib/api.js";
+import { ApiError, api } from "../lib/api.js";
+import {
+  invalidateArtifact,
+  loadArtifactList,
+  peekArtifactList,
+  prefetchArtifactNavigation,
+  preloadArtifactFormDialog,
+  preloadTokensDialog,
+  setArtifactListCache,
+  whenIdle,
+} from "../lib/data.js";
 import { navigate } from "../lib/router.js";
 import { notify } from "../lib/toast.js";
+
+// Dialogs are only needed on interaction: keep them (and their deps) out of
+// the dashboard's critical path, mount on first open, and warm when idle.
+const ArtifactFormDialog = lazy(() =>
+  preloadArtifactFormDialog().then((m) => ({ default: m.ArtifactFormDialog }))
+);
+const TokensDialog = lazy(() =>
+  preloadTokensDialog().then((m) => ({ default: m.TokensDialog }))
+);
 
 export interface DashboardPageProps {
   user: UserSummary;
@@ -45,13 +61,18 @@ function readOnboardingDismissed(): boolean {
 }
 
 export function DashboardPage(props: DashboardPageProps) {
-  const [artifacts, setArtifacts] = createSignal<ArtifactSummary[]>([]);
-  const [loading, setLoading] = createSignal(true);
+  // Seed from the in-memory cache so back-navigation renders instantly;
+  // loadArtifacts() revalidates in the background.
+  const initialList = peekArtifactList();
+  const [artifacts, setArtifacts] = createSignal<ArtifactSummary[]>(initialList ?? []);
+  const [loading, setLoading] = createSignal(initialList === null);
   const [search, setSearch] = createSignal("");
   const [typeFilter, setTypeFilter] = createSignal<"all" | "markdown" | "html">("all");
   const [formOpen, setFormOpen] = createSignal(false);
+  const [formMounted, setFormMounted] = createSignal(false);
   const [editing, setEditing] = createSignal<ArtifactDetail | null>(null);
   const [tokensOpen, setTokensOpen] = createSignal(false);
+  const [tokensMounted, setTokensMounted] = createSignal(false);
   const [copiedId, setCopiedId] = createSignal<string | null>(null);
   const [onboardingDismissed, setOnboardingDismissed] = createSignal(
     readOnboardingDismissed()
@@ -66,13 +87,34 @@ export function DashboardPage(props: DashboardPageProps) {
     }
   }
 
+  function openForm(detail: ArtifactDetail | null) {
+    setEditing(detail);
+    setFormMounted(true);
+    setFormOpen(true);
+  }
+
+  function openTokens() {
+    setTokensMounted(true);
+    setTokensOpen(true);
+  }
+
+  /** Apply a list mutation to both local state and the shared cache. */
+  function updateArtifacts(fn: (prev: ArtifactSummary[]) => ArtifactSummary[]) {
+    const next = fn(artifacts());
+    setArtifacts(next);
+    setArtifactListCache(next);
+  }
+
   async function loadArtifacts() {
-    setLoading(true);
     try {
-      const res = await api.listArtifacts();
-      setArtifacts(res.artifacts);
-    } catch {
-      notify("Failed to load artifacts");
+      const items = await loadArtifactList();
+      setArtifacts(items);
+    } catch (err) {
+      // 401 means the optimistic (cached) session expired; App will swap to
+      // the landing page once /api/me resolves, so don't toast.
+      if (!(err instanceof ApiError && err.status === 401)) {
+        notify("Failed to load artifacts");
+      }
     } finally {
       setLoading(false);
     }
@@ -80,6 +122,11 @@ export function DashboardPage(props: DashboardPageProps) {
 
   onSettled(() => {
     void loadArtifacts();
+    // Warm the dialog chunks once the list is on screen.
+    return whenIdle(() => {
+      void preloadArtifactFormDialog().catch(() => undefined);
+      void preloadTokensDialog().catch(() => undefined);
+    });
   });
 
   const filtered = createMemo(() => {
@@ -111,7 +158,8 @@ export function DashboardPage(props: DashboardPageProps) {
     const nextVis = nextPublic ? "public" : "private";
     try {
       const updated = await api.updateArtifact(item.id, { visibility: nextVis });
-      setArtifacts((prev) => prev.map((a) => (a.id === item.id ? updated : a)));
+      invalidateArtifact(item.id);
+      updateArtifacts((prev) => prev.map((a) => (a.id === item.id ? updated : a)));
       notify(
         nextVis === "public" ? "Artifact is now unlisted (shareable)" : "Artifact set to private"
       );
@@ -123,8 +171,7 @@ export function DashboardPage(props: DashboardPageProps) {
   async function handleOpenEdit(item: ArtifactSummary) {
     try {
       const detail = await api.getArtifact(item.id, { includeContent: true });
-      setEditing(detail);
-      setFormOpen(true);
+      openForm(detail);
     } catch {
       notify("Failed to load artifact for editing");
     }
@@ -134,7 +181,8 @@ export function DashboardPage(props: DashboardPageProps) {
     if (!window.confirm(`Delete "${item.title}" permanently?`)) return;
     try {
       await api.deleteArtifact(item.id);
-      setArtifacts((prev) => prev.filter((a) => a.id !== item.id));
+      invalidateArtifact(item.id);
+      updateArtifacts((prev) => prev.filter((a) => a.id !== item.id));
       notify("Artifact deleted");
     } catch {
       notify("Failed to delete artifact");
@@ -145,11 +193,8 @@ export function DashboardPage(props: DashboardPageProps) {
     <div class="min-h-dvh flex flex-col">
       <Header
         user={props.user}
-        onNewArtifact={() => {
-          setEditing(null);
-          setFormOpen(true);
-        }}
-        onOpenTokens={() => setTokensOpen(true)}
+        onNewArtifact={() => openForm(null)}
+        onOpenTokens={() => openTokens()}
         onSignOut={() => props.onSignOut()}
       />
 
@@ -231,10 +276,7 @@ export function DashboardPage(props: DashboardPageProps) {
                     <button
                       type="button"
                       class="art-btn art-btn-primary"
-                      onClick={() => {
-                        setEditing(null);
-                        setFormOpen(true);
-                      }}
+                      onClick={() => openForm(null)}
                     >
                       <PlusIcon class="w-4 h-4" />
                       <span>Publish your first artifact</span>
@@ -242,7 +284,7 @@ export function DashboardPage(props: DashboardPageProps) {
                     <button
                       type="button"
                       class="art-btn"
-                      onClick={() => setTokensOpen(true)}
+                      onClick={() => openTokens()}
                     >
                       <span>CLI & Agent setup</span>
                     </button>
@@ -273,6 +315,9 @@ export function DashboardPage(props: DashboardPageProps) {
                         <a
                           href={`/a/${item.id}`}
                           class="font-medium text-[15px] leading-snug text-[var(--text)] hover:text-[var(--accent)] line-clamp-2 sm:truncate transition-colors"
+                          onPointerEnter={() => prefetchArtifactNavigation(item)}
+                          onFocus={() => prefetchArtifactNavigation(item)}
+                          onTouchStart={() => prefetchArtifactNavigation(item)}
                           onClick={(e) => {
                             e.preventDefault();
                             navigate(`/a/${item.id}`);
@@ -351,6 +396,9 @@ export function DashboardPage(props: DashboardPageProps) {
                           href={`/a/${item.id}`}
                           class="art-btn art-btn-ghost art-btn-sm w-9 px-0 sm:w-auto sm:px-[0.65rem]"
                           aria-label={`Open ${item.title}`}
+                          onPointerEnter={() => prefetchArtifactNavigation(item)}
+                          onFocus={() => prefetchArtifactNavigation(item)}
+                          onTouchStart={() => prefetchArtifactNavigation(item)}
                           onClick={(e) => {
                             e.preventDefault();
                             navigate(`/a/${item.id}`);
@@ -377,25 +425,34 @@ export function DashboardPage(props: DashboardPageProps) {
         </Show>
       </main>
 
-      <ArtifactFormDialog
-        open={formOpen()}
-        editing={editing()}
-        onOpenChange={(open) => setFormOpen(open)}
-        onSaved={(saved) => {
-          setArtifacts((prev) => {
-            const exists = prev.some((a) => a.id === saved.id);
-            if (exists) {
-              return prev.map((a) => (a.id === saved.id ? saved : a));
-            }
-            return [saved, ...prev];
-          });
-        }}
-      />
+      <Show when={formMounted()}>
+        <Loading>
+          <ArtifactFormDialog
+            open={formOpen()}
+            editing={editing()}
+            onOpenChange={(open) => setFormOpen(open)}
+            onSaved={(saved) => {
+              invalidateArtifact(saved.id);
+              updateArtifacts((prev) => {
+                const exists = prev.some((a) => a.id === saved.id);
+                if (exists) {
+                  return prev.map((a) => (a.id === saved.id ? saved : a));
+                }
+                return [saved, ...prev];
+              });
+            }}
+          />
+        </Loading>
+      </Show>
 
-      <TokensDialog
-        open={tokensOpen()}
-        onOpenChange={(open) => setTokensOpen(open)}
-      />
+      <Show when={tokensMounted()}>
+        <Loading>
+          <TokensDialog
+            open={tokensOpen()}
+            onOpenChange={(open) => setTokensOpen(open)}
+          />
+        </Loading>
+      </Show>
     </div>
   );
 }

@@ -7,6 +7,7 @@ import {
 } from "@ui-sdk/solid/toast";
 import type { UserSummary } from "@artifacts/shared";
 import { api, type AuthProviders } from "./lib/api.js";
+import { clearDataCaches, loadMe, readCachedUser, writeCachedUser } from "./lib/data.js";
 import { matchArtifactRoute, navigate, useLocation } from "./lib/router.js";
 import { notify, toaster } from "./lib/toast.js";
 
@@ -35,21 +36,31 @@ function AppFallback() {
 
 export function App() {
   const location = useLocation();
-  const [user, setUser] = createSignal<UserSummary | null>(null);
+  // Optimistically render the signed-in view from the last known user so the
+  // dashboard (and its list request) doesn't wait on /api/me. refreshAuth()
+  // corrects this if the session has since expired.
+  const cachedUser = readCachedUser();
+  const [user, setUser] = createSignal<UserSummary | null>(cachedUser);
   const [providers, setProviders] = createSignal<AuthProviders>({
     github: true,
     google: false,
     email: false,
   });
-  const [authReady, setAuthReady] = createSignal(false);
+  const [authReady, setAuthReady] = createSignal(cachedUser !== null);
 
   async function refreshAuth() {
     try {
-      const me = await api.me();
+      const me = await loadMe();
+      const prevId = readCachedUser()?.id ?? null;
+      if ((me.user?.id ?? null) !== prevId) {
+        clearDataCaches();
+      }
+      writeCachedUser(me.user);
       setUser(me.user);
       setProviders(me.providers);
     } catch {
-      setUser(null);
+      // Network failure: keep any optimistic user; API calls will surface errors.
+      if (!readCachedUser()) setUser(null);
     } finally {
       setAuthReady(true);
     }
@@ -61,6 +72,8 @@ export function App() {
 
   async function handleSignOut() {
     await api.signOut();
+    writeCachedUser(null);
+    clearDataCaches();
     setUser(null);
     notify("Signed out");
     navigate("/");

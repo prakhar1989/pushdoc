@@ -1,4 +1,10 @@
 @import "tailwindcss";
+/* Self-hosted variable fonts: bundled into /assets (immutable cache), split by
+   unicode-range so browsers only download the subsets a page uses. */
+@import "@fontsource-variable/instrument-sans/wght.css";
+@import "@fontsource-variable/newsreader/opsz.css";
+@import "@fontsource-variable/newsreader/opsz-italic.css";
+@import "@fontsource-variable/jetbrains-mono/wght.css";
 
 :root {
   --bg: #faf9f5;
@@ -20,9 +26,9 @@
   --shadow-sm: 0 1px 2px rgba(24, 23, 21, 0.05);
   --shadow-md: 0 8px 28px rgba(24, 23, 21, 0.08), 0 1px 3px rgba(24, 23, 21, 0.04);
 
-  --font-sans: "Instrument Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  --font-serif: "Newsreader", Georgia, Cambria, serif;
-  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --font-sans: "Instrument Sans Variable", "Instrument Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-serif: "Newsreader Variable", "Newsreader", Georgia, Cambria, serif;
+  --font-mono: "JetBrains Mono Variable", "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
 
   /* Pele Mermaid diagram theme tokens (light) */
   --pele-bg: transparent;
@@ -33,7 +39,7 @@
   --pele-surface-alt: #e9e6dc;
   --pele-border: #cbc7b9;
   --pele-accent: #1d5fa7;
-  --pele-font: "Instrument Sans", -apple-system, sans-serif;
+  --pele-font: "Instrument Sans Variable", "Instrument Sans", -apple-system, sans-serif;
   --pele-radius: 6px;
 }
 
@@ -66,7 +72,7 @@
   --pele-surface-alt: #2b2a25;
   --pele-border: #424038;
   --pele-accent: #6ea8f7;
-  --pele-font: "Instrument Sans", -apple-system, sans-serif;
+  --pele-font: "Instrument Sans Variable", "Instrument Sans", -apple-system, sans-serif;
   --pele-radius: 6px;
 }
 

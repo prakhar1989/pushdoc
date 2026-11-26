@@ -1,4 +1,4 @@
-import { Loading, Show, createEffect, createSignal, lazy } from "solid-js";
+import { Loading, Show, createEffect, createSignal, lazy, onSettled } from "solid-js";
 import {
   SegmentedControl,
   SegmentedControlIndicator,
@@ -6,12 +6,10 @@ import {
 } from "@ui-sdk/solid/segmented-control";
 import { Switch, SwitchThumb } from "@ui-sdk/solid/switch";
 import {
-  formatBytes,
-  formatRelativeTime,
   type ArtifactDetail,
   type UserSummary,
 } from "@artifacts/shared";
-import { ArtifactFormDialog } from "../components/ArtifactFormDialog.js";
+import { formatBytes, formatRelativeTime } from "@artifacts/shared/utils";
 import {
   ArrowLeftIcon,
   CheckIcon,
@@ -27,6 +25,15 @@ import {
   TrashIcon,
 } from "../components/Icons.js";
 import { ApiError, api, type AuthProviders } from "../lib/api.js";
+import {
+  invalidateArtifact,
+  loadArtifact,
+  peekArtifact,
+  preloadArtifactFormDialog,
+  removeListItem,
+  upsertListItem,
+  whenIdle,
+} from "../lib/data.js";
 import { navigate } from "../lib/router.js";
 import { useTheme } from "../lib/theme.js";
 import { notify } from "../lib/toast.js";
@@ -35,6 +42,10 @@ const MarkdownRenderer = lazy(() =>
   import("../components/MarkdownRenderer.js").then((m) => ({
     default: m.MarkdownRenderer,
   }))
+);
+// Only owners can edit, and only on click: keep the dialog off the critical path.
+const ArtifactFormDialog = lazy(() =>
+  preloadArtifactFormDialog().then((m) => ({ default: m.ArtifactFormDialog }))
 );
 const SourceViewer = lazy(() =>
   import("../components/SourceViewer.js").then((m) => ({
@@ -59,31 +70,70 @@ export function ArtifactViewerPage(props: ArtifactViewerPageProps) {
   const [loadingSource, setLoadingSource] = createSignal(false);
   const [copied, setCopied] = createSignal(false);
   const [editOpen, setEditOpen] = createSignal(false);
+  const [editMounted, setEditMounted] = createSignal(false);
   const [editingDetail, setEditingDetail] = createSignal<ArtifactDetail | null>(null);
 
-  async function fetchArtifact(id: string) {
-    setLoading(true);
-    setError(null);
-    setSourceCode(null);
-    setViewMode("preview");
-    try {
-      const data = await api.getArtifact(id);
-      setArtifact(data);
-      if (data.content !== undefined) {
-        setSourceCode(data.content);
-      }
-      document.title = `${data.title} — Pushdoc`;
-    } catch (err) {
-      if (err instanceof ApiError) {
-        setError({ message: err.message, status: err.status });
-      } else {
-        setError({ message: "Failed to load artifact", status: 500 });
-      }
-      setArtifact(null);
-    } finally {
-      setLoading(false);
+  let cancelIdlePreload: (() => void) | undefined;
+
+  function applyArtifact(data: ArtifactDetail) {
+    setArtifact(data);
+    setSourceCode(data.content !== undefined ? data.content : null);
+    document.title = `${data.title} — Pushdoc`;
+    if (data.isOwner && !cancelIdlePreload) {
+      cancelIdlePreload = whenIdle(() => {
+        void preloadArtifactFormDialog().catch(() => undefined);
+      });
     }
   }
+
+  /**
+   * Stale-while-revalidate: render a cached copy (from a previous visit or a
+   * hover/boot prefetch) immediately, then refresh in the background.
+   */
+  async function fetchArtifact(id: string, options?: { force?: boolean }) {
+    setError(null);
+    setViewMode("preview");
+
+    const cached = options?.force ? null : peekArtifact(id);
+    if (cached) {
+      applyArtifact(cached.data);
+      setLoading(false);
+      if (!cached.stale) return;
+    } else {
+      setLoading(true);
+      setSourceCode(null);
+    }
+
+    try {
+      const data = await loadArtifact(id);
+      if (props.artifactId !== id) return; // navigated away meanwhile
+      const prev = cached?.data;
+      // Avoid needlessly re-rendering (re-highlighting markdown, or reloading
+      // the iframe whose private signed URL changes on every fetch) when
+      // nothing meaningful changed.
+      const changed =
+        !prev ||
+        prev.updatedAt !== data.updatedAt ||
+        prev.title !== data.title ||
+        prev.visibility !== data.visibility;
+      if (changed) applyArtifact(data);
+    } catch (err) {
+      if (props.artifactId !== id) return;
+      const status = err instanceof ApiError ? err.status : 500;
+      // Keep showing a cached copy on transient failures; surface real
+      // access/not-found errors.
+      if (cached && ![401, 403, 404].includes(status)) return;
+      setError({
+        message: err instanceof ApiError ? err.message : "Failed to load artifact",
+        status,
+      });
+      setArtifact(null);
+    } finally {
+      if (props.artifactId === id) setLoading(false);
+    }
+  }
+
+  onSettled(() => () => cancelIdlePreload?.());
 
   createEffect(
     () => props.artifactId,
@@ -125,10 +175,12 @@ export function ArtifactViewerPage(props: ArtifactViewerPageProps) {
     const current = artifact();
     if (!current) return;
     try {
-      await api.updateArtifact(current.id, {
+      const updated = await api.updateArtifact(current.id, {
         visibility: nextPublic ? "public" : "private",
       });
-      await fetchArtifact(current.id);
+      invalidateArtifact(current.id);
+      upsertListItem(updated);
+      await fetchArtifact(current.id, { force: true });
       notify(nextPublic ? "Link is now unlisted & shareable" : "Artifact set to private");
     } catch {
       notify("Failed to change visibility");
@@ -144,6 +196,7 @@ export function ArtifactViewerPage(props: ArtifactViewerPageProps) {
           ? { ...current, content: sourceCode()! }
           : await api.getArtifact(current.id, { includeContent: true });
       setEditingDetail(full);
+      setEditMounted(true);
       setEditOpen(true);
     } catch {
       notify("Failed to load artifact content");
@@ -156,6 +209,8 @@ export function ArtifactViewerPage(props: ArtifactViewerPageProps) {
     if (!window.confirm(`Delete "${current.title}" permanently?`)) return;
     try {
       await api.deleteArtifact(current.id);
+      invalidateArtifact(current.id);
+      removeListItem(current.id);
       notify("Artifact deleted");
       navigate("/");
     } catch {
@@ -531,14 +586,20 @@ export function ArtifactViewerPage(props: ArtifactViewerPageProps) {
         </Show>
       </main>
 
-      <ArtifactFormDialog
-        open={editOpen()}
-        editing={editingDetail()}
-        onOpenChange={(open) => setEditOpen(open)}
-        onSaved={() => {
-          void fetchArtifact(props.artifactId);
-        }}
-      />
+      <Show when={editMounted()}>
+        <Loading>
+          <ArtifactFormDialog
+            open={editOpen()}
+            editing={editingDetail()}
+            onOpenChange={(open) => setEditOpen(open)}
+            onSaved={(saved) => {
+              invalidateArtifact(saved.id);
+              upsertListItem(saved);
+              void fetchArtifact(props.artifactId, { force: true });
+            }}
+          />
+        </Loading>
+      </Show>
     </div>
   );
 }

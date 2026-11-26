@@ -13,12 +13,12 @@ import {
   SegmentedControlItem,
 } from "@ui-sdk/solid/segmented-control";
 import {
-  inferArtifactType,
   type ArtifactDetail,
   type ArtifactSummary,
   type ArtifactType,
   type ArtifactVisibility,
 } from "@artifacts/shared";
+import { inferArtifactType } from "@artifacts/shared/utils";
 import { api } from "../lib/api.js";
 import { notify } from "../lib/toast.js";
 import { CloseIcon } from "./Icons.js";

@@ -11,7 +11,27 @@ export function getAuthProviders(env: Env) {
   return { github, google, email };
 }
 
-export function createAuth(env: Env, origin: string) {
+type AuthInstance = ReturnType<typeof buildAuth>;
+
+// Building a Better Auth instance is non-trivial CPU work, and the Worker `env`
+// object is stable for the lifetime of an isolate, so memoize per (env, origin).
+const authCache = new WeakMap<Env, Map<string, AuthInstance>>();
+
+export function createAuth(env: Env, origin: string): AuthInstance {
+  let byOrigin = authCache.get(env);
+  if (!byOrigin) {
+    byOrigin = new Map();
+    authCache.set(env, byOrigin);
+  }
+  let auth = byOrigin.get(origin);
+  if (!auth) {
+    auth = buildAuth(env, origin);
+    byOrigin.set(origin, auth);
+  }
+  return auth;
+}
+
+function buildAuth(env: Env, origin: string) {
   const providers = getAuthProviders(env);
   const trustedOrigins = new Set<string>([origin]);
   if (env.APP_ORIGIN) {
@@ -49,6 +69,13 @@ export function createAuth(env: Env, origin: string) {
     session: {
       expiresIn: 60 * 60 * 24 * 30, // 30 days
       updateAge: 60 * 60 * 24, // refresh daily
+      // Cache the session in a signed cookie so most requests skip the D1
+      // session/user lookup. Trade-off: a revoked session stays valid for up
+      // to `maxAge` seconds on clients that still hold the cache cookie.
+      cookieCache: {
+        enabled: true,
+        maxAge: 5 * 60,
+      },
     },
   });
 }
@@ -109,13 +136,20 @@ export const authMiddleware: MiddlewareHandler<AppEnv> = async (c, next) => {
 
   // Fallback to Better Auth session cookie
   const cookieHeader = c.req.header("Cookie");
+  let refreshedCookies: string[] = [];
   if (cookieHeader) {
     try {
       const origin = getAppOrigin(c.env, c.req.raw);
       const auth = createAuth(c.env, origin);
-      const session = await auth.api.getSession({
-        headers: c.req.raw.headers,
-      });
+      const { headers: sessionHeaders, response: session } =
+        await auth.api.getSession({
+          headers: c.req.raw.headers,
+          returnHeaders: true,
+        });
+      // getSession re-issues the signed session-cache cookie when it expires
+      // (or clears it when invalid). Forward those so the cookie cache keeps
+      // short-circuiting D1 on subsequent requests.
+      refreshedCookies = sessionHeaders?.getSetCookie?.() ?? [];
       if (session?.user) {
         c.set("user", {
           id: session.user.id,
@@ -130,7 +164,19 @@ export const authMiddleware: MiddlewareHandler<AppEnv> = async (c, next) => {
     }
   }
 
-  return next();
+  await next();
+
+  // Better Auth's own /api/auth/* handler manages cookies itself (e.g. sign-out
+  // clears them) — never append stale session cookies on top of those.
+  if (refreshedCookies.length > 0 && !c.req.path.startsWith("/api/auth/")) {
+    try {
+      for (const cookie of refreshedCookies) {
+        c.res.headers.append("Set-Cookie", cookie);
+      }
+    } catch {
+      // Immutable response headers — skip cookie refresh for this response
+    }
+  }
 };
 
 export const requireAuth: MiddlewareHandler<AppEnv> = async (c, next) => {

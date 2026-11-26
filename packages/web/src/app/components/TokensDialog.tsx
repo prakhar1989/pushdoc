@@ -7,7 +7,8 @@ import {
   DialogDescription,
   DialogTitle,
 } from "@ui-sdk/solid/dialog";
-import { formatRelativeTime, type ApiTokenSummary } from "@artifacts/shared";
+import type { ApiTokenSummary } from "@artifacts/shared";
+import { formatRelativeTime } from "@artifacts/shared/utils";
 import { api } from "../lib/api.js";
 import { notify } from "../lib/toast.js";
 import { AgentOnboardingCard } from "./AgentOnboardingCard.js";
