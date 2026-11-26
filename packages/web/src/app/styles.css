@@ -1,6 +1,4 @@
-@layer ui-sdk;
 @import "tailwindcss";
-@import "@ui-sdk/core/web.css" layer(components);
 
 :root {
   --bg: #faf9f5;
@@ -235,108 +233,129 @@
   }
 }
 
-/* @ui-sdk/solid SegmentedControl styling */
-[data-part="segmented-control"],
-.art-segmented {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  padding: 3px;
-  border-radius: 0.55rem;
-  background: var(--bg-subtle);
-  border: 1px solid var(--border);
-  gap: 2px;
-}
+@layer components {
+  /* @ui-sdk/solid SegmentedControl styling */
+  .art-segmented {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    padding: 3px;
+    border-radius: 0.55rem;
+    background: var(--bg-subtle);
+    border: 1px solid var(--border);
+    gap: 2px;
+    isolation: isolate;
+  }
 
-.art-segmented-indicator {
-  position: absolute;
-  border-radius: 0.4rem;
-  background: var(--surface);
-  box-shadow: var(--shadow-sm);
-  border: 1px solid var(--border);
-  transition: transform 180ms cubic-bezier(0.2, 0.8, 0.2, 1), width 180ms cubic-bezier(0.2, 0.8, 0.2, 1);
-  pointer-events: none;
-}
+  .art-segmented-indicator {
+    position: absolute;
+    top: var(--segmented-control-indicator-top);
+    left: var(--segmented-control-indicator-left);
+    width: var(--segmented-control-indicator-width);
+    height: var(--segmented-control-indicator-height);
+    border-radius: 0.38rem;
+    background: var(--surface);
+    box-shadow: var(--shadow-sm);
+    border: 1px solid var(--border);
+    transition: left 180ms cubic-bezier(0.2, 0.8, 0.2, 1), width 180ms cubic-bezier(0.2, 0.8, 0.2, 1);
+    pointer-events: none;
+  }
 
-.art-segmented-item {
-  position: relative;
-  z-index: 1;
-  padding: 0.3rem 0.7rem;
-  border-radius: 0.4rem;
-  font-size: 0.8rem;
-  font-weight: 500;
-  color: var(--text-secondary);
-  background: transparent;
-  border: none;
-  cursor: pointer;
-  transition: color 140ms ease;
-}
+  .art-segmented-item {
+    position: relative;
+    z-index: 1;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    height: 1.65rem;
+    padding: 0 0.7rem;
+    border-radius: 0.38rem;
+    font-size: 0.78rem;
+    font-weight: 500;
+    color: var(--text-secondary);
+    background: transparent;
+    border: none;
+    cursor: pointer;
+    user-select: none;
+    white-space: nowrap;
+    transition: color 140ms ease;
+  }
 
-.art-segmented-item[data-state="checked"],
-.art-segmented-item[aria-checked="true"] {
-  color: var(--text);
-}
+  .art-segmented-item:hover,
+  .art-segmented-item[data-checked],
+  .art-segmented-item[aria-checked="true"] {
+    color: var(--text);
+  }
 
-/* @ui-sdk/solid Switch styling */
-.art-switch {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  width: 2.25rem;
-  height: 1.25rem;
-  padding: 2px;
-  border-radius: 9999px;
-  border: 1px solid var(--border-strong);
-  background: var(--bg-subtle);
-  cursor: pointer;
-  transition: background-color 150ms ease, border-color 150ms ease;
-}
+  /* @ui-sdk/solid Switch styling */
+  .art-switch {
+    position: relative;
+    display: inline-flex;
+    flex-shrink: 0;
+    align-items: center;
+    width: 2.15rem;
+    height: 1.2rem;
+    padding: 2px;
+    border-radius: 9999px;
+    border: 1px solid var(--border-strong);
+    background: var(--bg-subtle);
+    cursor: pointer;
+    transition: background-color 150ms ease, border-color 150ms ease;
+  }
 
-.art-switch[data-state="checked"],
-.art-switch[aria-checked="true"] {
-  background: var(--accent);
-  border-color: var(--accent);
-}
+  .art-switch[data-checked],
+  .art-switch[aria-checked="true"] {
+    background: var(--accent);
+    border-color: var(--accent);
+  }
 
-.art-switch-thumb {
-  display: block;
-  width: 0.9rem;
-  height: 0.9rem;
-  border-radius: 9999px;
-  background: #ffffff;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2);
-  transition: transform 160ms cubic-bezier(0.2, 0.8, 0.2, 1);
-}
+  .art-switch-thumb {
+    display: block;
+    width: 0.85rem;
+    height: 0.85rem;
+    border-radius: 9999px;
+    background: var(--text-muted);
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
+    transform: translateX(0);
+    transition: transform 160ms cubic-bezier(0.2, 0.8, 0.2, 1), background-color 150ms ease;
+  }
 
-.art-switch[data-state="checked"] .art-switch-thumb,
-.art-switch[aria-checked="true"] .art-switch-thumb {
-  transform: translateX(0.95rem);
-}
+  .art-switch[data-checked] .art-switch-thumb,
+  .art-switch[aria-checked="true"] .art-switch-thumb {
+    background: #ffffff;
+    transform: translateX(0.92rem);
+  }
 
-/* @ui-sdk/solid Dialog styling */
-.art-dialog-backdrop {
-  position: fixed;
-  inset: 0;
-  z-index: 50;
-  background: rgba(17, 17, 16, 0.45);
-  backdrop-filter: blur(4px);
-}
+  /* @ui-sdk/solid Dialog styling */
+  .art-dialog-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 50;
+    background: rgba(17, 17, 16, 0.5);
+    backdrop-filter: blur(4px);
+  }
 
-.art-dialog-content {
-  position: fixed;
-  top: 50%;
-  left: 50%;
-  transform: translate(-50%, -50%);
-  z-index: 51;
-  width: min(92vw, 40rem);
-  max-height: 88vh;
-  overflow-y: auto;
-  border-radius: 0.9rem;
-  border: 1px solid var(--border);
-  background: var(--surface);
-  color: var(--text);
-  box-shadow: var(--shadow-md);
-  padding: 1.5rem;
+  .art-dialog-backdrop[hidden],
+  .art-dialog-content[hidden] {
+    display: none;
+  }
+
+  .art-dialog-content {
+    position: fixed;
+    top: 50%;
+    left: 50%;
+    transform: translate(-50%, -50%);
+    z-index: 51;
+    width: min(92vw, 40rem);
+    max-height: 88vh;
+    overflow-y: auto;
+    border-radius: 0.9rem;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--text);
+    box-shadow: var(--shadow-md);
+    padding: 1.5rem;
+  }
 }
 
 /* @ui-sdk/solid Toast Region */

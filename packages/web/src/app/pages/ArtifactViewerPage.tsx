@@ -183,14 +183,16 @@ export function ArtifactViewerPage(props: ArtifactViewerPageProps) {
                     {a().type === "html" ? "HTML" : "MD"}
                   </span>
                   <h1 class="text-sm font-semibold truncate">{a().title}</h1>
-                  <span class="hidden md:inline-flex items-center gap-1 text-xs text-[var(--text-muted)] shrink-0">
-                    {a().visibility === "public" ? (
-                      <GlobeIcon class="w-3 h-3" />
-                    ) : (
-                      <LockIcon class="w-3 h-3" />
-                    )}
-                    <span>{a().visibility === "public" ? "Unlisted" : "Private"}</span>
-                  </span>
+                  <Show when={!a().isOwner}>
+                    <span class="hidden md:inline-flex items-center gap-1 text-xs text-[var(--text-muted)] shrink-0">
+                      {a().visibility === "public" ? (
+                        <GlobeIcon class="w-3 h-3" />
+                      ) : (
+                        <LockIcon class="w-3 h-3" />
+                      )}
+                      <span>{a().visibility === "public" ? "Unlisted" : "Private"}</span>
+                    </span>
+                  </Show>
                 </div>
               )}
             </Show>
@@ -244,7 +246,17 @@ export function ArtifactViewerPage(props: ArtifactViewerPageProps) {
                   </Show>
 
                   <Show when={a().isOwner}>
-                    <label class="hidden sm:inline-flex items-center gap-1.5 text-xs text-[var(--text-secondary)] cursor-pointer select-none px-1">
+                    <label
+                      class="hidden sm:inline-flex items-center gap-2 text-xs text-[var(--text-secondary)] cursor-pointer select-none px-1.5"
+                      title={
+                        a().visibility === "public"
+                          ? "Anyone with the unlisted link can view"
+                          : "Only you can view"
+                      }
+                    >
+                      <span class="hidden md:inline">
+                        {a().visibility === "public" ? "Unlisted" : "Private"}
+                      </span>
                       <Switch
                         class="art-switch"
                         checked={a().visibility === "public"}
