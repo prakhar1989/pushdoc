@@ -38,8 +38,15 @@ If `pushdoc` is not installed yet:
 curl -fsSL {{ORIGIN}}/install.sh | sh
 ```
 
-If `pushdoc push` reports `Not logged in`:
-- Run `pushdoc login` and give the printed verification URL + code to the user to approve in their browser (or run `pushdoc login --token <token>` if they gave you a personal API token).
+If `pushdoc push` reports `Not logged in`, sign in without blocking your shell:
+1. Run `pushdoc login --no-wait` — it prints a verification URL + code and exits immediately.
+2. Show the URL and code to the user verbatim and ask them to approve it in their browser.
+3. Run `pushdoc login --wait --timeout 90`. Exit code `2` means still pending — re-run it. If it reports expired, restart at step 1.
+4. Confirm with `pushdoc whoami`.
+
+No browser available (cloud/sandboxed agent)? Ask the user for a personal API token from **CLI & Tokens** at {{ORIGIN}} and run `pushdoc login --token <token>`, or use the `PUSHDOC_TOKEN` env var. Never echo the token.
+
+Full onboarding guide: {{ORIGIN}}/llms.txt
 
 ## Curl Fallback (without CLI)
 If `PUSHDOC_TOKEN` is available in an environment without the CLI:

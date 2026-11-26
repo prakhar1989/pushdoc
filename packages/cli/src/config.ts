@@ -1,4 +1,4 @@
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -59,4 +59,38 @@ export async function saveConfig(cfg: PushdocConfig): Promise<void> {
     ) + "\n",
     { mode: 0o600 }
   );
+}
+
+export interface PendingLogin {
+  url: string;
+  deviceCode: string;
+  userCode: string;
+  verificationUrl: string;
+  expiresAt: number;
+  interval: number;
+}
+
+export function getPendingLoginPath(): string {
+  return join(getConfigBase(), "pushdoc", "pending-login.json");
+}
+
+export async function savePendingLogin(pending: PendingLogin): Promise<void> {
+  const path = getPendingLoginPath();
+  await mkdir(dirname(path), { recursive: true, mode: 0o700 });
+  await writeFile(path, JSON.stringify(pending, null, 2) + "\n", {
+    mode: 0o600,
+  });
+}
+
+export async function loadPendingLogin(): Promise<PendingLogin | null> {
+  try {
+    const raw = await readFile(getPendingLoginPath(), "utf8");
+    return JSON.parse(raw) as PendingLogin;
+  } catch {
+    return null;
+  }
+}
+
+export async function clearPendingLogin(): Promise<void> {
+  await rm(getPendingLoginPath(), { force: true });
 }

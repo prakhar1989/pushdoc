@@ -139,7 +139,7 @@ function TokensDialogBody() {
             when={tokens().length > 0}
             fallback={
               <div class="text-xs text-[var(--text-muted)] py-5 text-center border border-dashed border-[var(--border)] rounded-lg">
-                No API tokens yet. Run <code class="font-mono">artifacts login</code> or create one above.
+                No API tokens yet. Run <code class="font-mono">pushdoc login</code> or create one above.
               </div>
             }
           >

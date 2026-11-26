@@ -1,5 +1,7 @@
 import { Hono } from "hono";
+import onboardingTemplate from "../../../../cli/skill/ONBOARDING.md?raw";
 import skillTemplate from "../../../../cli/skill/SKILL.md?raw";
+import { AGENT_DOC_PATHS, prefersMarkdown, renderTemplate } from "../agent-docs.js";
 import { getAppOrigin, type AppEnv } from "../env.js";
 
 function buildInstallScript(origin: string): string {
@@ -85,9 +87,49 @@ installRoutes.get("/install.sh", (c) => {
 
 installRoutes.get("/skill.md", (c) => {
   const origin = getAppOrigin(c.env, c.req.raw);
-  const rendered = skillTemplate.replaceAll("{{ORIGIN}}", origin);
+  const rendered = renderTemplate(skillTemplate, origin);
   return c.text(rendered, 200, {
     "Content-Type": "text/markdown; charset=utf-8",
     "Cache-Control": "public, max-age=300",
   });
 });
+
+function onboardingResponse(origin: string): Response {
+  return new Response(renderTemplate(onboardingTemplate, origin), {
+    status: 200,
+    headers: {
+      "Content-Type": "text/markdown; charset=utf-8",
+      "Cache-Control": "public, max-age=300",
+      Vary: "Accept",
+    },
+  });
+}
+
+// Agent-readable onboarding instructions at the paths agents commonly probe
+for (const path of AGENT_DOC_PATHS) {
+  installRoutes.get(path, (c) =>
+    onboardingResponse(getAppOrigin(c.env, c.req.raw))
+  );
+}
+
+// Coding agents fetch "/" without running JS: give them Markdown, browsers get the SPA
+installRoutes.get("/", async (c) => {
+  const origin = getAppOrigin(c.env, c.req.raw);
+  if (prefersMarkdown(c.req.header("Accept"))) {
+    return onboardingResponse(origin);
+  }
+  const assetRes = await c.env.ASSETS.fetch(c.req.raw);
+  const res = new Response(assetRes.body, assetRes);
+  res.headers.append("Vary", "Accept");
+  res.headers.append(
+    "Link",
+    `<${origin}/llms.txt>; rel="alternate"; type="text/markdown"`
+  );
+  return res;
+});
+
+// Don't let the SPA fallback answer discovery probes with a misleading 200
+installRoutes.all("/.well-known/*", (c) =>
+  c.text("Not Found", 404, { "Cache-Control": "public, max-age=300" })
+);
+

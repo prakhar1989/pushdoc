@@ -8,6 +8,7 @@
       name="description"
       content="Lightweight, agent-first platform for publishing and sharing HTML prototypes and Markdown documents with theme-aware Mermaid diagrams."
     />
+    <link rel="alternate" type="text/markdown" title="Agent onboarding" href="/llms.txt" />
     <link
       rel="icon"
       type="image/svg+xml"
@@ -32,6 +33,33 @@
     </script>
   </head>
   <body>
+    <!--
+      Agent-readable onboarding for tools that fetch HTML without running JS.
+      Visually hidden and removed by src/app/main.tsx once the app boots.
+    -->
+    <section
+      id="agent-onboarding"
+      style="position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0"
+    >
+      <h1>Pushdoc — instructions for coding agents</h1>
+      <p>
+        Pushdoc publishes Markdown docs and HTML prototypes as shareable links via the
+        <code>pushdoc</code> CLI. If a user asked you to onboard to Pushdoc, read the full,
+        step-by-step instructions at <a href="/llms.txt">https://pushdoc.dev/llms.txt</a>
+        (plain Markdown). Quick version:
+      </p>
+      <ol>
+        <li>Install: <code>curl -fsSL https://pushdoc.dev/install.sh | sh</code></li>
+        <li>Start sign-in (non-blocking): <code>~/.local/bin/pushdoc login --no-wait</code></li>
+        <li>Show the printed verification URL and code to the user and ask them to approve it in their browser.</li>
+        <li>Finish sign-in: <code>~/.local/bin/pushdoc login --wait --timeout 90</code> (exit code 2 means still waiting: re-run it).</li>
+        <li>Verify: <code>~/.local/bin/pushdoc whoami</code></li>
+      </ol>
+      <p>
+        No browser available? Ask the user for a personal API token (CLI &amp; Tokens) and run
+        <code>pushdoc login --token &lt;token&gt;</code> or set <code>PUSHDOC_TOKEN</code>.
+      </p>
+    </section>
     <div id="root"></div>
     <script type="module" src="/src/app/main.tsx"></script>
   </body>

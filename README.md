@@ -26,12 +26,21 @@ When GitHub/Google OAuth secrets are not configured locally, email/password sign
 
 ## CLI & Agent Skill
 
+The fastest path: tell any coding agent (Claude Code, Codex, Copilot, Cursor, Antigravity) **"Onboard me to pushdoc.dev"**. Agents fetching `https://pushdoc.dev/` (or `/llms.txt`, `/AGENTS.md`) get Markdown onboarding instructions instead of the SPA shell, and walk you through a single browser approval.
+
 Install the CLI and Agent Skill (for Antigravity, Claude Code, Codex, and Cursor) in one command:
 
 ```bash
 curl -fsSL https://pushdoc.dev/install.sh | sh
 pushdoc login
 pushdoc push ./PLAN.md --title "Pushdoc Plan" --visibility public
+```
+
+Agents should use the non-blocking login so the URL/code reaches the user before any shell timeout:
+
+```bash
+pushdoc login --no-wait            # prints verification URL + code, exits
+pushdoc login --wait --timeout 90  # exit 0 = signed in, exit 2 = still pending (re-run)
 ```
 
 Or authenticate non-interactively with a personal API token from **CLI & Tokens**:

@@ -42,13 +42,13 @@ export function LandingPage(props: LandingPageProps) {
 
   const origin =
     typeof window !== "undefined" ? window.location.origin : "https://pushdoc.dev";
-  const installCmd = `curl -fsSL ${origin}/install.sh | sh`;
+  const agentPrompt = `Onboard me to Pushdoc: follow ${origin}/llms.txt`;
 
   async function handleCopyInstall() {
     try {
-      await navigator.clipboard.writeText(installCmd);
+      await navigator.clipboard.writeText(agentPrompt);
       setCopiedInstall(true);
-      notify("Install command copied");
+      notify("Agent prompt copied", "Paste it into your coding agent");
       setTimeout(() => setCopiedInstall(false), 1800);
     } catch {
       notify("Failed to copy command");
@@ -230,22 +230,27 @@ export function LandingPage(props: LandingPageProps) {
               </li>
             </ul>
 
-            {/* One-line CLI install */}
-            <div class="flex items-center justify-between gap-2 rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3.5 py-2.5 shadow-[var(--shadow-sm)]">
-              <div class="flex items-center gap-2 min-w-0">
-                <TerminalIcon class="w-3.5 h-3.5 text-[var(--accent)] shrink-0" />
-                <code class="font-mono text-[11.5px] text-[var(--text-secondary)] truncate">
-                  {installCmd}
-                </code>
+            {/* One-line agent onboarding prompt */}
+            <div class="flex flex-col gap-1.5">
+              <div class="text-xs font-medium text-[var(--text-muted)]">
+                Paste into Claude Code, Codex, Copilot, Cursor, or Antigravity:
               </div>
-              <button
-                type="button"
-                class="art-btn art-btn-ghost art-btn-sm shrink-0"
-                onClick={() => void handleCopyInstall()}
-              >
-                {copiedInstall() ? <CheckIcon /> : <CopyIcon />}
-                <span>{copiedInstall() ? "Copied" : "Copy"}</span>
-              </button>
+              <div class="flex items-center justify-between gap-2 rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3.5 py-2.5 shadow-[var(--shadow-sm)]">
+                <div class="flex items-center gap-2 min-w-0">
+                  <TerminalIcon class="w-3.5 h-3.5 text-[var(--accent)] shrink-0" />
+                  <code class="font-mono text-[11.5px] text-[var(--text-secondary)] truncate">
+                    {agentPrompt}
+                  </code>
+                </div>
+                <button
+                  type="button"
+                  class="art-btn art-btn-ghost art-btn-sm shrink-0"
+                  onClick={() => void handleCopyInstall()}
+                >
+                  {copiedInstall() ? <CheckIcon /> : <CopyIcon />}
+                  <span>{copiedInstall() ? "Copied" : "Copy"}</span>
+                </button>
+              </div>
             </div>
           </div>
 

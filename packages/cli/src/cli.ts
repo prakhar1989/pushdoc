@@ -15,7 +15,15 @@ import {
   type DeviceStartResponse,
   type UserSummary,
 } from "@artifacts/shared";
-import { getConfigPath, loadConfig, saveConfig } from "./config.js";
+import {
+  clearPendingLogin,
+  getConfigPath,
+  loadConfig,
+  loadPendingLogin,
+  savePendingLogin,
+  saveConfig,
+  type PendingLogin,
+} from "./config.js";
 
 const DEFAULT_URL = "https://pushdoc.dev";
 
@@ -24,6 +32,9 @@ function printHelp() {
 
 Usage:
   pushdoc login [--url <url>] [--token <token>]     Sign in via browser device flow or token
+    --no-wait                                       Print verification URL + code and exit (for agents)
+    --wait [--timeout <sec>]                        Finish a --no-wait login (exit 2 = still pending)
+    --no-browser                                    Don't try to open a browser
   pushdoc whoami                                    Show signed-in account & endpoint
   pushdoc push <file|-> [options]                   Publish or update a doc
     --title <title>                                 Title (defaults to filename)
@@ -39,6 +50,8 @@ Environment variables:
   PUSHDOC_URL                                       Override API base URL
   PUSHDOC_TOKEN                                     Override Bearer API token`);
 }
+
+const BOOLEAN_FLAGS = new Set(["json", "help", "wait", "no-wait", "no-browser"]);
 
 function parseFlags(args: string[]) {
   const positionals: string[] = [];
@@ -58,8 +71,7 @@ function parseFlags(args: string[]) {
         const key = arg.slice(2);
         const next = args[i + 1];
         if (
-          key === "json" ||
-          key === "help" ||
+          BOOLEAN_FLAGS.has(key) ||
           !next ||
           (next.startsWith("--") && next !== "-")
         ) {
@@ -77,6 +89,14 @@ function parseFlags(args: string[]) {
 }
 
 function tryOpenBrowser(url: string) {
+  // Headless Linux (SSH, containers, cloud agents): nothing to open
+  if (
+    process.platform === "linux" &&
+    !process.env.DISPLAY &&
+    !process.env.WAYLAND_DISPLAY
+  ) {
+    return;
+  }
   const cmd =
     process.platform === "darwin"
       ? "open"
@@ -86,6 +106,8 @@ function tryOpenBrowser(url: string) {
   const args = process.platform === "win32" ? ["/c", "start", "", url] : [url];
   try {
     const child = spawn(cmd, args, { detached: true, stdio: "ignore" });
+    // Missing opener (e.g. no xdg-open) emits async "error"; never crash on it
+    child.on("error", () => {});
     child.unref();
   } catch {
     // User can open URL manually
@@ -125,14 +147,101 @@ async function apiRequest<T>(
 
 async function requireSession(urlOverride?: string) {
   const cfg = await loadConfig();
-  const url = (urlOverride || cfg.url || "").replace(/\/$/, "");
+  const url = (urlOverride || cfg.url || DEFAULT_URL).replace(/\/$/, "");
   const token = cfg.token || "";
-  if (!url || !token) {
+  if (!token) {
     throw new Error(
-      "Not logged in. Run `artifacts login --url <your-artifacts-url>` or set ARTIFACTS_URL & ARTIFACTS_TOKEN."
+      "Not logged in. Run `pushdoc login` (agents: `pushdoc login --no-wait`, then `pushdoc login --wait`) or set PUSHDOC_TOKEN."
     );
   }
   return { url, token };
+}
+
+/** Exit code used by `login --wait --timeout` when approval is still pending. */
+const EXIT_PENDING = 2;
+
+class PendingError extends Error {}
+
+async function startDeviceLogin(baseUrl: string): Promise<PendingLogin> {
+  const start = await apiRequest<DeviceStartResponse>(
+    baseUrl,
+    "/api/auth/device/start",
+    { method: "POST" }
+  );
+  const pending: PendingLogin = {
+    url: baseUrl,
+    deviceCode: start.deviceCode,
+    userCode: start.userCode,
+    verificationUrl: start.verificationUrl,
+    expiresAt: Date.now() + start.expiresIn * 1000,
+    interval: Math.max(start.interval || 2, 2),
+  };
+  await savePendingLogin(pending);
+  return pending;
+}
+
+async function waitForDeviceLogin(
+  pending: PendingLogin,
+  timeoutSec: number | null
+): Promise<void> {
+  const intervalMs = pending.interval * 1000;
+  const deadline =
+    timeoutSec === null
+      ? pending.expiresAt
+      : Math.min(pending.expiresAt, Date.now() + timeoutSec * 1000);
+
+  while (true) {
+    const poll = await apiRequest<DevicePollResponse>(
+      pending.url,
+      "/api/auth/device/poll",
+      { method: "POST", body: { deviceCode: pending.deviceCode } }
+    );
+
+    if (poll.status === "approved") {
+      await saveConfig({ url: pending.url, token: poll.token });
+      await clearPendingLogin();
+      console.log(
+        `Signed in as ${poll.user.email} (${pending.url}). Saved to ${getConfigPath()}`
+      );
+      return;
+    }
+    if (poll.status === "expired") {
+      await clearPendingLogin();
+      throw new Error(
+        "Device login expired. Start again with `pushdoc login --no-wait`."
+      );
+    }
+    if (Date.now() + intervalMs > deadline) break;
+    await new Promise((r) => setTimeout(r, intervalMs));
+  }
+
+  if (Date.now() >= pending.expiresAt) {
+    await clearPendingLogin();
+    throw new Error(
+      "Device login expired. Start again with `pushdoc login --no-wait`."
+    );
+  }
+  throw new PendingError(
+    `Still waiting for approval of code ${pending.userCode} at ${pending.verificationUrl}. Re-run \`pushdoc login --wait\` after approving.`
+  );
+}
+
+function printVerificationInstructions(pending: PendingLogin, toStdout: boolean) {
+  const out = toStdout ? console.log : console.error;
+  out(`\nTo authorize the Pushdoc CLI, open this URL in a browser:\n`);
+  out(`  ${pending.verificationUrl}`);
+  out(`\nVerification code: ${pending.userCode}`);
+  const mins = Math.max(1, Math.round((pending.expiresAt - Date.now()) / 60000));
+  out(`(expires in ~${mins} min)\n`);
+}
+
+function parseTimeout(flags: Record<string, string | boolean>): number | null {
+  if (typeof flags.timeout !== "string") return null;
+  const n = Number(flags.timeout);
+  if (!Number.isFinite(n) || n <= 0) {
+    throw new Error("--timeout must be a positive number of seconds.");
+  }
+  return n;
 }
 
 async function cmdLogin(flags: Record<string, string | boolean>) {
@@ -154,50 +263,66 @@ async function cmdLogin(flags: Record<string, string | boolean>) {
       throw new Error("Invalid or revoked API token.");
     }
     await saveConfig({ url: baseUrl, token });
-    console.error(
+    await clearPendingLogin();
+    console.log(
       `Signed in as ${res.user.email} (${baseUrl}). Saved to ${getConfigPath()}`
     );
     return;
   }
-
-  const start = await apiRequest<DeviceStartResponse>(
-    baseUrl,
-    "/api/auth/device/start",
-    { method: "POST" }
-  );
-
-  console.error(`\nOpen this URL in your browser to authorize Artifacts CLI:\n`);
-  console.error(`  ${start.verificationUrl}`);
-  console.error(`\nVerification code: ${start.userCode}\n`);
-  tryOpenBrowser(start.verificationUrl);
-
-  const deadline = Date.now() + start.expiresIn * 1000;
-  const intervalMs = Math.max(start.interval || 2, 2) * 1000;
-
-  while (Date.now() < deadline) {
-    await new Promise((r) => setTimeout(r, intervalMs));
-    const poll = await apiRequest<DevicePollResponse>(
-      baseUrl,
-      "/api/auth/device/poll",
-      {
-        method: "POST",
-        body: { deviceCode: start.deviceCode },
-      }
-    );
-
-    if (poll.status === "approved") {
-      await saveConfig({ url: baseUrl, token: poll.token });
-      console.error(
-        `Signed in as ${poll.user.email} (${baseUrl}). Saved to ${getConfigPath()}`
-      );
-      return;
-    }
-    if (poll.status === "expired") {
-      throw new Error("Device login expired. Please run `artifacts login` again.");
-    }
+  if (flags.token === true) {
+    throw new Error("Usage: pushdoc login --token <token>");
   }
 
-  throw new Error("Timed out waiting for browser authorization.");
+  const timeoutSec = parseTimeout(flags);
+  const openBrowser = !flags["no-browser"];
+
+  // Step 2 of the agent flow: finish a login started with --no-wait
+  if (flags.wait) {
+    const pending = await loadPendingLogin();
+    if (!pending || pending.expiresAt <= Date.now()) {
+      await clearPendingLogin();
+      throw new Error(
+        "No pending login found (or it expired). Start one with `pushdoc login --no-wait`."
+      );
+    }
+    await waitForDeviceLogin(pending, timeoutSec);
+    return;
+  }
+
+  const pending = await startDeviceLogin(baseUrl);
+
+  // Step 1 of the agent flow: print URL + code and exit immediately
+  if (flags["no-wait"]) {
+    if (flags.json) {
+      console.log(
+        JSON.stringify(
+          {
+            verificationUrl: pending.verificationUrl,
+            userCode: pending.userCode,
+            expiresAt: new Date(pending.expiresAt).toISOString(),
+            next: "pushdoc login --wait",
+          },
+          null,
+          2
+        )
+      );
+    } else {
+      printVerificationInstructions(pending, true);
+      console.log(
+        "Ask the user to open the URL, sign in, and approve the code above.\nThen run: pushdoc login --wait"
+      );
+    }
+    if (openBrowser) tryOpenBrowser(pending.verificationUrl);
+    return;
+  }
+
+  // Interactive (human) flow: print, open browser, and wait in one go
+  printVerificationInstructions(pending, false);
+  console.error(
+    "Waiting for approval... (coding agents: use `pushdoc login --no-wait` then `pushdoc login --wait`)\n"
+  );
+  if (openBrowser) tryOpenBrowser(pending.verificationUrl);
+  await waitForDeviceLogin(pending, timeoutSec);
 }
 
 async function cmdWhoami(flags: Record<string, string | boolean>) {
@@ -208,7 +333,7 @@ async function cmdWhoami(flags: Record<string, string | boolean>) {
     token,
   });
   if (!res.user) {
-    throw new Error("Token is invalid or revoked. Run `artifacts login` again.");
+    throw new Error("Token is invalid or revoked. Run `pushdoc login` again.");
   }
   if (flags.json) {
     console.log(JSON.stringify({ url, user: res.user }, null, 2));
@@ -224,7 +349,7 @@ async function cmdPush(
 ) {
   const fileArg = positionals[0];
   if (!fileArg) {
-    throw new Error("Usage: artifacts push <file|-> [--title ...] [--type html|markdown]");
+    throw new Error("Usage: pushdoc push <file|-> [--title ...] [--type html|markdown]");
   }
 
   const { url, token } = await requireSession(
@@ -314,7 +439,7 @@ async function cmdList(flags: Record<string, string | boolean>) {
   }
 
   if (res.artifacts.length === 0) {
-    console.log("No artifacts yet.");
+    console.log("No docs yet.");
     return;
   }
 
@@ -334,7 +459,7 @@ async function cmdDelete(
 ) {
   const id = positionals[0];
   if (!id) {
-    throw new Error("Usage: artifacts delete <id>");
+    throw new Error("Usage: pushdoc delete <id>");
   }
   const { url, token } = await requireSession(
     typeof flags.url === "string" ? flags.url : undefined
@@ -431,12 +556,12 @@ async function main() {
       await cmdInstallSkill(flags);
       break;
     default:
-      throw new Error(`Unknown command: ${cmd}. Run \`artifacts --help\`.`);
+      throw new Error(`Unknown command: ${cmd}. Run \`pushdoc --help\`.`);
   }
 }
 
 main().catch((err: unknown) => {
   const message = err instanceof Error ? err.message : String(err);
   console.error(`Error: ${message}`);
-  process.exitCode = 1;
+  process.exitCode = err instanceof PendingError ? EXIT_PENDING : 1;
 });

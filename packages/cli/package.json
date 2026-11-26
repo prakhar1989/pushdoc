@@ -4,7 +4,7 @@
   "description": "CLI and Agent Skill for publishing HTML and Markdown artifacts",
   "type": "module",
   "bin": {
-    "artifacts": "./dist/cli.mjs"
+    "pushdoc": "./dist/cli.mjs"
   },
   "files": [
     "dist",
