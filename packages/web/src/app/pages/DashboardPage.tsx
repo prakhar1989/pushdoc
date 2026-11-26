@@ -10,6 +10,19 @@ import {
 } from "solid-js";
 import type { PaneOptions, SashayHandle } from "@vcarl/sashay";
 import {
+  Menu,
+  MenuContent,
+  MenuItem,
+  MenuSeparator,
+  MenuTrigger,
+} from "@ui-sdk/solid/menu";
+import {
+  Popover,
+  PopoverContent,
+  PopoverTitle,
+  PopoverTrigger,
+} from "@ui-sdk/solid/popover";
+import {
   SegmentedControl,
   SegmentedControlIndicator,
   SegmentedControlItem,
@@ -44,18 +57,20 @@ import {
   KeyIcon,
   KeyboardIcon,
   LayersIcon,
+  LayoutColumnsIcon,
   LockIcon,
   LogOutIcon,
   LogoIcon,
-  MaximizeIcon,
-  MinimizeIcon,
   MoonIcon,
+  MoreHorizontalIcon,
   PlusIcon,
   SearchIcon,
   SunIcon,
   TrashIcon,
+  UploadIcon,
 } from "../components/Icons.js";
 import {
+  DesktopOutlineRail,
   MobileOutlineSheet,
   OutlinePopover,
 } from "../components/MarkdownOutline.js";
@@ -116,8 +131,8 @@ type NavSelection =
 
 type MobilePane = "folders" | "list" | "preview";
 
-const DEFAULT_SPLIT: number[] = [0.2, 0.5];
-const READER_SPLIT: number[] = [0, 0.333];
+const DEFAULT_SPLIT: number[] = [1 / 6, 0.4];
+const READER_SPLIT: number[] = [0, 0.25];
 const FULL_WIDTH_SPLIT: number[] = [0, 0];
 const LAYOUT_STORAGE_KEY = "pushdoc-layout";
 
@@ -198,8 +213,8 @@ export function DashboardPage(props: DashboardPageProps) {
   const [mobilePane, setMobilePane] = createSignal<MobilePane>(
     initialQuery.doc ? "preview" : "list"
   );
-  const [mobileMenuOpen, setMobileMenuOpen] = createSignal(false);
   const [mobileShareOpen, setMobileShareOpen] = createSignal(false);
+  const [desktopShareOpen, setDesktopShareOpen] = createSignal(false);
   const [outlineHeadings, setOutlineHeadings] = createSignal<OutlineHeading[]>([]);
   const [previewScrollEl, setPreviewScrollEl] = createSignal<HTMLElement | null>(null);
 
@@ -207,6 +222,7 @@ export function DashboardPage(props: DashboardPageProps) {
     () => selectedId(),
     () => {
       setOutlineHeadings([]);
+      setDesktopShareOpen(false);
     }
   );
 
@@ -226,6 +242,9 @@ export function DashboardPage(props: DashboardPageProps) {
   const [selectedId, setSelectedId] = createSignal<string | null>(
     initialQuery.doc || null
   );
+  const [docUrlSynced, setDocUrlSynced] = createSignal(
+    Boolean(initialQuery.doc)
+  );
   const [selectedDetail, setSelectedDetail] = createSignal<ArtifactDetail | null>(null);
   const [loadingDetail, setLoadingDetail] = createSignal(false);
   const [viewMode, setViewMode] = createSignal<"preview" | "edit" | "source">("preview");
@@ -239,7 +258,6 @@ export function DashboardPage(props: DashboardPageProps) {
   const [loadingSource, setLoadingSource] = createSignal(false);
 
   const [layoutCode, setLayoutCode] = createSignal(initialQuery.layout || "");
-  const [previewClosed, setPreviewClosed] = createSignal(false);
   const [copiedId, setCopiedId] = createSignal<string | null>(null);
   const [cliCopied, setCliCopied] = createSignal(false);
 
@@ -400,16 +418,6 @@ export function DashboardPage(props: DashboardPageProps) {
     return selectedFolder()?.name ?? "All Docs";
   });
 
-  const activeListSubtitle = createMemo(() => {
-    const sel = selection();
-    if (sel.kind === "all") return "All projects & unfiled";
-    if (sel.kind === "unfiled") return "Pushed without --folder";
-    if (sel.kind === "public") return "Shareable unlisted URLs";
-    const f = selectedFolder();
-    if (!f) return "";
-    return f.depth === 1 ? `${f.slug} / all subfolders` : f.path.replace("/", " / ");
-  });
-
   const cliSnippet = createMemo(() => {
     const f = selectedFolder();
     if (f) {
@@ -425,26 +433,23 @@ export function DashboardPage(props: DashboardPageProps) {
     {
       id: "folders",
       title: "Folders",
-      focus: 0.2,
-      minWidth: "11rem",
-      maxWidth: "24rem",
-      bar: { title: "CLI & Agents", height: "14rem" },
+      focus: 0.16,
+      minWidth: "10rem",
+      maxWidth: "18rem",
     },
     {
       id: "list",
       title: "Artifacts",
-      focus: 0.3,
-      minWidth: "14rem",
-      maxWidth: "34rem",
-      bar: { title: "Folder Summary", height: "11rem" },
+      focus: 0.2,
+      minWidth: "13.5rem",
+      maxWidth: "24rem",
     },
     {
       id: "preview",
       title: "Preview",
-      focus: 0.5,
-      minWidth: "18rem",
+      focus: 0.55,
+      minWidth: "22rem",
       opensTo: DEFAULT_SPLIT,
-      bar: { title: "Share & Folder", height: "15rem" },
     },
   ]);
 
@@ -500,7 +505,6 @@ export function DashboardPage(props: DashboardPageProps) {
     const onMediaChange = (e: MediaQueryListEvent) => {
       setIsMobile(e.matches);
       if (!e.matches) {
-        setMobileMenuOpen(false);
         setMobileShareOpen(false);
       }
     };
@@ -516,10 +520,11 @@ export function DashboardPage(props: DashboardPageProps) {
       nextUrlNavMode = "replace";
       setDraftDoc(null);
       setMobileShareOpen(false);
+      setDesktopShareOpen(false);
 
       if (nextDocId) {
+        setDocUrlSynced(true);
         setSelectedId(nextDocId);
-        setPreviewClosed(false);
         if (isMobile()) {
           setMobilePane("preview");
         } else {
@@ -528,6 +533,7 @@ export function DashboardPage(props: DashboardPageProps) {
         return;
       }
 
+      setDocUrlSynced(false);
       const folderParam = params.get("folder");
       if (folderParam) {
         const match = folders().find(
@@ -542,8 +548,6 @@ export function DashboardPage(props: DashboardPageProps) {
 
       if (isMobile()) {
         setMobilePane("list");
-      } else {
-        setSelectedId(null);
       }
     });
 
@@ -647,7 +651,6 @@ export function DashboardPage(props: DashboardPageProps) {
         }
       } else if (key === "n") {
         e.preventDefault();
-        setMobileMenuOpen(false);
         setEditing(null);
         setFormOpen(true);
       }
@@ -711,19 +714,20 @@ export function DashboardPage(props: DashboardPageProps) {
     }
   );
 
-  // Sync the browser URL to clean slash-based /a/:id paths while browsing docs
+  // Sync the browser URL to clean slash-based /a/:id paths when explicitly browsing docs
   createEffect(
     () => ({
       docId: selectedId(),
+      synced: docUrlSynced(),
       folderPath: selectedFolder()?.path ?? null,
-      closed: previewClosed(),
       mobile: isMobile(),
       pane: mobilePane(),
       isDraft: Boolean(draftDoc()),
     }),
-    ({ docId, folderPath, closed, mobile, pane, isDraft }) => {
+    ({ docId, synced, folderPath, mobile, pane, isDraft }) => {
       if (typeof window === "undefined") return;
-      const showDocInUrl = !isDraft && (mobile ? pane === "preview" : !closed);
+      const showDocInUrl =
+        !isDraft && synced && (mobile ? pane === "preview" : true);
       const targetDocId = docId && showDocInUrl ? docId : null;
       if (targetDocId) {
         props.onOwnedIds?.([targetDocId]);
@@ -747,8 +751,7 @@ export function DashboardPage(props: DashboardPageProps) {
     () => ({
       title: selectedSummary()?.title ?? selectedDetail()?.title ?? null,
       showing:
-        !draftDoc() &&
-        (isMobile() ? mobilePane() === "preview" : !previewClosed()),
+        !draftDoc() && (isMobile() ? mobilePane() === "preview" : true),
     }),
     ({ title, showing }) => {
       if (typeof document === "undefined") return;
@@ -771,16 +774,17 @@ export function DashboardPage(props: DashboardPageProps) {
     }
     if (
       item.id !== selectedId() ||
-      previewClosed() ||
+      !docUrlSynced() ||
       (isMobile() && mobilePane() !== "preview")
     ) {
       nextUrlNavMode = "push";
     }
     props.onOwnedIds?.([item.id]);
     setDraftDoc(null);
+    setDocUrlSynced(true);
     setSelectedId(item.id);
-    setPreviewClosed(false);
     setMobileShareOpen(false);
+    setDesktopShareOpen(false);
     if (isMobile()) {
       setMobilePane("preview");
     } else {
@@ -793,15 +797,14 @@ export function DashboardPage(props: DashboardPageProps) {
       await editorHandle?.flushSave();
     }
     const f = selectedFolder();
-    setMobileMenuOpen(false);
     setMobileShareOpen(false);
+    setDesktopShareOpen(false);
     setDraftDoc({
       visibility: "public",
       folderId: f?.id ?? null,
       folderPath: f?.path ?? null,
     });
     setViewMode("edit");
-    setPreviewClosed(false);
     if (isMobile()) {
       setMobilePane("preview");
     } else {
@@ -830,6 +833,7 @@ export function DashboardPage(props: DashboardPageProps) {
     skipNextDetailFetchId = created.id;
     setSelectedDetail(detail);
     setSourceCode(payload.content);
+    setDocUrlSynced(true);
     setSelectedId(created.id);
     setDraftDoc(null);
     setViewMode("edit");
@@ -855,7 +859,14 @@ export function DashboardPage(props: DashboardPageProps) {
   }
 
   function applySplit(fractions: number[]) {
-    setPreviewClosed(false);
+    if (
+      fractions[0] === 0 &&
+      fractions[1] === 0 &&
+      typeof document !== "undefined" &&
+      document.activeElement instanceof HTMLElement
+    ) {
+      document.activeElement.blur();
+    }
     sashayHandle?.reveal("preview");
     sashayHandle?.fit(fractions);
   }
@@ -898,15 +909,14 @@ export function DashboardPage(props: DashboardPageProps) {
     nextUrlNavMode = "push";
     writeStoredLayout("");
     setDraftDoc(null);
+    setDocUrlSynced(false);
     setSelection({ kind: "all" });
     setSearch("");
     setTypeFilter("all");
-    setSelectedId(null);
     setViewMode("preview");
-    setPreviewClosed(false);
     setLayoutCode("");
-    setMobileMenuOpen(false);
     setMobileShareOpen(false);
+    setDesktopShareOpen(false);
     if (isMobile()) {
       setMobilePane("list");
     } else {
@@ -1053,6 +1063,7 @@ export function DashboardPage(props: DashboardPageProps) {
 
   async function handleOpenEdit(item: ArtifactSummary) {
     setMobileShareOpen(false);
+    setDesktopShareOpen(false);
     if (item.type === "markdown") {
       setDraftDoc(null);
       if (selectedId() !== item.id) {
@@ -1075,6 +1086,7 @@ export function DashboardPage(props: DashboardPageProps) {
   async function handleDeleteArtifact(item: ArtifactSummary) {
     if (!window.confirm(`Delete "${item.title}" permanently?`)) return;
     setMobileShareOpen(false);
+    setDesktopShareOpen(false);
     try {
       await api.deleteArtifact(item.id);
       invalidateArtifact(item.id);
@@ -1126,7 +1138,6 @@ export function DashboardPage(props: DashboardPageProps) {
   }
 
   function openNewFolderModal(parentId: string | null) {
-    setMobileMenuOpen(false);
     setFolderDialogParentId(parentId);
     setFolderDialogOpen(true);
   }
@@ -1152,23 +1163,13 @@ export function DashboardPage(props: DashboardPageProps) {
     return subfoldersByParent().get(rootId) ?? [];
   });
 
-  const listStats = createMemo(() => {
-    const list = filteredArtifacts();
-    return {
-      total: list.length,
-      md: list.filter((a) => a.type === "markdown").length,
-      html: list.filter((a) => a.type === "html").length,
-      pub: list.filter((a) => a.visibility === "public").length,
-    };
-  });
-
   // ---------------------------------------------------------------------------
   // Shared pane builders (reused identically by desktop Sashay & mobile drill-down)
   // ---------------------------------------------------------------------------
 
   function renderFoldersTree() {
     return (
-      <div class="flex-1 overflow-y-auto art-thin-scroll p-3 space-y-4">
+      <div class="flex-1 overflow-y-auto art-thin-scroll p-2.5 space-y-3.5">
         {/* Smart Views */}
         <div class="space-y-0.5">
           <div class="px-2 pb-1 text-[10.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
@@ -1178,7 +1179,7 @@ export function DashboardPage(props: DashboardPageProps) {
           <button
             type="button"
             class={[
-              "w-full px-2.5 py-2 md:py-1.5 rounded-md flex items-center justify-between gap-2 text-sm md:text-xs border-0 cursor-pointer text-left transition-colors",
+              "w-full px-2 py-2 md:py-1.5 rounded-md flex items-center justify-between gap-2 text-sm md:text-xs border-0 cursor-pointer text-left transition-colors",
               {
                 "bg-[var(--surface)] text-[var(--text)] font-semibold shadow-[var(--shadow-sm)]":
                   selection().kind === "all",
@@ -1186,13 +1187,13 @@ export function DashboardPage(props: DashboardPageProps) {
                   selection().kind !== "all",
               },
             ]}
-            onClick={() => resetToHome()}
+            onClick={() => selectNav({ kind: "all" })}
           >
             <span class="flex items-center gap-2 truncate">
               <LayersIcon class="w-3.5 h-3.5 opacity-75 shrink-0" />
               <span class="truncate">All Docs</span>
             </span>
-            <span class="font-mono text-[11px] text-[var(--text-muted)]">
+            <span class="font-mono text-[11px] text-[var(--text-muted)] shrink-0">
               {artifacts().length}
             </span>
           </button>
@@ -1200,7 +1201,7 @@ export function DashboardPage(props: DashboardPageProps) {
           <button
             type="button"
             class={[
-              "w-full px-2.5 py-2 md:py-1.5 rounded-md flex items-center justify-between gap-2 text-sm md:text-xs border-0 cursor-pointer text-left transition-colors",
+              "w-full px-2 py-2 md:py-1.5 rounded-md flex items-center justify-between gap-2 text-sm md:text-xs border-0 cursor-pointer text-left transition-colors",
               {
                 "bg-[var(--surface)] text-[var(--text)] font-semibold shadow-[var(--shadow-sm)]":
                   selection().kind === "unfiled",
@@ -1216,9 +1217,9 @@ export function DashboardPage(props: DashboardPageProps) {
             </span>
             <span
               class={[
-                "font-mono text-[11px] px-1.5 py-0.5 rounded",
+                "font-mono text-[11px] shrink-0",
                 {
-                  "bg-[var(--accent-soft)] text-[var(--accent)] font-medium":
+                  "px-1.5 py-0.5 -mr-1 rounded bg-[var(--accent-soft)] text-[var(--accent)] font-medium":
                     unfiledCount() > 0,
                   "text-[var(--text-muted)]": unfiledCount() === 0,
                 },
@@ -1231,7 +1232,7 @@ export function DashboardPage(props: DashboardPageProps) {
           <button
             type="button"
             class={[
-              "w-full px-2.5 py-2 md:py-1.5 rounded-md flex items-center justify-between gap-2 text-sm md:text-xs border-0 cursor-pointer text-left transition-colors",
+              "w-full px-2 py-2 md:py-1.5 rounded-md flex items-center justify-between gap-2 text-sm md:text-xs border-0 cursor-pointer text-left transition-colors",
               {
                 "bg-[var(--surface)] text-[var(--text)] font-semibold shadow-[var(--shadow-sm)]":
                   selection().kind === "public",
@@ -1245,7 +1246,7 @@ export function DashboardPage(props: DashboardPageProps) {
               <GlobeIcon class="w-3.5 h-3.5 text-[var(--success)] shrink-0" />
               <span class="truncate">Unlisted Links</span>
             </span>
-            <span class="font-mono text-[11px] text-[var(--text-muted)]">
+            <span class="font-mono text-[11px] text-[var(--text-muted)] shrink-0">
               {publicCount()}
             </span>
           </button>
@@ -1253,11 +1254,11 @@ export function DashboardPage(props: DashboardPageProps) {
 
         <div class="border-t border-[var(--border)]" />
 
-        {/* Projects & Nested Subfolders (max depth n = 2) */}
+        {/* Projects & Nested Subfolders */}
         <div class="space-y-1">
           <div class="flex items-center justify-between px-2 pb-1">
             <span class="text-[10.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-              Projects · n = 2
+              Projects
             </span>
             <button
               type="button"
@@ -1330,7 +1331,7 @@ export function DashboardPage(props: DashboardPageProps) {
                       <button
                         type="button"
                         class={[
-                          "flex-1 min-w-0 flex items-center gap-2 bg-transparent border-0 p-0 cursor-pointer text-left text-sm md:text-[12.5px]",
+                          "flex-1 min-w-0 flex items-center gap-1.5 bg-transparent border-0 p-0 cursor-pointer text-left text-sm md:text-[12.5px]",
                           {
                             "font-semibold text-[var(--text)]":
                               isProjectSelected(),
@@ -1353,7 +1354,7 @@ export function DashboardPage(props: DashboardPageProps) {
 
                       <button
                         type="button"
-                        class="md:opacity-0 md:group-hover:opacity-100 focus:opacity-100 w-6 h-6 md:w-5 md:h-5 rounded flex items-center justify-center bg-transparent border-0 cursor-pointer text-[var(--text-muted)] hover:text-[var(--text)] transition-opacity"
+                        class="inline-flex md:hidden md:group-hover:inline-flex md:focus-visible:inline-flex w-6 h-6 md:w-4 md:h-4 rounded items-center justify-center bg-transparent border-0 cursor-pointer text-[var(--text-muted)] hover:text-[var(--text)] shrink-0"
                         title={`Add subfolder inside ${project.name}`}
                         aria-label={`Add subfolder inside ${project.name}`}
                         onClick={() => openNewFolderModal(project.id)}
@@ -1363,7 +1364,7 @@ export function DashboardPage(props: DashboardPageProps) {
 
                       <button
                         type="button"
-                        class="md:opacity-0 md:group-hover:opacity-100 focus:opacity-100 w-6 h-6 md:w-5 md:h-5 rounded flex items-center justify-center bg-transparent border-0 cursor-pointer text-[var(--text-muted)] hover:text-[var(--danger)] transition-opacity"
+                        class="inline-flex md:hidden md:group-hover:inline-flex md:focus-visible:inline-flex w-6 h-6 md:w-4 md:h-4 rounded items-center justify-center bg-transparent border-0 cursor-pointer text-[var(--text-muted)] hover:text-[var(--danger)] shrink-0"
                         title={`Delete ${project.name}`}
                         aria-label={`Delete ${project.name}`}
                         onClick={() => void handleDeleteFolder(project)}
@@ -1377,7 +1378,7 @@ export function DashboardPage(props: DashboardPageProps) {
                     </div>
 
                     <Show when={isExpanded() && children().length > 0}>
-                      <div class="pl-4 ml-3 border-l border-[var(--border)] space-y-0.5">
+                      <div class="pl-3.5 ml-2.5 border-l border-[var(--border)] space-y-0.5">
                         <For each={children()}>
                           {(sub) => {
                             const isSubSelected = () =>
@@ -1424,7 +1425,7 @@ export function DashboardPage(props: DashboardPageProps) {
 
                                 <button
                                   type="button"
-                                  class="md:opacity-0 md:group-hover:opacity-100 focus:opacity-100 w-5 h-5 md:w-4 md:h-4 rounded flex items-center justify-center bg-transparent border-0 cursor-pointer text-[var(--text-muted)] hover:text-[var(--danger)] transition-opacity"
+                                  class="inline-flex md:hidden md:group-hover:inline-flex md:focus-visible:inline-flex w-5 h-5 md:w-4 md:h-4 rounded items-center justify-center bg-transparent border-0 cursor-pointer text-[var(--text-muted)] hover:text-[var(--danger)] shrink-0"
                                   title={`Delete ${sub.path}`}
                                   aria-label={`Delete ${sub.path}`}
                                   onClick={() => void handleDeleteFolder(sub)}
@@ -1482,25 +1483,57 @@ export function DashboardPage(props: DashboardPageProps) {
   function renderArtifactsList() {
     return (
       <>
-        <div class="shrink-0 p-3 border-b border-[var(--border)] space-y-2">
-          <div class="flex items-center justify-between gap-2">
-            <div class="min-w-0">
-              <div class="flex items-center gap-1.5">
-                <h2 class="text-sm font-semibold truncate m-0">
-                  {activeListTitle()}
-                </h2>
-                <span class="font-mono text-[10.5px] px-1.5 py-0.5 rounded bg-[var(--bg-subtle)] text-[var(--text-muted)]">
-                  {filteredArtifacts().length}
-                </span>
-              </div>
-              <div class="text-[11px] font-mono text-[var(--text-muted)] truncate mt-0.5">
-                {activeListSubtitle()}
-              </div>
+        <Show
+          when={isMobile()}
+          fallback={
+            <div class="shrink-0 px-3 pt-3 pb-1 flex items-center justify-between gap-2">
+              <span class="text-[10.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)] truncate">
+                {activeListTitle()}
+              </span>
+              <span class="font-mono text-[11px] text-[var(--text-muted)] shrink-0">
+                {filteredArtifacts().length}
+              </span>
+            </div>
+          }
+        >
+          <div class="shrink-0 p-2.5 border-b border-[var(--border)] space-y-2">
+            <div class="relative w-full">
+              <SearchIcon class="w-3.5 h-3.5 text-[var(--text-muted)] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                ref={(el) => {
+                  searchInputEl = el;
+                }}
+                type="search"
+                class="art-input h-9 pl-8 pr-7 text-sm"
+                placeholder="Search docs…"
+                value={search()}
+                onInput={(e) => setSearch(e.currentTarget.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Escape") {
+                    e.currentTarget.blur();
+                  }
+                }}
+              />
+              <Show when={searching()}>
+                <span
+                  class="w-3 h-3 rounded-full border-2 border-[var(--border-strong)] border-t-[var(--accent)] animate-spin absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none"
+                  aria-label="Searching"
+                />
+              </Show>
             </div>
 
-            <div class="flex items-center gap-1.5 shrink-0">
+            <div class="flex items-center justify-between gap-2">
+              <div class="flex items-center gap-1.5 min-w-0 text-[11px] text-[var(--text-muted)]">
+                <span class="font-medium text-[var(--text-secondary)] truncate">
+                  {activeListTitle()}
+                </span>
+                <span class="font-mono text-[10.5px] shrink-0">
+                  · {filteredArtifacts().length}
+                </span>
+              </div>
+
               <SegmentedControl
-                class="art-segmented"
+                class="art-segmented shrink-0"
                 value={typeFilter()}
                 onValueChange={(val) => {
                   if (val === "all" || val === "markdown" || val === "html") {
@@ -1511,73 +1544,35 @@ export function DashboardPage(props: DashboardPageProps) {
                 <SegmentedControlIndicator class="art-segmented-indicator" />
                 <SegmentedControlItem
                   value="all"
-                  class="art-segmented-item px-2 text-[11px]"
+                  class="art-segmented-item h-6 px-2 text-[11px]"
                 >
                   All
                 </SegmentedControlItem>
                 <SegmentedControlItem
                   value="markdown"
-                  class="art-segmented-item px-2 text-[11px]"
+                  class="art-segmented-item h-6 px-2 text-[11px]"
                 >
                   MD
                 </SegmentedControlItem>
                 <SegmentedControlItem
                   value="html"
-                  class="art-segmented-item px-2 text-[11px]"
+                  class="art-segmented-item h-6 px-2 text-[11px]"
                 >
                   HTML
                 </SegmentedControlItem>
               </SegmentedControl>
-
-              <Show when={!isMobile() && previewClosed() && selectedSummary()}>
-                <button
-                  type="button"
-                  class="art-btn art-btn-sm h-7 px-2 text-[11px]"
-                  onClick={() => {
-                    setPreviewClosed(false);
-                    sashayHandle?.reveal("preview");
-                  }}
-                >
-                  Preview →
-                </button>
-              </Show>
             </div>
           </div>
-
-          <div class="relative w-full">
-            <SearchIcon class="w-3.5 h-3.5 text-[var(--text-muted)] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-            <input
-              ref={(el) => {
-                searchInputEl = el;
-              }}
-              type="search"
-              class="art-input h-9 md:h-8 pl-8 pr-7 text-sm md:text-xs"
-              placeholder="Search docs (title, content, folder)... (/)"
-              value={search()}
-              onInput={(e) => setSearch(e.currentTarget.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Escape") {
-                  e.currentTarget.blur();
-                }
-              }}
-            />
-            <Show when={searching()}>
-              <span
-                class="w-3 h-3 rounded-full border-2 border-[var(--border-strong)] border-t-[var(--accent)] animate-spin absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none"
-                aria-label="Searching"
-              />
-            </Show>
-          </div>
-        </div>
+        </Show>
 
         <div class="flex-1 overflow-y-auto art-thin-scroll">
           <Show
             when={!loading()}
             fallback={
-              <div class="p-3 space-y-2.5">
-                <div class="h-16 rounded-lg bg-[var(--surface)] border border-[var(--border)] animate-pulse" />
-                <div class="h-16 rounded-lg bg-[var(--surface)] border border-[var(--border)] animate-pulse" />
-                <div class="h-16 rounded-lg bg-[var(--surface)] border border-[var(--border)] animate-pulse" />
+              <div class="p-2.5 space-y-2">
+                <div class="h-14 rounded-lg bg-[var(--surface)] border border-[var(--border)] animate-pulse" />
+                <div class="h-14 rounded-lg bg-[var(--surface)] border border-[var(--border)] animate-pulse" />
+                <div class="h-14 rounded-lg bg-[var(--surface)] border border-[var(--border)] animate-pulse" />
               </div>
             }
           >
@@ -1621,20 +1616,23 @@ export function DashboardPage(props: DashboardPageProps) {
                 </div>
               }
             >
-              <div class="divide-y divide-[var(--border)]">
+              <div class="p-1.5 space-y-0.5">
                 <For each={filteredArtifacts()}>
                   {(item) => {
                     const isSelected = () => selectedId() === item.id;
+                    const showFolderPath = () =>
+                      Boolean(item.folderPath) &&
+                      selectedFolder()?.depth !== 2;
                     return (
                       <div
                         role="button"
                         tabindex={0}
                         class={[
-                          "group px-3.5 py-3 cursor-pointer transition-colors border-l-[3px]",
+                          "group px-2.5 py-2.5 rounded-lg cursor-pointer transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]",
                           {
-                            "bg-[var(--surface)] border-l-[#e85a40] dark:border-l-[#f2b65a]":
+                            "bg-[var(--surface)] shadow-[var(--shadow-sm)] ring-1 ring-[var(--border-strong)]/80":
                               isSelected() && !isMobile(),
-                            "border-l-transparent hover:bg-[var(--surface-hover)]":
+                            "hover:bg-[var(--surface-hover)]":
                               !isSelected() || isMobile(),
                           },
                         ]}
@@ -1646,11 +1644,11 @@ export function DashboardPage(props: DashboardPageProps) {
                           }
                         }}
                       >
-                        <div class="flex items-start justify-between gap-2">
+                        <div class="flex items-center justify-between gap-2">
                           <div class="flex items-center gap-1.5 min-w-0">
                             <span
                               class={[
-                                "shrink-0 font-mono text-[9.5px] font-semibold uppercase px-1.5 py-0.5 rounded border",
+                                "shrink-0 font-mono text-[9px] font-semibold uppercase px-1 py-0.5 rounded border leading-none",
                                 {
                                   "border-[var(--accent)]/30 bg-[var(--accent-soft)] text-[var(--accent)]":
                                     item.type === "html",
@@ -1661,11 +1659,21 @@ export function DashboardPage(props: DashboardPageProps) {
                             >
                               {item.type === "html" ? "HTML" : "MD"}
                             </span>
-                            <span class="text-[14px] md:text-[13px] font-semibold text-[var(--text)] truncate">
+                            <span
+                              class={[
+                                "text-[13.5px] md:text-[12.5px] font-semibold truncate",
+                                {
+                                  "text-[var(--accent)]":
+                                    isSelected() && !isMobile(),
+                                  "text-[var(--text)]":
+                                    !isSelected() || isMobile(),
+                                },
+                              ]}
+                            >
                               {item.title}
                             </span>
                           </div>
-                          <span class="shrink-0 font-mono text-[11px] md:text-[10.5px] text-[var(--text-muted)]">
+                          <span class="shrink-0 font-mono text-[10.5px] text-[var(--text-muted)]">
                             {formatRelativeTime(item.updatedAt)}
                           </span>
                         </div>
@@ -1686,44 +1694,17 @@ export function DashboardPage(props: DashboardPageProps) {
                           </p>
                         </Show>
 
-                        <div class="mt-2 flex items-center justify-between gap-2 text-[11.5px] md:text-[11px]">
-                          <div class="flex items-center gap-1.5 min-w-0 font-mono text-[var(--text-muted)]">
-                            <Show when={item.folderPath}>
-                              {(path) => (
-                                <span class="px-1.5 py-0.5 rounded bg-[var(--bg-subtle)] text-[var(--text-secondary)] truncate max-w-[11rem]">
-                                  {path()}
-                                </span>
-                              )}
+                        <div class="mt-1.5 flex items-center justify-between gap-2 text-[11px]">
+                          <div class="min-w-0 flex-1 font-mono text-[var(--text-muted)] truncate">
+                            <Show when={showFolderPath()}>
+                              <span class="truncate">{item.folderPath}</span>
                             </Show>
                           </div>
 
-                          <div class="flex items-center gap-1.5 shrink-0">
-                            <span
-                              class={[
-                                "inline-flex items-center gap-1 text-[11px] md:text-[10.5px] font-medium",
-                                {
-                                  "text-[var(--success)]":
-                                    item.visibility === "public",
-                                  "text-[var(--text-muted)]":
-                                    item.visibility === "private",
-                                },
-                              ]}
-                            >
-                              {item.visibility === "public" ? (
-                                <GlobeIcon class="w-3 h-3" />
-                              ) : (
-                                <LockIcon class="w-3 h-3" />
-                              )}
-                              <span>
-                                {item.visibility === "public"
-                                  ? "Unlisted"
-                                  : "Private"}
-                              </span>
-                            </span>
-
+                          <div class="flex items-center gap-1 shrink-0">
                             <button
                               type="button"
-                              class="md:opacity-0 md:group-hover:opacity-100 focus:opacity-100 p-1 rounded hover:bg-[var(--bg-subtle)] text-[var(--text-secondary)] bg-transparent border-0 cursor-pointer transition-opacity"
+                              class="inline-flex md:hidden md:group-hover:inline-flex md:focus-visible:inline-flex p-0.5 rounded hover:bg-[var(--bg-subtle)] text-[var(--text-secondary)] bg-transparent border-0 cursor-pointer"
                               title="Copy shareable link"
                               aria-label={`Copy link for ${item.title}`}
                               onClick={(e) => {
@@ -1732,11 +1713,39 @@ export function DashboardPage(props: DashboardPageProps) {
                               }}
                             >
                               {copiedId() === item.id ? (
-                                <CheckIcon class="w-3.5 h-3.5 md:w-3 md:h-3 text-[var(--success)]" />
+                                <CheckIcon class="w-3 h-3 text-[var(--success)]" />
                               ) : (
-                                <CopyIcon class="w-3.5 h-3.5 md:w-3 md:h-3" />
+                                <CopyIcon class="w-3 h-3" />
                               )}
                             </button>
+
+                            <span
+                              class={[
+                                "inline-flex items-center",
+                                {
+                                  "text-[var(--success)]":
+                                    item.visibility === "public",
+                                  "text-[var(--text-muted)]":
+                                    item.visibility === "private",
+                                },
+                              ]}
+                              title={
+                                item.visibility === "public"
+                                  ? "Unlisted (shareable link)"
+                                  : "Private (only you)"
+                              }
+                              aria-label={
+                                item.visibility === "public"
+                                  ? "Unlisted"
+                                  : "Private"
+                              }
+                            >
+                              {item.visibility === "public" ? (
+                                <GlobeIcon class="w-3 h-3" />
+                              ) : (
+                                <LockIcon class="w-3 h-3" />
+                              )}
+                            </span>
                           </div>
                         </div>
                       </div>
@@ -1756,7 +1765,7 @@ export function DashboardPage(props: DashboardPageProps) {
       <Show when={draftDoc()}>
         {(draft) => (
           <>
-            <div class="shrink-0 h-11 px-3 pr-11 border-b border-[var(--border)] bg-[var(--surface)] flex items-center justify-between gap-2">
+            <div class="shrink-0 h-11 px-4 border-b border-[var(--border)] bg-[var(--surface)] flex items-center justify-between gap-2">
               <div class="flex items-center gap-2 min-w-0">
                 <Show when={isMobile()}>
                   <button
@@ -1822,7 +1831,7 @@ export function DashboardPage(props: DashboardPageProps) {
             </div>
 
             <div class="flex-1 min-h-0 overflow-y-auto overflow-x-hidden art-thin-scroll flex flex-col">
-              <div class="max-w-[68rem] w-full mx-auto px-5 md:px-12 lg:px-16 py-6 md:py-10 min-w-0">
+              <div class="max-w-[48rem] w-full mx-auto px-5 md:px-10 py-6 md:py-9 min-w-0">
                 <Loading
                   fallback={
                     <div class="space-y-3 py-4">
@@ -1860,7 +1869,7 @@ export function DashboardPage(props: DashboardPageProps) {
         <Show
           when={!loadingDetail() && selectedDetail()}
           fallback={
-            <div class="max-w-[68rem] w-full mx-auto px-5 md:px-10 lg:px-12 py-8 md:py-10 space-y-4">
+            <div class="max-w-[48rem] w-full mx-auto px-5 md:px-10 py-8 md:py-9 space-y-4">
               <div class="h-7 w-1/2 rounded bg-[var(--bg-subtle)] animate-pulse" />
               <div class="h-4 w-full rounded bg-[var(--bg-subtle)] animate-pulse" />
               <div class="h-4 w-4/5 rounded bg-[var(--bg-subtle)] animate-pulse" />
@@ -1877,21 +1886,44 @@ export function DashboardPage(props: DashboardPageProps) {
                     <Show
                       when={detail().type === "html"}
                       fallback={
-                        <div class="max-w-[68rem] w-full mx-auto px-5 md:px-10 lg:px-12 py-6 md:py-10 min-w-0">
-                          <Loading
-                            fallback={
-                              <div class="space-y-3 py-4">
-                                <div class="h-6 w-2/3 rounded bg-[var(--bg-subtle)] animate-pulse" />
-                                <div class="h-4 w-full rounded bg-[var(--bg-subtle)] animate-pulse" />
-                                <div class="h-4 w-4/5 rounded bg-[var(--bg-subtle)] animate-pulse" />
-                              </div>
+                        <div
+                          class={[
+                            "w-full mx-auto px-5 md:px-10 py-6 md:py-9 min-w-0",
+                            !isMobile() && isFullWidth() && outlineHeadings().length >= 2
+                              ? "max-w-[66rem] flex items-start justify-center gap-12"
+                              : "max-w-[48rem]",
+                          ]}
+                        >
+                          <div
+                            class={
+                              !isMobile() && isFullWidth() && outlineHeadings().length >= 2
+                                ? "flex-1 max-w-[48rem] min-w-0"
+                                : "min-w-0"
                             }
                           >
-                            <MarkdownRenderer
-                              content={detail().content ?? ""}
-                              onOutlineChange={setOutlineHeadings}
+                            <Loading
+                              fallback={
+                                <div class="space-y-3 py-4">
+                                  <div class="h-6 w-2/3 rounded bg-[var(--bg-subtle)] animate-pulse" />
+                                  <div class="h-4 w-full rounded bg-[var(--bg-subtle)] animate-pulse" />
+                                  <div class="h-4 w-4/5 rounded bg-[var(--bg-subtle)] animate-pulse" />
+                                </div>
+                              }
+                            >
+                              <MarkdownRenderer
+                                content={detail().content ?? ""}
+                                onOutlineChange={setOutlineHeadings}
+                              />
+                            </Loading>
+                          </div>
+
+                          <Show when={!isMobile() && isFullWidth()}>
+                            <DesktopOutlineRail
+                              headings={outlineHeadings()}
+                              scrollContainer={previewScrollEl}
+                              stickyClass="sticky top-6 max-h-[calc(100vh-8rem)] overflow-y-auto art-thin-scroll pr-1"
                             />
-                          </Loading>
+                          </Show>
                         </div>
                       }
                     >
@@ -1919,7 +1951,7 @@ export function DashboardPage(props: DashboardPageProps) {
                     </Show>
                   }
                 >
-                  <div class="max-w-[68rem] w-full mx-auto px-5 md:px-12 lg:px-16 py-6 md:py-10 min-w-0">
+                  <div class="max-w-[48rem] w-full mx-auto px-5 md:px-10 py-6 md:py-9 min-w-0">
                     <Loading
                       fallback={
                         <div class="space-y-3 py-4">
@@ -1944,7 +1976,7 @@ export function DashboardPage(props: DashboardPageProps) {
                 </Show>
               }
             >
-              <div class="p-4 md:p-6 max-w-[74rem] w-full mx-auto min-w-0">
+              <div class="p-4 md:p-6 max-w-[64rem] w-full mx-auto min-w-0">
                 <Show
                   when={!loadingSource() && sourceCode() !== null}
                   fallback={
@@ -1974,7 +2006,7 @@ export function DashboardPage(props: DashboardPageProps) {
     );
   }
 
-  function renderShareFolderPanel() {
+  function renderShareFolderPanel(compact = false) {
     return (
       <Show
         when={selectedSummary()}
@@ -1985,12 +2017,19 @@ export function DashboardPage(props: DashboardPageProps) {
         }
       >
         {(item) => (
-          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-            {/* Move Folder (n = 2) */}
+          <div
+            class={[
+              "text-xs",
+              compact
+                ? "space-y-3"
+                : "grid grid-cols-1 sm:grid-cols-2 gap-3",
+            ]}
+          >
+            {/* Move Folder */}
             <div class="p-2.5 rounded-lg border border-[var(--border)] bg-[var(--bg-subtle)] space-y-2">
               <div class="flex items-center justify-between gap-2">
                 <span class="text-[10.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                  Folder (n = 2)
+                  Folder
                 </span>
                 <span class="font-mono text-[11px] text-[var(--accent)] truncate">
                   {item().folderPath ?? "Unfiled"}
@@ -1999,7 +2038,7 @@ export function DashboardPage(props: DashboardPageProps) {
               <div class="grid grid-cols-2 gap-1.5">
                 <select
                   class="art-input h-9 md:h-8 px-2 text-xs font-mono"
-                  aria-label="Project folder (Level 1)"
+                  aria-label="Project folder"
                   value={selectedArtifactRootFolderId()}
                   onChange={(e) => {
                     const nextRootId = e.currentTarget.value || null;
@@ -2014,7 +2053,7 @@ export function DashboardPage(props: DashboardPageProps) {
 
                 <select
                   class="art-input h-9 md:h-8 px-2 text-xs font-mono"
-                  aria-label="Subfolder (Level 2)"
+                  aria-label="Subfolder"
                   disabled={!selectedArtifactRootFolderId()}
                   value={selectedArtifactSubfolderId()}
                   onChange={(e) => {
@@ -2038,7 +2077,7 @@ export function DashboardPage(props: DashboardPageProps) {
             <div class="p-2.5 rounded-lg border border-[var(--border)] bg-[var(--bg-subtle)] space-y-2">
               <div class="flex items-center justify-between gap-2">
                 <span class="text-[10.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                  Visibility &amp; Actions
+                  Visibility
                 </span>
                 <label class="inline-flex items-center gap-1.5 text-xs text-[var(--text-secondary)] cursor-pointer select-none">
                   <span>
@@ -2061,13 +2100,25 @@ export function DashboardPage(props: DashboardPageProps) {
                 {item().url}
               </div>
 
-              <div class="flex items-center justify-between gap-2 pt-0.5">
-                <span class="font-mono text-[10.5px] text-[var(--text-muted)] truncate">
+              <div
+                class={[
+                  "pt-1",
+                  compact
+                    ? "space-y-2"
+                    : "flex items-center justify-between gap-2",
+                ]}
+              >
+                <div class="font-mono text-[10.5px] text-[var(--text-muted)] truncate">
                   {item().authorName ? `${item().authorName} · ` : ""}
                   {formatBytes(item().sizeBytes)} · Updated{" "}
                   {formatRelativeTime(item().updatedAt)}
-                </span>
-                <div class="flex items-center gap-1">
+                </div>
+                <div
+                  class={[
+                    "flex items-center gap-1.5 shrink-0",
+                    compact ? "pt-1.5 border-t border-[var(--border)] justify-end" : "",
+                  ]}
+                >
                   <Show when={isMobile()}>
                     <a
                       href={buildStandaloneArtifactUrl(item().id)}
@@ -2084,7 +2135,7 @@ export function DashboardPage(props: DashboardPageProps) {
                   </Show>
                   <button
                     type="button"
-                    class="art-btn art-btn-sm h-8 md:h-7 px-2.5 md:px-2 text-xs md:text-[11px]"
+                    class="art-btn art-btn-sm h-8 md:h-7 px-2.5 md:px-2.5 text-xs md:text-[11px]"
                     onClick={() => void handleOpenEdit(item())}
                   >
                     <EditIcon class="w-3 h-3" />
@@ -2092,7 +2143,7 @@ export function DashboardPage(props: DashboardPageProps) {
                   </button>
                   <button
                     type="button"
-                    class="art-btn art-btn-danger art-btn-sm h-8 md:h-7 px-2.5 md:px-2 text-xs md:text-[11px]"
+                    class="art-btn art-btn-danger art-btn-sm h-8 md:h-7 px-2.5 md:px-2.5 text-xs md:text-[11px]"
                     onClick={() => void handleDeleteArtifact(item())}
                   >
                     <TrashIcon class="w-3 h-3" />
@@ -2111,7 +2162,7 @@ export function DashboardPage(props: DashboardPageProps) {
     <div class="h-dvh w-screen overflow-hidden flex flex-col bg-[var(--bg)]">
       {/* Slim Workspace Header */}
       <header class="art-sash-header shrink-0 h-12 px-3 sm:px-4 flex items-center justify-between gap-2 z-30 relative">
-        <div class="flex items-center gap-2.5 min-w-0">
+        <div class="flex items-center gap-2 min-w-0">
           <a
             href="/"
             class="flex items-center gap-2 text-inherit font-semibold tracking-tight bg-transparent border-0 p-0 cursor-pointer hover:opacity-90 shrink-0"
@@ -2127,138 +2178,226 @@ export function DashboardPage(props: DashboardPageProps) {
             </span>
           </a>
 
-          <span class="opacity-30 hidden md:inline">/</span>
-          <button
-            type="button"
-            class="art-sash-header-crumb hidden md:inline text-xs truncate bg-transparent border-0 p-0 cursor-pointer transition-colors"
-            onClick={() => {
-              const f = selectedFolder();
-              if (f) {
-                selectNav({ kind: "folder", folderId: f.id });
-              } else {
-                resetToHome();
+          <Show
+            when={
+              selection().kind !== "all" || isTwoPane() || isFullWidth()
+            }
+          >
+            <span class="opacity-30 hidden md:inline">/</span>
+            <button
+              type="button"
+              class="art-sash-header-crumb hidden md:inline text-xs truncate bg-transparent border-0 p-0 cursor-pointer transition-colors"
+              onClick={() => {
+                const f = selectedFolder();
+                if (f) {
+                  selectNav({ kind: "folder", folderId: f.id });
+                } else {
+                  resetToHome();
+                }
+              }}
+            >
+              {selectedFolder()
+                ? selectedFolder()!.path.replace("/", " / ")
+                : activeListTitle()}
+            </button>
+          </Show>
+        </div>
+
+        {/* Center Desktop Search & Type Filter */}
+        <Show when={!isMobile()}>
+          <div class="hidden md:flex items-center gap-2 flex-1 max-w-[30rem] mx-2">
+            <div class="relative flex-1 min-w-0">
+              <SearchIcon class="w-3.5 h-3.5 text-[var(--text-muted)] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                ref={(el) => {
+                  searchInputEl = el;
+                }}
+                type="search"
+                class="art-input h-8 pl-8 pr-8 text-xs"
+                placeholder="Search docs…"
+                value={search()}
+                onInput={(e) => {
+                  const val = e.currentTarget.value;
+                  setSearch(val);
+                  if (val.trim() && isFullWidth()) {
+                    sashayHandle?.reveal("list");
+                  }
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "Escape") {
+                    e.currentTarget.blur();
+                  }
+                }}
+              />
+              <Show
+                when={searching()}
+                fallback={
+                  <Show when={!search()}>
+                    <kbd class="art-kbd absolute right-2 top-1/2 -translate-y-1/2 pointer-events-none opacity-60">
+                      /
+                    </kbd>
+                  </Show>
+                }
+              >
+                <span
+                  class="w-3 h-3 rounded-full border-2 border-[var(--border-strong)] border-t-[var(--accent)] animate-spin absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none"
+                  aria-label="Searching"
+                />
+              </Show>
+            </div>
+
+            <SegmentedControl
+              class="art-segmented shrink-0"
+              value={typeFilter()}
+              onValueChange={(val) => {
+                if (val === "all" || val === "markdown" || val === "html") {
+                  setTypeFilter(val);
+                  if (isFullWidth()) {
+                    sashayHandle?.reveal("list");
+                  }
+                }
+              }}
+            >
+              <SegmentedControlIndicator class="art-segmented-indicator" />
+              <SegmentedControlItem
+                value="all"
+                class="art-segmented-item h-6 px-2 text-[11px]"
+              >
+                All
+              </SegmentedControlItem>
+              <SegmentedControlItem
+                value="markdown"
+                class="art-segmented-item h-6 px-2 text-[11px]"
+              >
+                MD
+              </SegmentedControlItem>
+              <SegmentedControlItem
+                value="html"
+                class="art-segmented-item h-6 px-2 text-[11px]"
+              >
+                HTML
+              </SegmentedControlItem>
+            </SegmentedControl>
+          </div>
+        </Show>
+
+        {/* Right Header Actions: Unified + New Menu, Quiet Layout Menu, Theme & Account */}
+        <div class="flex items-center gap-1.5 shrink-0">
+          <Menu
+            onAction={(value) => {
+              if (value === "doc") {
+                void startNewDraftDoc();
+              } else if (value === "upload") {
+                setEditing(null);
+                setFormOpen(true);
+              } else if (value === "folder") {
+                openNewFolderModal(
+                  selectedFolder()?.depth === 1
+                    ? selectedFolder()!.id
+                    : (selectedFolder()?.parentId ?? null)
+                );
               }
             }}
           >
-            {selectedFolder()
-              ? selectedFolder()!.path.replace("/", " / ")
-              : activeListTitle()}
-          </button>
-        </div>
+            <MenuTrigger
+              class="art-sash-header-btn art-sash-header-btn-cta"
+              aria-label="Create new document or folder"
+            >
+              <PlusIcon class="w-3.5 h-3.5" />
+              <span>New</span>
+              <ChevronDownIcon class="w-3 h-3 opacity-80" />
+            </MenuTrigger>
+            <MenuContent
+              class="art-menu-content"
+              side="bottom"
+              align="end"
+              sideOffset={6}
+            >
+              <MenuItem value="doc" class="art-menu-item">
+                <span class="flex items-center gap-2">
+                  <FilePlusIcon class="w-3.5 h-3.5 text-[var(--text-secondary)]" />
+                  <span>New Markdown Doc</span>
+                </span>
+                <kbd class="art-kbd">D</kbd>
+              </MenuItem>
+              <MenuItem value="upload" class="art-menu-item">
+                <span class="flex items-center gap-2">
+                  <UploadIcon class="w-3.5 h-3.5 text-[var(--text-secondary)]" />
+                  <span>Upload / HTML</span>
+                </span>
+                <kbd class="art-kbd">N</kbd>
+              </MenuItem>
+              <MenuSeparator class="art-menu-separator" />
+              <MenuItem value="folder" class="art-menu-item">
+                <span class="flex items-center gap-2">
+                  <FolderPlusIcon class="w-3.5 h-3.5 text-[var(--text-secondary)]" />
+                  <span>New Folder</span>
+                </span>
+                <kbd class="art-kbd">⇧N</kbd>
+              </MenuItem>
+            </MenuContent>
+          </Menu>
 
-        {/* Desktop Layout Snap Presets (3-Pane / Reader 2:1 / Full Width) */}
-        <div class="art-sash-presets hidden lg:flex items-center gap-1 p-0.5 rounded-lg">
-          <button
-            type="button"
-            title="3-Pane layout (1)"
-            class={[
-              "px-2 py-1 rounded-md text-[11px] font-medium cursor-pointer border-0 transition-colors",
-              {
-                "art-sash-preset-btn-active":
-                  !isFullWidth() && !isTwoPane() && !previewClosed(),
-                "art-sash-preset-btn":
-                  isFullWidth() || isTwoPane() || previewClosed(),
-              },
-            ]}
-            onClick={() => applySplit(DEFAULT_SPLIT)}
-          >
-            3-Pane
-          </button>
-          <button
-            type="button"
-            title="Reader 2:1 layout (2)"
-            class={[
-              "px-2 py-1 rounded-md text-[11px] font-medium cursor-pointer border-0 transition-colors",
-              {
-                "art-sash-preset-btn-active": isTwoPane() && !previewClosed(),
-                "art-sash-preset-btn": !isTwoPane() || previewClosed(),
-              },
-            ]}
-            onClick={() => applySplit(READER_SPLIT)}
-          >
-            Reader 2:1
-          </button>
-          <button
-            type="button"
-            title="Full width reading (F or 3)"
-            class={[
-              "px-2 py-1 rounded-md text-[11px] font-medium cursor-pointer border-0 transition-colors",
-              {
-                "art-sash-preset-btn-active":
-                  isFullWidth() && !previewClosed(),
-                "art-sash-preset-btn": !isFullWidth() || previewClosed(),
-              },
-            ]}
-            onClick={() => applySplit(FULL_WIDTH_SPLIT)}
-          >
-            Full Width
-          </button>
-        </div>
-
-        {/* Right Header Actions: Clean 2-control mobile header vs full desktop header */}
-        <div class="flex items-center gap-1.5 shrink-0">
-          <button
-            type="button"
-            class="art-sash-header-btn art-sash-header-btn-outline hidden md:inline-flex"
-            title="New folder (Shift+N)"
-            onClick={() =>
-              openNewFolderModal(
-                selectedFolder()?.depth === 1
-                  ? selectedFolder()!.id
-                  : (selectedFolder()?.parentId ?? null)
-              )
-            }
-          >
-            <FolderPlusIcon class="w-3.5 h-3.5" />
-            <span>Folder</span>
-          </button>
-
-          <button
-            type="button"
-            class="art-sash-header-btn art-sash-header-btn-outline hidden md:inline-flex"
-            title="New blank Markdown doc (D)"
-            onClick={() => void startNewDraftDoc()}
-          >
-            <FilePlusIcon class="w-3.5 h-3.5" />
-            <span>New Doc</span>
-          </button>
-
-          <button
-            type="button"
-            class="art-sash-header-btn art-sash-header-btn-cta"
-            title="Publish new artifact (N)"
-            onClick={() => {
-              setMobileMenuOpen(false);
-              setEditing(null);
-              setFormOpen(true);
+          {/* Quiet Layout Switcher Menu (Desktop) */}
+          <Menu
+            onAction={(value) => {
+              if (value === "3pane") {
+                applySplit(DEFAULT_SPLIT);
+              } else if (value === "reader") {
+                applySplit(READER_SPLIT);
+              } else if (value === "full") {
+                applySplit(FULL_WIDTH_SPLIT);
+              }
             }}
           >
-            <PlusIcon class="w-3.5 h-3.5" />
-            <span>Publish</span>
-          </button>
-
-          <button
-            type="button"
-            class="art-sash-header-btn hidden md:inline-flex"
-            title="CLI & Tokens"
-            aria-label="CLI & Tokens"
-            onClick={() => setTokensOpen(true)}
-          >
-            <KeyIcon class="w-3.5 h-3.5" />
-            <span class="hidden xl:inline">CLI &amp; Tokens</span>
-          </button>
-
-          <Show when={props.onOpenShortcuts}>
-            <button
-              type="button"
-              class="art-sash-header-btn w-8 px-0 hidden md:inline-flex"
-              aria-label="Keyboard shortcuts"
-              title="Keyboard shortcuts (?)"
-              onClick={() => props.onOpenShortcuts?.()}
+            <MenuTrigger
+              class="art-sash-header-btn w-8 px-0 hidden lg:inline-flex"
+              aria-label="Pane layout"
+              title="Pane layout (1 / 2 / 3)"
             >
-              <KeyboardIcon class="w-3.5 h-3.5" />
-            </button>
-          </Show>
+              <LayoutColumnsIcon class="w-3.5 h-3.5" />
+            </MenuTrigger>
+            <MenuContent
+              class="art-menu-content w-44"
+              side="bottom"
+              align="end"
+              sideOffset={6}
+            >
+              <MenuItem value="3pane" class="art-menu-item">
+                <span class="flex items-center gap-2">
+                  <span class="w-3.5 inline-flex justify-center text-[var(--accent)]">
+                    <Show when={!isFullWidth() && !isTwoPane()}>
+                      <CheckIcon class="w-3 h-3" />
+                    </Show>
+                  </span>
+                  <span>3-Pane</span>
+                </span>
+                <kbd class="art-kbd">1</kbd>
+              </MenuItem>
+              <MenuItem value="reader" class="art-menu-item">
+                <span class="flex items-center gap-2">
+                  <span class="w-3.5 inline-flex justify-center text-[var(--accent)]">
+                    <Show when={isTwoPane()}>
+                      <CheckIcon class="w-3 h-3" />
+                    </Show>
+                  </span>
+                  <span>Reader 2:1</span>
+                </span>
+                <kbd class="art-kbd">2</kbd>
+              </MenuItem>
+              <MenuItem value="full" class="art-menu-item">
+                <span class="flex items-center gap-2">
+                  <span class="w-3.5 inline-flex justify-center text-[var(--accent)]">
+                    <Show when={isFullWidth()}>
+                      <CheckIcon class="w-3 h-3" />
+                    </Show>
+                  </span>
+                  <span>Full Width</span>
+                </span>
+                <kbd class="art-kbd">3</kbd>
+              </MenuItem>
+            </MenuContent>
+          </Menu>
 
           <button
             type="button"
@@ -2274,154 +2413,105 @@ export function DashboardPage(props: DashboardPageProps) {
             )}
           </button>
 
-          {/* Desktop avatar + sign out */}
-          <div class="art-sash-header-divider hidden md:flex items-center gap-1.5 pl-1.5 ml-0.5 border-l">
-            <Show
-              when={props.user.image}
-              fallback={
-                <span
-                  class="w-6 h-6 rounded-full bg-[var(--accent)] text-white text-[11px] font-semibold inline-flex items-center justify-center shrink-0"
-                  title={props.user.email}
-                >
-                  {(props.user.name || props.user.email)
-                    .slice(0, 1)
-                    .toUpperCase()}
-                </span>
-              }
-            >
-              {(img) => (
-                <img
-                  src={img()}
-                  alt={props.user.name || props.user.email}
-                  class="art-sash-header-avatar w-6 h-6 rounded-full border object-cover shrink-0"
-                />
-              )}
-            </Show>
-            <button
-              type="button"
-              class="art-sash-header-btn w-8 px-0"
-              aria-label="Sign out"
-              title="Sign out"
-              onClick={() => props.onSignOut()}
-            >
-              <LogOutIcon class="w-3.5 h-3.5" />
-            </button>
-          </div>
-
-          {/* Mobile compact avatar menu button */}
-          <button
-            type="button"
-            class="art-sash-header-avatar md:hidden inline-flex items-center justify-center w-8 h-8 rounded-full bg-transparent border p-0 cursor-pointer shrink-0"
-            aria-label="Account & workspace menu"
-            aria-expanded={mobileMenuOpen() ? "true" : "false"}
-            onClick={() => setMobileMenuOpen((v) => !v)}
-          >
-            <Show
-              when={props.user.image}
-              fallback={
-                <span class="w-7 h-7 rounded-full bg-[var(--accent)] text-white text-[11px] font-semibold inline-flex items-center justify-center">
-                  {(props.user.name || props.user.email)
-                    .slice(0, 1)
-                    .toUpperCase()}
-                </span>
-              }
-            >
-              {(img) => (
-                <img
-                  src={img()}
-                  alt={props.user.name || props.user.email}
-                  class="w-7 h-7 rounded-full object-cover"
-                />
-              )}
-            </Show>
-          </button>
-        </div>
-
-        {/* Mobile Header Dropdown Menu */}
-        <Show when={isMobile() && mobileMenuOpen()}>
-          <div
-            class="fixed inset-0 z-40"
-            onClick={() => setMobileMenuOpen(false)}
-          />
-          <div class="absolute right-3 top-12 mt-1 w-56 rounded-xl border border-[var(--border)] bg-[var(--surface)] text-[var(--text)] shadow-[var(--shadow-md)] p-1.5 z-50 text-xs">
-            <div class="px-2.5 py-2 border-b border-[var(--border)] mb-1">
-              <div class="font-semibold truncate">
-                {props.user.name || "Signed in"}
-              </div>
-              <div class="text-[11px] text-[var(--text-muted)] truncate">
-                {props.user.email}
-              </div>
-            </div>
-
-            <button
-              type="button"
-              class="w-full px-2.5 py-2 rounded-lg flex items-center gap-2.5 text-left text-[var(--text)] hover:bg-[var(--surface-hover)] bg-transparent border-0 cursor-pointer"
-              onClick={() => void startNewDraftDoc()}
-            >
-              <FilePlusIcon class="w-4 h-4 text-[var(--text-secondary)]" />
-              <span>New Markdown Doc</span>
-            </button>
-
-            <button
-              type="button"
-              class="w-full px-2.5 py-2 rounded-lg flex items-center gap-2.5 text-left text-[var(--text)] hover:bg-[var(--surface-hover)] bg-transparent border-0 cursor-pointer"
-              onClick={() =>
-                openNewFolderModal(
-                  selectedFolder()?.depth === 1
-                    ? selectedFolder()!.id
-                    : (selectedFolder()?.parentId ?? null)
-                )
-              }
-            >
-              <FolderPlusIcon class="w-4 h-4 text-[var(--text-secondary)]" />
-              <span>New Folder</span>
-            </button>
-
-            <button
-              type="button"
-              class="w-full px-2.5 py-2 rounded-lg flex items-center gap-2.5 text-left text-[var(--text)] hover:bg-[var(--surface-hover)] bg-transparent border-0 cursor-pointer"
-              onClick={() => {
-                setMobileMenuOpen(false);
+          {/* Unified Account Avatar Menu (Desktop & Mobile) */}
+          <Menu
+            onAction={(value) => {
+              if (value === "tokens") {
                 setTokensOpen(true);
-              }}
-            >
-              <KeyIcon class="w-4 h-4 text-[var(--text-secondary)]" />
-              <span>CLI &amp; Tokens</span>
-            </button>
-
-            <button
-              type="button"
-              class="w-full px-2.5 py-2 rounded-lg flex items-center gap-2.5 text-left text-[var(--text)] hover:bg-[var(--surface-hover)] bg-transparent border-0 cursor-pointer"
-              onClick={() => {
+              } else if (value === "shortcuts") {
+                props.onOpenShortcuts?.();
+              } else if (value === "theme") {
                 toggleTheme();
-                setMobileMenuOpen(false);
-              }}
-            >
-              {theme() === "dark" ? (
-                <SunIcon class="w-4 h-4 text-[var(--text-secondary)]" />
-              ) : (
-                <MoonIcon class="w-4 h-4 text-[var(--text-secondary)]" />
-              )}
-              <span>
-                {theme() === "dark" ? "Light theme" : "Dark theme"}
-              </span>
-            </button>
-
-            <div class="border-t border-[var(--border)] my-1" />
-
-            <button
-              type="button"
-              class="w-full px-2.5 py-2 rounded-lg flex items-center gap-2.5 text-left text-[var(--danger)] hover:bg-[var(--danger-soft)] bg-transparent border-0 cursor-pointer"
-              onClick={() => {
-                setMobileMenuOpen(false);
+              } else if (value === "signout") {
                 props.onSignOut();
-              }}
+              }
+            }}
+          >
+            <MenuTrigger
+              class="art-sash-header-avatar inline-flex items-center justify-center w-7 h-7 rounded-full bg-transparent border p-0 cursor-pointer shrink-0 hover:opacity-90 transition-opacity focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
+              aria-label="Account & workspace menu"
+              title={props.user.name || props.user.email}
             >
-              <LogOutIcon class="w-4 h-4" />
-              <span>Sign out</span>
-            </button>
-          </div>
-        </Show>
+              <Show
+                when={props.user.image}
+                fallback={
+                  <span class="w-full h-full rounded-full bg-[var(--accent)] text-white dark:text-[#0b1320] text-[11px] font-semibold inline-flex items-center justify-center">
+                    {(props.user.name || props.user.email)
+                      .slice(0, 1)
+                      .toUpperCase()}
+                  </span>
+                }
+              >
+                {(img) => (
+                  <img
+                    src={img()}
+                    alt={props.user.name || props.user.email}
+                    class="w-full h-full rounded-full object-cover"
+                  />
+                )}
+              </Show>
+            </MenuTrigger>
+            <MenuContent
+              class="art-menu-content w-56"
+              side="bottom"
+              align="end"
+              sideOffset={6}
+            >
+              <div class="px-2.5 py-2 border-b border-[var(--border)] mb-1">
+                <div class="text-xs font-semibold truncate">
+                  {props.user.name || "Signed in"}
+                </div>
+                <div class="text-[11px] text-[var(--text-muted)] truncate">
+                  {props.user.email}
+                </div>
+              </div>
+
+              <MenuItem value="tokens" class="art-menu-item">
+                <span class="flex items-center gap-2">
+                  <KeyIcon class="w-3.5 h-3.5 text-[var(--text-secondary)]" />
+                  <span>CLI &amp; Tokens</span>
+                </span>
+              </MenuItem>
+
+              <Show when={props.onOpenShortcuts && !isMobile()}>
+                <MenuItem value="shortcuts" class="art-menu-item">
+                  <span class="flex items-center gap-2">
+                    <KeyboardIcon class="w-3.5 h-3.5 text-[var(--text-secondary)]" />
+                    <span>Keyboard shortcuts</span>
+                  </span>
+                  <kbd class="art-kbd">?</kbd>
+                </MenuItem>
+              </Show>
+
+              <Show when={isMobile()}>
+                <MenuItem value="theme" class="art-menu-item">
+                  <span class="flex items-center gap-2">
+                    {theme() === "dark" ? (
+                      <SunIcon class="w-3.5 h-3.5 text-[var(--text-secondary)]" />
+                    ) : (
+                      <MoonIcon class="w-3.5 h-3.5 text-[var(--text-secondary)]" />
+                    )}
+                    <span>
+                      {theme() === "dark" ? "Light theme" : "Dark theme"}
+                    </span>
+                  </span>
+                </MenuItem>
+              </Show>
+
+              <MenuSeparator class="art-menu-separator" />
+
+              <MenuItem
+                value="signout"
+                class="art-menu-item art-menu-item-danger"
+              >
+                <span class="flex items-center gap-2">
+                  <LogOutIcon class="w-3.5 h-3.5" />
+                  <span>Sign out</span>
+                </span>
+              </MenuItem>
+            </MenuContent>
+          </Menu>
+        </div>
       </header>
 
       {/* Main Workspace: Full-Width Drill-Down on Mobile (<768px) · 3-Panel Sashay on Desktop/Tablet (>=768px) */}
@@ -2448,96 +2538,15 @@ export function DashboardPage(props: DashboardPageProps) {
                 setLayoutCode(code);
                 writeStoredLayout(code);
               }}
-              onClose={(id) => {
-                if (id === "preview") setPreviewClosed(true);
-              }}
             >
               {/* PANE 1: FOLDERS */}
               <div data-sashay-pane="folders">
                 <div class="art-pane-body">{renderFoldersTree()}</div>
               </div>
 
-              {/* PANE 1 BOTTOM BAR: CLI & AGENTS */}
-              <div data-sashay-bar="folders">
-                <div class="space-y-2.5 text-xs">
-                  <div class="flex items-center justify-between gap-2">
-                    <span class="text-[10.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                      Push to {selectedFolder()?.path ?? "a folder"}
-                    </span>
-                    <button
-                      type="button"
-                      class="art-btn art-btn-sm h-6 px-2 text-[11px]"
-                      onClick={() => void handleCopyCli()}
-                    >
-                      {cliCopied() ? (
-                        <CheckIcon class="w-3 h-3" />
-                      ) : (
-                        <CopyIcon class="w-3 h-3" />
-                      )}
-                      <span>{cliCopied() ? "Copied" : "Copy"}</span>
-                    </button>
-                  </div>
-                  <pre class="m-0 p-2.5 rounded-md bg-[var(--bg-subtle)] border border-[var(--border)] font-mono text-[11px] overflow-x-auto text-[var(--text)]">
-                    <code>{cliSnippet()}</code>
-                  </pre>
-                  <div class="flex items-center justify-between pt-1">
-                    <span class="text-[11px] text-[var(--text-muted)]">
-                      Auto-creates missing folders (n ≤ 2)
-                    </span>
-                    <button
-                      type="button"
-                      class="text-[11px] font-medium text-[var(--accent)] hover:underline bg-transparent border-0 p-0 cursor-pointer"
-                      onClick={() => setTokensOpen(true)}
-                    >
-                      CLI &amp; Tokens →
-                    </button>
-                  </div>
-                </div>
-              </div>
-
               {/* PANE 2: ARTIFACTS LIST */}
               <div data-sashay-pane="list">
                 <div class="art-pane-body">{renderArtifactsList()}</div>
-              </div>
-
-              {/* PANE 2 BOTTOM BAR: FOLDER SUMMARY */}
-              <div data-sashay-bar="list">
-                <div class="space-y-2.5 text-xs">
-                  <div class="grid grid-cols-3 gap-2 text-center">
-                    <div class="p-2 rounded-md border border-[var(--border)] bg-[var(--bg-subtle)]">
-                      <div class="font-mono text-sm font-semibold">
-                        {listStats().md}
-                      </div>
-                      <div class="text-[10.5px] text-[var(--text-muted)]">
-                        Markdown
-                      </div>
-                    </div>
-                    <div class="p-2 rounded-md border border-[var(--border)] bg-[var(--bg-subtle)]">
-                      <div class="font-mono text-sm font-semibold">
-                        {listStats().html}
-                      </div>
-                      <div class="text-[10.5px] text-[var(--text-muted)]">
-                        HTML
-                      </div>
-                    </div>
-                    <div class="p-2 rounded-md border border-[var(--border)] bg-[var(--bg-subtle)]">
-                      <div class="font-mono text-sm font-semibold text-[var(--success)]">
-                        {listStats().pub}
-                      </div>
-                      <div class="text-[10.5px] text-[var(--text-muted)]">
-                        Unlisted
-                      </div>
-                    </div>
-                  </div>
-                  <div class="font-mono text-[11px] px-2.5 py-1.5 rounded-md border border-[var(--border)] bg-[var(--bg-subtle)] text-[var(--text-secondary)] truncate">
-                    $ pushdoc list{" "}
-                    {selectedFolder()
-                      ? `--folder ${selectedFolder()!.path}`
-                      : selection().kind === "unfiled"
-                        ? "--unfiled"
-                        : ""}
-                  </div>
-                </div>
               </div>
 
               {/* PANE 3: ARTIFACT READER / NOTION EDITOR / LIVE HTML PREVIEW */}
@@ -2558,8 +2567,8 @@ export function DashboardPage(props: DashboardPageProps) {
                               </h1>
                               <p class="text-sm text-[var(--text-secondary)] m-0">
                                 Organize agent-generated HTML prototypes and
-                                Markdown docs across projects with 2-level
-                                folders, or drag any sash to read at full width.
+                                Markdown docs across projects and folders, or
+                                drag any divider to read at full width.
                               </p>
                             </div>
                             <AgentOnboardingCard onDismiss={() => {}} />
@@ -2569,92 +2578,52 @@ export function DashboardPage(props: DashboardPageProps) {
                     >
                       {(summary) => (
                         <>
-                          <div class="shrink-0 h-11 px-3 pr-11 border-b border-[var(--border)] bg-[var(--surface)] flex items-center justify-between gap-2">
-                            <div class="flex items-center gap-2 min-w-0">
-                              <button
-                                type="button"
-                                class="art-btn art-btn-ghost art-btn-sm w-7 h-7 px-0 shrink-0"
-                                title={
-                                  isFullWidth()
-                                    ? "Restore sidebars (F)"
-                                    : "Collapse both sidebars for full-width reading (F)"
+                          <div class="shrink-0 h-11 px-4 border-b border-[var(--border)] bg-[var(--surface)] flex items-center justify-between gap-2">
+                            <SegmentedControl
+                              class="art-segmented"
+                              value={viewMode()}
+                              onValueChange={(val) => {
+                                if (val === "preview" || val === "edit" || val === "source") {
+                                  void handleViewModeChange(val);
                                 }
-                                aria-label={
-                                  isFullWidth()
-                                    ? "Restore sidebars"
-                                    : "Expand preview to full width"
-                                }
-                                onClick={() => toggleFullWidth()}
+                              }}
+                            >
+                              <SegmentedControlIndicator class="art-segmented-indicator" />
+                              <SegmentedControlItem
+                                value="preview"
+                                class="art-segmented-item px-2.5 text-[11px]"
                               >
-                                {isFullWidth() ? (
-                                  <MinimizeIcon />
-                                ) : (
-                                  <MaximizeIcon />
-                                )}
-                              </button>
-
-                              <span
-                                class={[
-                                  "shrink-0 font-mono text-[10px] font-semibold uppercase px-1.5 py-0.5 rounded border",
-                                  {
-                                    "border-[var(--accent)]/30 bg-[var(--accent-soft)] text-[var(--accent)]":
-                                      summary().type === "html",
-                                    "border-[var(--border-strong)] bg-[var(--bg-subtle)] text-[var(--text-secondary)]":
-                                      summary().type === "markdown",
-                                  },
-                                ]}
+                                Preview
+                              </SegmentedControlItem>
+                              <Show when={summary().type === "markdown"}>
+                                <SegmentedControlItem
+                                  value="edit"
+                                  class="art-segmented-item px-2.5 text-[11px]"
+                                >
+                                  Edit
+                                </SegmentedControlItem>
+                              </Show>
+                              <SegmentedControlItem
+                                value="source"
+                                class="art-segmented-item px-2.5 text-[11px]"
                               >
-                                {summary().type === "html" ? "HTML" : "MD"}
-                              </span>
-
-                              <h1 class="text-[13.5px] font-semibold truncate m-0">
-                                {summary().title}
-                              </h1>
-                            </div>
+                                Source
+                              </SegmentedControlItem>
+                            </SegmentedControl>
 
                             <div class="flex items-center gap-1.5 shrink-0">
-                              <SegmentedControl
-                                class="art-segmented"
-                                value={viewMode()}
-                                onValueChange={(val) => {
-                                  if (val === "preview" || val === "edit" || val === "source") {
-                                    void handleViewModeChange(val);
-                                  }
-                                }}
-                              >
-                                <SegmentedControlIndicator class="art-segmented-indicator" />
-                                <SegmentedControlItem
-                                  value="preview"
-                                  class="art-segmented-item px-2 text-[11px]"
-                                >
-                                  Preview
-                                </SegmentedControlItem>
-                                <Show when={summary().type === "markdown"}>
-                                  <SegmentedControlItem
-                                    value="edit"
-                                    class="art-segmented-item px-2 text-[11px]"
-                                  >
-                                    Edit
-                                  </SegmentedControlItem>
-                                </Show>
-                                <SegmentedControlItem
-                                  value="source"
-                                  class="art-segmented-item px-2 text-[11px]"
-                                >
-                                  Source
-                                </SegmentedControlItem>
-                              </SegmentedControl>
-
                               <Show
                                 when={
                                   summary().type === "markdown" &&
                                   viewMode() === "preview"
                                 }
                               >
-                                <OutlinePopover
-                                  headings={outlineHeadings()}
-                                  scrollContainer={previewScrollEl}
-                                />
+                                <div class={isFullWidth() ? "lg:hidden" : ""}>
+                                  <OutlinePopover
+                                    headings={outlineHeadings()}
+                                    scrollContainer={previewScrollEl}
+                                  />
+                                </div>
                               </Show>
 
                               <Show
@@ -2702,7 +2671,7 @@ export function DashboardPage(props: DashboardPageProps) {
 
                               <button
                                 type="button"
-                                class="art-btn art-btn-sm h-7 px-2 text-[11.5px] shrink-0"
+                                class="art-btn art-btn-sm h-7 px-2.5 text-[11.5px] shrink-0"
                                 onClick={() => void handleCopyLink(summary())}
                               >
                                 {copiedId() === summary().id ? (
@@ -2720,7 +2689,7 @@ export function DashboardPage(props: DashboardPageProps) {
                               <a
                                 href={buildStandaloneArtifactUrl(summary().id)}
                                 class="art-btn art-btn-ghost art-btn-sm w-7 h-7 px-0 shrink-0"
-                                title="Open standalone viewer"
+                                title="Open standalone viewer (O)"
                                 aria-label="Open standalone viewer"
                                 onClick={(e) => {
                                   e.preventDefault();
@@ -2729,6 +2698,36 @@ export function DashboardPage(props: DashboardPageProps) {
                               >
                                 <ExternalLinkIcon />
                               </a>
+
+                              <Popover
+                                open={desktopShareOpen()}
+                                onOpenChange={setDesktopShareOpen}
+                              >
+                                <PopoverTrigger
+                                  class={[
+                                    "art-btn art-btn-ghost art-btn-sm w-7 h-7 px-0 shrink-0",
+                                    {
+                                      "text-[var(--accent)] bg-[var(--accent-soft)]":
+                                        desktopShareOpen(),
+                                    },
+                                  ]}
+                                  title="Document settings, folder & delete"
+                                  aria-label="Document settings"
+                                >
+                                  <MoreHorizontalIcon class="w-4 h-4" />
+                                </PopoverTrigger>
+                                <PopoverContent
+                                  class="art-popover-content w-80"
+                                  side="bottom"
+                                  align="end"
+                                  sideOffset={8}
+                                >
+                                  <PopoverTitle class="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)] mb-2.5">
+                                    Document Settings
+                                  </PopoverTitle>
+                                  {renderShareFolderPanel(true)}
+                                </PopoverContent>
+                              </Popover>
                             </div>
                           </div>
 
@@ -2739,9 +2738,6 @@ export function DashboardPage(props: DashboardPageProps) {
                   </Show>
                 </div>
               </div>
-
-              {/* PANE 3 BOTTOM BAR: SHARE, MOVE FOLDER (n = 2) & ACTIONS */}
-              <div data-sashay-bar="preview">{renderShareFolderPanel()}</div>
             </SashayFrame>
           }
         >
@@ -2974,8 +2970,8 @@ export function DashboardPage(props: DashboardPageProps) {
             }
             return [saved, ...prev];
           });
+          setDocUrlSynced(true);
           setSelectedId(saved.id);
-          setPreviewClosed(false);
           if (isMobile()) {
             setMobilePane("preview");
           } else {

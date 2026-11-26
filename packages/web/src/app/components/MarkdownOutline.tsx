@@ -104,7 +104,7 @@ function OutlineList(props: {
                     "padding-left": `${0.75 + depth() * 0.75}rem`,
                   }}
                   class={[
-                    "w-full text-left pr-2 bg-transparent border-0 border-l-2 -ml-px cursor-pointer transition-colors block",
+                    "w-full text-left pr-2 bg-transparent border-0 border-l-2 -ml-px cursor-pointer transition-colors block focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--accent)] focus-visible:rounded-r",
                     props.compact ? "py-1 text-xs leading-snug" : "py-2 text-[13.5px] leading-snug",
                     {
                       "border-[var(--accent)] text-[var(--accent)] font-medium":
@@ -128,15 +128,28 @@ function OutlineList(props: {
 }
 
 /**
- * Sticky right-hand "On this page" rail for standalone desktop reading (/a/:id).
+ * Sticky right-hand "On this page" rail for standalone desktop reading (/a/:id)
+ * and Full Width dashboard preview.
  */
-export function DesktopOutlineRail(props: { headings: OutlineHeading[] }) {
-  const { activeId, setActiveId } = useActiveHeading(() => props.headings);
+export function DesktopOutlineRail(props: {
+  headings: OutlineHeading[];
+  scrollContainer?: () => HTMLElement | null | undefined;
+  stickyClass?: string;
+}) {
+  const { activeId, setActiveId } = useActiveHeading(
+    () => props.headings,
+    props.scrollContainer
+  );
 
   return (
     <Show when={props.headings.length >= 2}>
       <aside class="hidden lg:block w-56 shrink-0">
-        <div class="sticky top-20 max-h-[calc(100vh-6rem)] overflow-y-auto art-thin-scroll pr-1">
+        <div
+          class={
+            props.stickyClass ??
+            "sticky top-20 max-h-[calc(100vh-6rem)] overflow-y-auto art-thin-scroll pr-1"
+          }
+        >
           <div class="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)] mb-2.5">
             <ListTreeIcon class="w-3.5 h-3.5" />
             <span>On this page</span>
@@ -147,7 +160,7 @@ export function DesktopOutlineRail(props: { headings: OutlineHeading[] }) {
             compact={true}
             onSelect={(id) => {
               setActiveId(id);
-              scrollToHeading(id);
+              scrollToHeading(id, props.scrollContainer?.());
             }}
           />
         </div>

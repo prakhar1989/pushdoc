@@ -426,6 +426,70 @@
     opacity: 0;
     transform: scale(0.97);
   }
+
+  /* @ui-sdk/solid Menu styling */
+  .art-menu-content[hidden] {
+    display: none;
+  }
+
+  .art-menu-content {
+    z-index: 50;
+    min-width: 12.5rem;
+    border-radius: 0.7rem;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--text);
+    box-shadow: var(--shadow-md);
+    padding: 0.3rem;
+    font-size: 0.78rem;
+    outline: none;
+    transition: opacity 120ms ease, transform 120ms ease;
+  }
+
+  .art-menu-content[data-starting-style],
+  .art-menu-content[data-ending-style] {
+    opacity: 0;
+    transform: scale(0.97);
+  }
+
+  .art-menu-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.65rem;
+    width: 100%;
+    padding: 0.45rem 0.6rem;
+    border-radius: 0.45rem;
+    border: none;
+    background: transparent;
+    color: var(--text);
+    font-size: 0.78rem;
+    font-weight: 500;
+    text-align: left;
+    cursor: pointer;
+    outline: none;
+    transition: background-color 110ms ease, color 110ms ease;
+  }
+
+  .art-menu-item:hover,
+  .art-menu-item[data-highlighted] {
+    background: var(--surface-hover);
+  }
+
+  .art-menu-item-danger {
+    color: var(--danger);
+  }
+
+  .art-menu-item-danger:hover,
+  .art-menu-item-danger[data-highlighted] {
+    background: var(--danger-soft);
+  }
+
+  .art-menu-separator {
+    height: 1px;
+    background: var(--border);
+    margin: 0.3rem 0;
+  }
 }
 
 /* @ui-sdk/solid Toast Region */
@@ -806,53 +870,6 @@
     color: #ffffff;
   }
 
-  .art-sash-presets {
-    background: #e9e6dc;
-    border: 1px solid #ddd9cc;
-  }
-
-  :root[data-theme="dark"] .art-sash-presets {
-    background: rgba(255, 255, 255, 0.06);
-    border-color: rgba(255, 255, 255, 0.08);
-  }
-
-  .art-sash-preset-btn {
-    background: transparent;
-    color: var(--text-secondary);
-  }
-
-  .art-sash-preset-btn:hover {
-    color: var(--text);
-  }
-
-  .art-sash-preset-btn-active {
-    background: var(--surface);
-    color: var(--text);
-    box-shadow: var(--shadow-sm);
-  }
-
-  :root[data-theme="dark"] .art-sash-preset-btn {
-    color: #cfc5b0;
-  }
-
-  :root[data-theme="dark"] .art-sash-preset-btn:hover {
-    color: #ffffff;
-  }
-
-  :root[data-theme="dark"] .art-sash-preset-btn-active {
-    background: #f6eedc;
-    color: #181715;
-    box-shadow: none;
-  }
-
-  .art-sash-header-divider {
-    border-color: var(--border-strong);
-  }
-
-  :root[data-theme="dark"] .art-sash-header-divider {
-    border-color: rgba(255, 255, 255, 0.15);
-  }
-
   .art-sash-header-avatar {
     border-color: var(--border-strong);
   }
@@ -920,85 +937,119 @@
   }
 
   .art-sash-header-btn-cta {
-    background: #e85a40;
-    border-color: #e85a40;
+    background: var(--accent);
+    border-color: var(--accent);
     color: #ffffff;
     font-weight: 600;
   }
 
   .art-sash-header-btn-cta:hover {
-    background: #d94a30;
-    border-color: #d94a30;
+    background: var(--accent-hover);
+    border-color: var(--accent-hover);
     color: #ffffff;
   }
 
   :root[data-theme="dark"] .art-sash-header-btn-cta {
-    background: #f2b65a;
-    border-color: #f2b65a;
-    color: #111110;
+    background: var(--accent);
+    border-color: var(--accent);
+    color: #0b1320;
   }
 
   :root[data-theme="dark"] .art-sash-header-btn-cta:hover {
-    background: #f7c779;
-    border-color: #f7c779;
-    color: #111110;
+    background: var(--accent-hover);
+    border-color: var(--accent-hover);
+    color: #0b1320;
   }
 }
 
 [data-sashay-theme="pushdoc-sash"] {
-  --sashay-bg: #ebe8de;
+  --sashay-bg: var(--bg);
   --sashay-fg: var(--text);
   --sashay-muted: var(--text-secondary);
   --sashay-pane-bg: var(--bg);
   --sashay-pane-fg: var(--text);
   --sashay-pane-muted: var(--text-muted);
-  --sashay-raised-bg: #f0ede4;
-  --sashay-border: #dad6c9;
-  --sashay-edge-border: #dcd8cb;
+  --sashay-raised-bg: var(--bg-subtle);
+  --sashay-border: var(--border);
+  --sashay-edge-border: transparent;
   --sashay-edge-image: none;
-  --sashay-grip: #e85a40;
-  --sashay-grip-hover: #c9432b;
-  --sashay-accent: #e85a40;
-  --sashay-shadow: rgba(24, 23, 21, 0.08);
+  --sashay-grip: var(--border-strong);
+  --sashay-grip-hover: var(--accent);
+  --sashay-accent: var(--accent);
+  --sashay-shadow: rgba(24, 23, 21, 0.06);
   --sashay-radius: 6px;
-  --sashay-edge-width: 16px;
-  --sashay-spine-width: 1.9rem;
-  --sashay-bar-size: 2.45rem;
+  --sashay-edge-width: 5px;
+  --sashay-spine-width: 1.75rem;
+  --sashay-bar-size: 2.25rem;
   --sashay-font-size: 0.72rem;
   --sashay-label-font: var(--font-sans);
   --sashay-label-case: none;
   --sashay-label-weight: 600;
   --sashay-label-spacing: 0.01em;
   --sashay-grip-image: linear-gradient(currentColor 0 0);
-  --sashay-grip-width: 6px;
-  --sashay-grip-height: 42px;
-  --sashay-grip-radius: 4px;
+  --sashay-grip-width: 3px;
+  --sashay-grip-height: 32px;
+  --sashay-grip-radius: 999px;
   --sashay-chevron: polygon(50% 24%, 92% 76%, 8% 76%);
   --sashay-chevron-open: polygon(50% 24%, 92% 76%, 8% 76%);
   --sashay-chevron-turn: 180deg;
-  --sashay-mark-inset: 8%;
-  --sashay-mark-width: 4px;
+  --sashay-mark-inset: 10%;
+  --sashay-mark-width: 3px;
   --sashay-mark-image: currentColor;
-  --sashay-mark-glow: rgba(232, 90, 64, 0.35);
-  --sashay-fling-width: 4px;
-  --sashay-fling-reach: 1.25;
+  --sashay-mark-glow: rgba(29, 95, 167, 0.3);
+  --sashay-fling-width: 3px;
+  --sashay-fling-reach: 1.15;
 }
 
 :root[data-theme="dark"] [data-sashay-theme="pushdoc-sash"] {
-  --sashay-bg: #10100e;
-  --sashay-fg: #ecebe4;
-  --sashay-muted: #9b978c;
+  --sashay-bg: var(--bg);
+  --sashay-fg: var(--text);
+  --sashay-muted: var(--text-secondary);
   --sashay-pane-bg: var(--bg);
   --sashay-pane-fg: var(--text);
   --sashay-pane-muted: var(--text-muted);
-  --sashay-raised-bg: #191916;
-  --sashay-border: #31302a;
-  --sashay-edge-border: #090908;
-  --sashay-grip: #e89b48;
-  --sashay-grip-hover: #f7c779;
-  --sashay-accent: #f2b65a;
-  --sashay-shadow: rgba(0, 0, 0, 0.6);
-  --sashay-mark-glow: rgba(242, 182, 90, 0.45);
+  --sashay-raised-bg: var(--bg-subtle);
+  --sashay-border: var(--border);
+  --sashay-edge-border: transparent;
+  --sashay-grip: var(--border-strong);
+  --sashay-grip-hover: var(--accent);
+  --sashay-accent: var(--accent);
+  --sashay-shadow: rgba(0, 0, 0, 0.45);
+  --sashay-mark-glow: rgba(110, 168, 247, 0.35);
+}
+
+[data-sashay-theme="pushdoc-sash"] [data-sashay-edge] {
+  background-color: transparent;
+  background-image: linear-gradient(
+    to right,
+    transparent 0 2px,
+    var(--border) 2px 3px,
+    transparent 3px 100%
+  );
+  border-left: 0;
+  border-right: 0;
+  box-shadow: none;
+  transition: background-color 140ms ease;
+}
+
+[data-sashay-theme="pushdoc-sash"] [data-sashay-edge]:hover,
+[data-sashay-theme="pushdoc-sash"] [data-sashay-edge]:active {
+  background-color: transparent;
+  background-image: linear-gradient(
+    to right,
+    transparent 0 1.5px,
+    var(--accent) 1.5px 3.5px,
+    transparent 3.5px 100%
+  );
+}
+
+[data-sashay-theme="pushdoc-sash"] [data-sashay-dots] {
+  opacity: 0;
+  transition: opacity 150ms ease, color 150ms ease;
+}
+
+[data-sashay-theme="pushdoc-sash"] [data-sashay-edge]:is(:hover, :active) [data-sashay-dots] {
+  opacity: 0.9;
 }
 
 [data-sashay-theme="pushdoc-sash"] [data-sashay-pane] {
@@ -1027,10 +1078,9 @@
   min-height: 0;
 }
 
-/* Make Sashay's leaf close button sit cleanly inside Preview's top bar */
+/* Hide Sashay's leaf close button — layout presets handle pane visibility */
 [data-sashay-theme="pushdoc-sash"] [data-sashay-close] {
-  top: 8px;
-  margin-left: -34px;
+  display: none;
 }
 
 /* Subtle custom scrollbars inside panes */

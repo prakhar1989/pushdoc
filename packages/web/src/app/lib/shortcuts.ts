@@ -43,7 +43,7 @@ export function getShortcutGroups(): ShortcutGroup[] {
       items: [
         { keys: ["/", `${mod}K`], description: "Focus artifact search" },
         { keys: ["J", "K"], description: "Next / previous artifact" },
-        { keys: ["H"], description: "Go home & clear URL" },
+        { keys: ["H"], description: "Go home (All Docs)" },
         { keys: ["?"], description: "Show / hide keyboard shortcuts" },
       ],
     },
