@@ -19,8 +19,12 @@ fi
 
 echo "Installing artifacts CLI to \$BIN_PATH..."
 mkdir -p "\$BIN_DIR"
-curl -fsSL "\$ORIGIN/cli.mjs" -o "\$BIN_PATH"
-chmod +x "\$BIN_PATH"
+curl -fsSL "\$ORIGIN/cli.mjs" -o "\$BIN_DIR/artifacts.mjs"
+cat <<'EOF' > "\$BIN_PATH"
+#!/bin/sh
+exec node "\$(dirname "\$0")/artifacts.mjs" "\$@"
+EOF
+chmod +x "\$BIN_PATH" "\$BIN_DIR/artifacts.mjs"
 
 # Seed default endpoint URL while preserving any existing token
 mkdir -p "\$CONFIG_DIR"

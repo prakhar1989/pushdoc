@@ -5,6 +5,10 @@ export default defineConfig({
   format: ["esm"],
   target: "node20",
   clean: true,
+  deps: {
+    alwaysBundle: [/^@artifacts\//],
+    onlyBundle: false,
+  },
   banner: {
     js: "#!/usr/bin/env node",
   },
