@@ -319,7 +319,10 @@ export function DashboardPage(props: DashboardPageProps) {
     const f = selectedFolder();
     if (f) params.set("folder", f.path);
     const docId = selectedId();
-    if (docId && !previewClosed()) params.set("doc", docId);
+    const showDocInUrl = isMobile()
+      ? mobilePane() === "preview"
+      : !previewClosed();
+    if (docId && showDocInUrl) params.set("doc", docId);
     const code = layoutCode();
     if (code && !isMobile()) params.set("layout", code);
     const qs = params.toString();
@@ -538,6 +541,7 @@ export function DashboardPage(props: DashboardPageProps) {
       code: layoutCode(),
       closed: previewClosed(),
       mobile: isMobile(),
+      pane: mobilePane(),
     }),
     () => {
       syncUrl();
@@ -869,7 +873,7 @@ export function DashboardPage(props: DashboardPageProps) {
                   selection().kind !== "all",
               },
             ]}
-            onClick={() => selectNav({ kind: "all" })}
+            onClick={() => resetToHome()}
           >
             <span class="flex items-center gap-2 truncate">
               <LayersIcon class="w-3.5 h-3.5 opacity-75 shrink-0" />
@@ -1648,11 +1652,22 @@ export function DashboardPage(props: DashboardPageProps) {
           </a>
 
           <span class="opacity-30 hidden md:inline">/</span>
-          <span class="hidden md:inline text-xs text-[#c7bfa9] truncate">
+          <button
+            type="button"
+            class="hidden md:inline text-xs text-[#c7bfa9] hover:text-white truncate bg-transparent border-0 p-0 cursor-pointer transition-colors"
+            onClick={() => {
+              const f = selectedFolder();
+              if (f) {
+                selectNav({ kind: "folder", folderId: f.id });
+              } else {
+                resetToHome();
+              }
+            }}
+          >
             {selectedFolder()
               ? selectedFolder()!.path.replace("/", " / ")
               : activeListTitle()}
-          </span>
+          </button>
         </div>
 
         {/* Desktop Layout Snap Presets (3-Pane / Reader 2:1 / Full Width) */}

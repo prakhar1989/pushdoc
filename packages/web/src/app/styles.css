@@ -461,8 +461,8 @@
 
 /* Editorial Markdown Prose */
 .art-prose {
-  font-size: 1.03rem;
-  line-height: 1.75;
+  font-size: 1rem;
+  line-height: 1.55;
   color: var(--text);
   min-width: 0;
   overflow-wrap: break-word;
@@ -501,7 +501,7 @@
 }
 
 .art-prose p {
-  margin: 0 0 1.15em;
+  margin: 0 0 0.9em;
 }
 
 .art-prose a {
@@ -517,7 +517,7 @@
 
 .art-prose ul,
 .art-prose ol {
-  margin: 0 0 1.2em;
+  margin: 0 0 0.95em;
   padding-left: 1.5rem;
 }
 
@@ -530,7 +530,7 @@
 }
 
 .art-prose li {
-  margin: 0.35em 0;
+  margin: 0.22em 0;
 }
 
 .art-prose blockquote {
@@ -562,15 +562,15 @@
 }
 
 .art-prose pre {
-  margin: 1.4em 0;
-  padding: 1rem 1.15rem;
+  margin: 1.2em 0;
+  padding: 0.9rem 1.1rem;
   border-radius: 0.65rem;
   background: var(--bg-subtle);
   border: 1px solid var(--border);
   overflow-x: auto;
   font-family: var(--font-mono);
   font-size: 0.84rem;
-  line-height: 1.6;
+  line-height: 1.5;
 }
 
 .art-prose pre code {
