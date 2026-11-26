@@ -130,6 +130,15 @@
     border-color: var(--border-strong);
   }
 
+  .art-btn:focus {
+    outline: none;
+  }
+
+  .art-btn:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+
   .art-btn:active:not(:disabled) {
     transform: translateY(0.5px);
   }

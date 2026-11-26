@@ -110,12 +110,12 @@ export function AgentOnboardingCard(props: AgentOnboardingCardProps) {
         </Show>
       </div>
 
-      <div class="p-4 space-y-3">
+      <div class="p-4 flex flex-col gap-3.5">
         <pre class="font-mono text-[11.5px] leading-relaxed text-[var(--text-secondary)] bg-[var(--bg-subtle)] border border-[var(--border)] rounded-lg p-3 overflow-x-auto m-0 whitespace-pre-wrap">
           {devicePrompt}
         </pre>
 
-        <div class="flex flex-wrap items-center justify-between gap-2">
+        <div class="flex flex-wrap items-center justify-between gap-2.5">
           <div class="flex flex-wrap items-center gap-2">
             <button
               type="button"
@@ -162,7 +162,7 @@ export function AgentOnboardingCard(props: AgentOnboardingCardProps) {
         </div>
 
         <Show when={props.compact}>
-          <div class="flex items-center justify-between gap-2 pt-1 text-xs">
+          <div class="flex items-center justify-between gap-2 pt-3 border-t border-[var(--border)] text-xs">
             <code class="font-mono text-[11px] text-[var(--text-muted)] truncate">
               {curlCmd}
             </code>
