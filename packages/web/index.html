@@ -2,18 +2,22 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <title>Pushdoc — Publish & Share HTML and Markdown</title>
     <meta
       name="description"
       content="Lightweight, agent-first platform for publishing and sharing HTML prototypes and Markdown documents with theme-aware Mermaid diagrams."
     />
+    <meta name="theme-color" content="#faf9f5" />
+    <meta name="application-name" content="Pushdoc" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-title" content="Pushdoc" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <link rel="manifest" href="/manifest.webmanifest" />
     <link rel="alternate" type="text/markdown" title="Agent onboarding" href="/llms.txt" />
-    <link
-      rel="icon"
-      type="image/svg+xml"
-      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%231d5fa7'/%3E%3Cpath d='M10 8.5h8.2L22.5 12.8V23.5a1.5 1.5 0 0 1-1.5 1.5H11a1.5 1.5 0 0 1-1.5-1.5V10A1.5 1.5 0 0 1 11 8.5Z' fill='none' stroke='%23fff' stroke-width='2' stroke-linejoin='round'/%3E%3Cpath d='M16 20.5v-6.5m0 0-2.6 2.6M16 14l2.6 2.6' fill='none' stroke='%23fff' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E"
-    />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
     <!-- HTML artifacts render in an iframe on the cookie-less sandbox origin -->
     <link rel="preconnect" href="https://view.pushdoc.dev" />
     <!-- Fonts are self-hosted via @fontsource (see styles.css); the primary
@@ -26,6 +30,8 @@
           var theme = saved === "dark" || saved === "light" ? saved : prefersDark ? "dark" : "light";
           document.documentElement.dataset.theme = theme;
           if (theme === "dark") document.documentElement.classList.add("dark");
+          var meta = document.querySelector('meta[name="theme-color"]');
+          if (meta) meta.setAttribute("content", theme === "dark" ? "#111110" : "#faf9f5");
         } catch (_) {}
       })();
     </script>

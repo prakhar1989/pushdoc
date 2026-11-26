@@ -2375,7 +2375,7 @@ export function DashboardPage(props: DashboardPageProps) {
                       class="fixed inset-0 z-40 bg-black/45 backdrop-blur-[2px]"
                       onClick={() => setMobileShareOpen(false)}
                     />
-                    <div class="fixed inset-x-0 bottom-0 z-50 rounded-t-2xl border-t border-[var(--border)] bg-[var(--surface)] shadow-[var(--shadow-md)] p-4 pb-6 space-y-3 max-h-[75dvh] overflow-y-auto">
+                    <div class="fixed inset-x-0 bottom-0 z-50 rounded-t-2xl border-t border-[var(--border)] bg-[var(--surface)] shadow-[var(--shadow-md)] p-4 pb-[calc(1.5rem+env(safe-area-inset-bottom,0px))] space-y-3 max-h-[75dvh] overflow-y-auto">
                       <div class="flex items-center justify-between gap-2">
                         <div class="min-w-0">
                           <div class="text-sm font-semibold truncate">
