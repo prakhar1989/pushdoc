@@ -585,7 +585,7 @@ export function ArtifactViewerPage(props: ArtifactViewerPageProps) {
       {/* Main Content Area */}
       <main class="flex-1 flex flex-col">
         <Show when={loading()}>
-          <div class="max-w-3xl w-full mx-auto px-5 py-16 space-y-4">
+          <div class="max-w-[68rem] w-full mx-auto px-5 sm:px-8 lg:px-12 py-16 space-y-4">
             <div class="h-8 w-1/2 rounded bg-[var(--surface)] border border-[var(--border)] animate-pulse" />
             <div class="h-4 w-full rounded bg-[var(--surface)] border border-[var(--border)] animate-pulse" />
             <div class="h-4 w-5/6 rounded bg-[var(--surface)] border border-[var(--border)] animate-pulse" />
@@ -627,7 +627,7 @@ export function ArtifactViewerPage(props: ArtifactViewerPageProps) {
             <Show
               when={viewMode() === "preview"}
               fallback={
-                <div class="max-w-5xl w-full mx-auto px-5 py-8">
+                <div class="max-w-[74rem] w-full mx-auto px-5 sm:px-8 py-8">
                   <Show
                     when={!loadingSource() && sourceCode() !== null}
                     fallback={
@@ -655,7 +655,7 @@ export function ArtifactViewerPage(props: ArtifactViewerPageProps) {
               <Show
                 when={a().type === "html"}
                 fallback={
-                  <div class="max-w-[48rem] w-full mx-auto px-5 sm:px-8 py-10 sm:py-14">
+                  <div class="max-w-[68rem] w-full mx-auto px-5 sm:px-8 lg:px-12 py-10 sm:py-14">
                     <Loading
                       fallback={
                         <div class="space-y-3 py-4">

@@ -1411,7 +1411,7 @@ export function DashboardPage(props: DashboardPageProps) {
         <Show
           when={!loadingDetail() && selectedDetail()}
           fallback={
-            <div class="max-w-3xl w-full mx-auto px-5 md:px-6 py-8 md:py-10 space-y-4">
+            <div class="max-w-[68rem] w-full mx-auto px-5 md:px-10 lg:px-12 py-8 md:py-10 space-y-4">
               <div class="h-7 w-1/2 rounded bg-[var(--bg-subtle)] animate-pulse" />
               <div class="h-4 w-full rounded bg-[var(--bg-subtle)] animate-pulse" />
               <div class="h-4 w-4/5 rounded bg-[var(--bg-subtle)] animate-pulse" />
@@ -1422,7 +1422,7 @@ export function DashboardPage(props: DashboardPageProps) {
             <Show
               when={viewMode() === "preview"}
               fallback={
-                <div class="p-4 md:p-5 max-w-5xl w-full mx-auto min-w-0">
+                <div class="p-4 md:p-6 max-w-[74rem] w-full mx-auto min-w-0">
                   <Show
                     when={!loadingSource() && sourceCode() !== null}
                     fallback={
@@ -1450,7 +1450,7 @@ export function DashboardPage(props: DashboardPageProps) {
               <Show
                 when={detail().type === "html"}
                 fallback={
-                  <div class="max-w-[48rem] w-full mx-auto px-5 md:px-9 py-6 md:py-10 min-w-0">
+                  <div class="max-w-[68rem] w-full mx-auto px-5 md:px-10 lg:px-12 py-6 md:py-10 min-w-0">
                     <Loading
                       fallback={
                         <div class="space-y-3 py-4">
