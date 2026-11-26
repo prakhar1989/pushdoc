@@ -23,6 +23,16 @@ import {
   resolveFolderByPath,
   resolveOrCreateFolderPath,
 } from "./folders.js";
+import {
+  SNIPPET_MARK_END,
+  SNIPPET_MARK_START,
+  buildFtsQuery,
+  deleteArtifactSearchIndex,
+  ensureUserSearchIndex,
+  normalizeSearchSnippet,
+  reindexUserArtifacts,
+  upsertArtifactSearchIndex,
+} from "../search.js";
 
 interface ArtifactRow {
   id: string;
@@ -37,6 +47,7 @@ interface ArtifactRow {
   created_at: number;
   updated_at: number;
   author_name?: string | null;
+  match_snippet?: string | null;
 }
 
 function extForType(type: ArtifactType): string {
@@ -52,6 +63,7 @@ function toSummary(
   appOrigin: string,
   currentUserId?: string | null
 ): ArtifactSummary {
+  const snippet = normalizeSearchSnippet(row.match_snippet);
   return {
     id: row.id,
     userId: row.user_id,
@@ -66,6 +78,7 @@ function toSummary(
     url: `${appOrigin}/a/${row.id}`,
     isOwner: currentUserId ? row.user_id === currentUserId : false,
     authorName: row.author_name ?? null,
+    ...(snippet ? { snippet } : {}),
   };
 }
 
@@ -84,7 +97,7 @@ const FOLDER_PATH_EXPR = `
 
 export const artifactsRoutes = new Hono<AppEnv>();
 
-// GET /api/artifacts — list signed-in user's artifacts
+// GET /api/artifacts — list or full-text search signed-in user's artifacts
 artifactsRoutes.get("/", requireAuth, async (c) => {
   const user = c.get("user")!;
   const q = c.req.query("q")?.trim();
@@ -98,10 +111,6 @@ artifactsRoutes.get("/", requireAuth, async (c) => {
   const conditions: string[] = ["a.user_id = ?"];
   const params: (string | number)[] = [user.id];
 
-  if (q) {
-    conditions.push("LOWER(a.title) LIKE ?");
-    params.push(`%${q.toLowerCase()}%`);
-  }
   if (type === "html" || type === "markdown") {
     conditions.push("a.type = ?");
     params.push(type);
@@ -150,6 +159,72 @@ artifactsRoutes.get("/", requireAuth, async (c) => {
     }
   }
 
+  const appOrigin = getAppOrigin(c.env, c.req.raw);
+
+  if (q) {
+    await ensureUserSearchIndex(c.env.DB, c.env.BUCKET, user.id).catch(
+      () => undefined
+    );
+    const ftsQuery = buildFtsQuery(q);
+    const likePattern = `%${q.toLowerCase()}%`;
+
+    if (ftsQuery) {
+      const ftsConditions = [
+        ...conditions,
+        `(fts_hits.artifact_id IS NOT NULL
+          OR LOWER(a.title) LIKE ?
+          OR LOWER(a.id) LIKE ?
+          OR LOWER(COALESCE(CASE WHEN f.id IS NULL THEN '' WHEN pf.slug IS NOT NULL THEN pf.slug || '/' || f.slug ELSE f.slug END, '')) LIKE ?)`,
+      ];
+      const ftsParams: (string | number)[] = [
+        SNIPPET_MARK_START,
+        SNIPPET_MARK_END,
+        user.id,
+        ftsQuery,
+        ...params,
+        likePattern,
+        likePattern,
+        likePattern,
+        limit,
+      ];
+
+      const result = await c.env.DB.prepare(
+        `WITH fts_hits AS (
+           SELECT
+             artifact_id,
+             bm25(artifacts_fts, 0.0, 0.0, 5.0, 1.0) AS rank,
+             snippet(artifacts_fts, 3, ?, ?, '…', 22) AS match_snippet
+           FROM artifacts_fts
+           WHERE user_id = ? AND artifacts_fts MATCH ?
+         )
+         SELECT a.*, u.name AS author_name, ${FOLDER_PATH_EXPR},
+                fts_hits.match_snippet
+         FROM artifacts a
+         LEFT JOIN user u ON u.id = a.user_id
+         ${FOLDER_JOIN_SQL}
+         LEFT JOIN fts_hits ON fts_hits.artifact_id = a.id
+         WHERE ${ftsConditions.join(" AND ")}
+         ORDER BY
+           CASE WHEN fts_hits.rank IS NOT NULL THEN 0 ELSE 1 END ASC,
+           COALESCE(fts_hits.rank, 0) ASC,
+           a.updated_at DESC
+         LIMIT ?`
+      )
+        .bind(...ftsParams)
+        .all<ArtifactRow>();
+
+      const items = (result.results ?? []).map((row) =>
+        toSummary(row, appOrigin, user.id)
+      );
+      return c.json({ artifacts: items });
+    }
+
+    conditions.push(
+      `(LOWER(a.title) LIKE ? OR LOWER(a.id) LIKE ? OR LOWER(COALESCE(CASE WHEN f.id IS NULL THEN '' WHEN pf.slug IS NOT NULL THEN pf.slug || '/' || f.slug ELSE f.slug END, '')) LIKE ?)`
+    );
+    params.push(likePattern, likePattern, likePattern);
+  }
+
   params.push(limit);
 
   const result = await c.env.DB.prepare(
@@ -164,11 +239,17 @@ artifactsRoutes.get("/", requireAuth, async (c) => {
     .bind(...params)
     .all<ArtifactRow>();
 
-  const appOrigin = getAppOrigin(c.env, c.req.raw);
   const items = (result.results ?? []).map((row) =>
     toSummary(row, appOrigin, user.id)
   );
   return c.json({ artifacts: items });
+});
+
+// POST /api/artifacts/reindex — rebuild FTS5 index for signed-in user
+artifactsRoutes.post("/reindex", requireAuth, async (c) => {
+  const user = c.get("user")!;
+  const indexed = await reindexUserArtifacts(c.env.DB, c.env.BUCKET, user.id);
+  return c.json({ ok: true, indexed });
 });
 
 // POST /api/artifacts — create new artifact
@@ -258,6 +339,14 @@ artifactsRoutes.post("/", requireAuth, async (c) => {
     await c.env.BUCKET.delete(r2Key).catch(() => undefined);
     throw err;
   }
+
+  await upsertArtifactSearchIndex(c.env.DB, {
+    artifactId: id,
+    userId: user.id,
+    title,
+    content,
+    type,
+  }).catch(() => undefined);
 
   const appOrigin = getAppOrigin(c.env, c.req.raw);
   const summary: ArtifactSummary = {
@@ -417,6 +506,7 @@ artifactsRoutes.put("/:id", requireAuth, async (c) => {
   const nextR2Key = r2KeyFor(user.id, id, nextType);
   let nextSizeBytes = existing.size_bytes;
 
+  let updatedContentForIndex: string | undefined;
   if (parsed.data.content !== undefined) {
     nextSizeBytes = utf8ByteLength(parsed.data.content);
     if (nextSizeBytes > MAX_ARTIFACT_BYTES) {
@@ -436,6 +526,7 @@ artifactsRoutes.put("/:id", requireAuth, async (c) => {
     if (nextR2Key !== existing.r2_key) {
       await c.env.BUCKET.delete(existing.r2_key).catch(() => undefined);
     }
+    updatedContentForIndex = parsed.data.content;
   } else if (nextR2Key !== existing.r2_key) {
     const prevObj = await c.env.BUCKET.get(existing.r2_key);
     if (prevObj) {
@@ -449,6 +540,7 @@ artifactsRoutes.put("/:id", requireAuth, async (c) => {
         },
       });
       await c.env.BUCKET.delete(existing.r2_key).catch(() => undefined);
+      updatedContentForIndex = text;
     }
   }
 
@@ -470,6 +562,25 @@ artifactsRoutes.put("/:id", requireAuth, async (c) => {
       user.id
     )
     .run();
+
+  if (
+    updatedContentForIndex !== undefined ||
+    nextTitle !== existing.title ||
+    nextType !== existing.type
+  ) {
+    let indexContent = updatedContentForIndex;
+    if (indexContent === undefined) {
+      const obj = await c.env.BUCKET.get(nextR2Key).catch(() => null);
+      indexContent = obj ? await obj.text() : "";
+    }
+    await upsertArtifactSearchIndex(c.env.DB, {
+      artifactId: id,
+      userId: user.id,
+      title: nextTitle,
+      content: indexContent,
+      type: nextType,
+    }).catch(() => undefined);
+  }
 
   const appOrigin = getAppOrigin(c.env, c.req.raw);
   return c.json({
@@ -510,6 +621,7 @@ artifactsRoutes.delete("/:id", requireAuth, async (c) => {
   await c.env.DB.prepare(`DELETE FROM artifacts WHERE id = ? AND user_id = ?`)
     .bind(id, user.id)
     .run();
+  await deleteArtifactSearchIndex(c.env.DB, id).catch(() => undefined);
   await c.env.BUCKET.delete(existing.r2_key).catch(() => undefined);
 
   return c.json({ ok: true, id });

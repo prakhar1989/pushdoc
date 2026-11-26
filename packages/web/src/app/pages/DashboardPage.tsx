@@ -111,6 +111,28 @@ function readInitialQuery() {
   };
 }
 
+function parseSnippetParts(
+  snippet: string
+): Array<{ text: string; hit: boolean }> {
+  const parts: Array<{ text: string; hit: boolean }> = [];
+  const regex = /\[\[H\]\]([\s\S]*?)\[\[\/H\]\]/g;
+  let lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = regex.exec(snippet)) !== null) {
+    if (match.index > lastIndex) {
+      parts.push({ text: snippet.slice(lastIndex, match.index), hit: false });
+    }
+    if (match[1]) {
+      parts.push({ text: match[1], hit: true });
+    }
+    lastIndex = match.index + match[0].length;
+  }
+  if (lastIndex < snippet.length) {
+    parts.push({ text: snippet.slice(lastIndex), hit: false });
+  }
+  return parts;
+}
+
 function readIsMobile(): boolean {
   if (typeof window === "undefined") return false;
   return window.matchMedia("(max-width: 767px)").matches;
@@ -145,6 +167,11 @@ export function DashboardPage(props: DashboardPageProps) {
   const [selection, setSelection] = createSignal<NavSelection>({ kind: "all" });
   const [expandedProjects, setExpandedProjects] = createSignal<Record<string, boolean>>({});
   const [search, setSearch] = createSignal("");
+  const [searchResults, setSearchResults] = createSignal<{
+    query: string;
+    items: ArtifactSummary[];
+  } | null>(null);
+  const [searching, setSearching] = createSignal(false);
   const [typeFilter, setTypeFilter] = createSignal<"all" | "markdown" | "html">("all");
 
   const [selectedId, setSelectedId] = createSignal<string | null>(
@@ -234,13 +261,53 @@ export function DashboardPage(props: DashboardPageProps) {
     return { direct, total };
   });
 
+  let searchRequestSeq = 0;
+
+  createEffect(
+    () => ({ q: search().trim(), list: artifacts() }),
+    ({ q }) => {
+      if (!q) {
+        searchRequestSeq += 1;
+        setSearchResults(null);
+        setSearching(false);
+        return;
+      }
+
+      const seq = ++searchRequestSeq;
+      setSearching(true);
+      const timer = setTimeout(() => {
+        void api
+          .listArtifacts({ q })
+          .then((res) => {
+            if (seq !== searchRequestSeq) return;
+            setSearchResults({ query: q, items: res.artifacts });
+          })
+          .catch(() => {
+            if (seq !== searchRequestSeq) return;
+            setSearchResults(null);
+          })
+          .finally(() => {
+            if (seq === searchRequestSeq) {
+              setSearching(false);
+            }
+          });
+      }, 180);
+
+      return () => clearTimeout(timer);
+    }
+  );
+
   const filteredArtifacts = createMemo(() => {
     const sel = selection();
-    const q = search().trim().toLowerCase();
+    const rawQ = search().trim();
+    const q = rawQ.toLowerCase();
     const tf = typeFilter();
     const byId = folderById();
+    const remote = searchResults();
+    const useRemote = Boolean(rawQ && remote && remote.query === rawQ);
+    const source = useRemote ? remote!.items : artifacts();
 
-    return artifacts().filter((a) => {
+    return source.filter((a) => {
       if (sel.kind === "unfiled" && a.folderId !== null) return false;
       if (sel.kind === "public" && a.visibility !== "public") return false;
       if (sel.kind === "folder") {
@@ -257,6 +324,7 @@ export function DashboardPage(props: DashboardPageProps) {
       }
       if (tf !== "all" && a.type !== tf) return false;
       if (
+        !useRemote &&
         q &&
         !a.title.toLowerCase().includes(q) &&
         !a.id.toLowerCase().includes(q) &&
@@ -1349,8 +1417,8 @@ export function DashboardPage(props: DashboardPageProps) {
                 searchInputEl = el;
               }}
               type="search"
-              class="art-input h-9 md:h-8 pl-8 text-sm md:text-xs"
-              placeholder="Filter artifacts by title or folder... (/)"
+              class="art-input h-9 md:h-8 pl-8 pr-7 text-sm md:text-xs"
+              placeholder="Search docs (title, content, folder)... (/)"
               value={search()}
               onInput={(e) => setSearch(e.currentTarget.value)}
               onKeyDown={(e) => {
@@ -1359,6 +1427,12 @@ export function DashboardPage(props: DashboardPageProps) {
                 }
               }}
             />
+            <Show when={searching()}>
+              <span
+                class="w-3 h-3 rounded-full border-2 border-[var(--border-strong)] border-t-[var(--accent)] animate-spin absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none"
+                aria-label="Searching"
+              />
+            </Show>
           </div>
         </div>
 
@@ -1461,6 +1535,22 @@ export function DashboardPage(props: DashboardPageProps) {
                             {formatRelativeTime(item.updatedAt)}
                           </span>
                         </div>
+
+                        <Show when={item.snippet && search().trim()}>
+                          <p class="mt-1.5 mb-0 text-[12px] md:text-[11.5px] leading-snug text-[var(--text-secondary)] line-clamp-2 break-words">
+                            <For each={parseSnippetParts(item.snippet!)}>
+                              {(part) =>
+                                part.hit ? (
+                                  <mark class="bg-[var(--accent-soft)] text-[var(--text)] font-medium rounded-sm px-0.5">
+                                    {part.text}
+                                  </mark>
+                                ) : (
+                                  part.text
+                                )
+                              }
+                            </For>
+                          </p>
+                        </Show>
 
                         <div class="mt-2 flex items-center justify-between gap-2 text-[11.5px] md:text-[11px]">
                           <div class="flex items-center gap-1.5 min-w-0 font-mono text-[var(--text-muted)]">

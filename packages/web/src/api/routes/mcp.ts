@@ -29,6 +29,15 @@ import {
   resolveOrCreateFolderPath,
   type FolderRow,
 } from "./folders.js";
+import {
+  SNIPPET_MARK_END,
+  SNIPPET_MARK_START,
+  buildFtsQuery,
+  deleteArtifactSearchIndex,
+  ensureUserSearchIndex,
+  normalizeSearchSnippet,
+  upsertArtifactSearchIndex,
+} from "../search.js";
 
 const SUPPORTED_PROTOCOL_VERSIONS = [
   "2025-06-18",
@@ -56,6 +65,7 @@ interface ArtifactRow {
   created_at: number;
   updated_at: number;
   author_name?: string | null;
+  match_snippet?: string | null;
 }
 
 function r2KeyFor(userId: string, id: string, type: ArtifactType): string {
@@ -67,6 +77,7 @@ function toSummary(
   appOrigin: string,
   currentUserId: string
 ): ArtifactSummary {
+  const snippet = normalizeSearchSnippet(row.match_snippet);
   return {
     id: row.id,
     userId: row.user_id,
@@ -81,6 +92,7 @@ function toSummary(
     url: `${appOrigin}/a/${row.id}`,
     isOwner: row.user_id === currentUserId,
     authorName: row.author_name ?? null,
+    ...(snippet ? { snippet } : {}),
   };
 }
 
@@ -187,7 +199,8 @@ const MCP_TOOLS = [
       properties: {
         q: {
           type: "string",
-          description: "Optional case-insensitive title search filter.",
+          description:
+            "Optional full-text search query across document titles, content, and folder paths.",
         },
         type: {
           type: "string",
@@ -469,6 +482,14 @@ async function callTool(
       throw err;
     }
 
+    await upsertArtifactSearchIndex(env.DB, {
+      artifactId: id,
+      userId: user.id,
+      title,
+      content,
+      type,
+    }).catch(() => undefined);
+
     const summary: ArtifactSummary = {
       id,
       userId: user.id,
@@ -545,6 +566,7 @@ async function callTool(
     const nextR2Key = r2KeyFor(user.id, id, nextType);
     let nextSizeBytes = existing.size_bytes;
 
+    let updatedContentForIndex: string | undefined;
     if (parsed.data.content !== undefined) {
       nextSizeBytes = utf8ByteLength(parsed.data.content);
       if (nextSizeBytes > MAX_ARTIFACT_BYTES) {
@@ -561,6 +583,7 @@ async function callTool(
       if (nextR2Key !== existing.r2_key) {
         await env.BUCKET.delete(existing.r2_key).catch(() => undefined);
       }
+      updatedContentForIndex = parsed.data.content;
     } else if (nextR2Key !== existing.r2_key) {
       const prevObj = await env.BUCKET.get(existing.r2_key);
       if (prevObj) {
@@ -574,6 +597,7 @@ async function callTool(
           },
         });
         await env.BUCKET.delete(existing.r2_key).catch(() => undefined);
+        updatedContentForIndex = text;
       }
     }
 
@@ -595,6 +619,25 @@ async function callTool(
         user.id
       )
       .run();
+
+    if (
+      updatedContentForIndex !== undefined ||
+      nextTitle !== existing.title ||
+      nextType !== existing.type
+    ) {
+      let indexContent = updatedContentForIndex;
+      if (indexContent === undefined) {
+        const obj = await env.BUCKET.get(nextR2Key).catch(() => null);
+        indexContent = obj ? await obj.text() : "";
+      }
+      await upsertArtifactSearchIndex(env.DB, {
+        artifactId: id,
+        userId: user.id,
+        title: nextTitle,
+        content: indexContent,
+        type: nextType,
+      }).catch(() => undefined);
+    }
 
     const summary: ArtifactSummary = {
       id,
@@ -625,10 +668,6 @@ async function callTool(
     const conditions: string[] = ["a.user_id = ?"];
     const params: (string | number)[] = [user.id];
 
-    if (parsed.data.q) {
-      conditions.push("LOWER(a.title) LIKE ?");
-      params.push(`%${parsed.data.q.toLowerCase()}%`);
-    }
     if (parsed.data.type) {
       conditions.push("a.type = ?");
       params.push(parsed.data.type);
@@ -665,7 +704,73 @@ async function callTool(
       }
     }
 
-    params.push(parsed.data.limit ?? 50);
+    const limit = parsed.data.limit ?? 50;
+
+    if (parsed.data.q) {
+      await ensureUserSearchIndex(env.DB, env.BUCKET, user.id).catch(
+        () => undefined
+      );
+      const ftsQuery = buildFtsQuery(parsed.data.q);
+      const likePattern = `%${parsed.data.q.toLowerCase()}%`;
+
+      if (ftsQuery) {
+        const ftsConditions = [
+          ...conditions,
+          `(fts_hits.artifact_id IS NOT NULL
+            OR LOWER(a.title) LIKE ?
+            OR LOWER(a.id) LIKE ?
+            OR LOWER(COALESCE(CASE WHEN f.id IS NULL THEN '' WHEN pf.slug IS NOT NULL THEN pf.slug || '/' || f.slug ELSE f.slug END, '')) LIKE ?)`,
+        ];
+        const ftsParams: (string | number)[] = [
+          SNIPPET_MARK_START,
+          SNIPPET_MARK_END,
+          user.id,
+          ftsQuery,
+          ...params,
+          likePattern,
+          likePattern,
+          likePattern,
+          limit,
+        ];
+
+        const result = await env.DB.prepare(
+          `WITH fts_hits AS (
+             SELECT
+               artifact_id,
+               bm25(artifacts_fts, 0.0, 0.0, 5.0, 1.0) AS rank,
+               snippet(artifacts_fts, 3, ?, ?, '…', 22) AS match_snippet
+             FROM artifacts_fts
+             WHERE user_id = ? AND artifacts_fts MATCH ?
+           )
+           SELECT a.*, u.name AS author_name, ${FOLDER_PATH_EXPR},
+                  fts_hits.match_snippet
+           FROM artifacts a
+           LEFT JOIN user u ON u.id = a.user_id
+           ${FOLDER_JOIN_SQL}
+           LEFT JOIN fts_hits ON fts_hits.artifact_id = a.id
+           WHERE ${ftsConditions.join(" AND ")}
+           ORDER BY
+             CASE WHEN fts_hits.rank IS NOT NULL THEN 0 ELSE 1 END ASC,
+             COALESCE(fts_hits.rank, 0) ASC,
+             a.updated_at DESC
+           LIMIT ?`
+        )
+          .bind(...ftsParams)
+          .all<ArtifactRow>();
+
+        const artifacts = (result.results ?? []).map((row) =>
+          toSummary(row, appOrigin, user.id)
+        );
+        return toolOk({ artifacts });
+      }
+
+      conditions.push(
+        `(LOWER(a.title) LIKE ? OR LOWER(a.id) LIKE ? OR LOWER(COALESCE(CASE WHEN f.id IS NULL THEN '' WHEN pf.slug IS NOT NULL THEN pf.slug || '/' || f.slug ELSE f.slug END, '')) LIKE ?)`
+      );
+      params.push(likePattern, likePattern, likePattern);
+    }
+
+    params.push(limit);
 
     const result = await env.DB.prepare(
       `SELECT a.*, u.name AS author_name, ${FOLDER_PATH_EXPR}
@@ -746,6 +851,7 @@ async function callTool(
     await env.DB.prepare(`DELETE FROM artifacts WHERE id = ? AND user_id = ?`)
       .bind(id, user.id)
       .run();
+    await deleteArtifactSearchIndex(env.DB, id).catch(() => undefined);
     await env.BUCKET.delete(existing.r2_key).catch(() => undefined);
 
     return toolOk({ ok: true, id });

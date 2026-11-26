@@ -198,6 +198,7 @@ export interface ArtifactSummary {
   url: string;
   isOwner?: boolean;
   authorName?: string | null;
+  snippet?: string | null;
 }
 
 export interface ArtifactDetail extends ArtifactSummary {
