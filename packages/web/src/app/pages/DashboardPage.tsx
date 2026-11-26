@@ -1471,9 +1471,6 @@ export function DashboardPage(props: DashboardPageProps) {
                                 </span>
                               )}
                             </Show>
-                            <span class="shrink-0">
-                              {formatBytes(item.sizeBytes)}
-                            </span>
                           </div>
 
                           <div class="flex items-center gap-1.5 shrink-0">
