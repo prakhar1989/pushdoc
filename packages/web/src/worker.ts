@@ -6,6 +6,7 @@ import { deviceRoutes } from "./api/routes/device.js";
 import { installRoutes } from "./api/routes/install.js";
 import { mcpRoutes } from "./api/routes/mcp.js";
 import { oauthRoutes } from "./api/routes/oauth.js";
+import { ogRoutes, serveArtifactPageWithOg } from "./api/routes/og.js";
 import { sandboxRoutes } from "./api/routes/sandbox.js";
 import { tokensRoutes } from "./api/routes/tokens.js";
 
@@ -79,13 +80,11 @@ app.on(["GET", "POST"], "/api/auth/*", (c) => {
 app.route("/api/artifacts", artifactsRoutes);
 app.route("/api/tokens", tokensRoutes);
 
-// Enforce X-Robots-Tag: noindex, nofollow on unlisted /a/* artifact viewer URLs
-app.get("/a/*", async (c) => {
-  const assetRes = await c.env.ASSETS.fetch(c.req.raw);
-  const res = new Response(assetRes.body, assetRes);
-  res.headers.set("X-Robots-Tag", "noindex, nofollow");
-  return res;
-});
+// Dynamic Open Graph PNG cards for social previews
+app.route("/og", ogRoutes);
+
+// Enforce X-Robots-Tag: noindex, nofollow + dynamic OG meta tags on /a/* artifact viewer URLs
+app.get("/a/*", serveArtifactPageWithOg);
 
 // Fallback to SPA static assets
 app.all("*", (c) => c.env.ASSETS.fetch(c.req.raw));
