@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "pushdoc": {
+      "type": "http",
+      "url": "https://pushdoc.dev/mcp"
+    }
+  }
+}

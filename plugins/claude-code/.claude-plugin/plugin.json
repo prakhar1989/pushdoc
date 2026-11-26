@@ -1,0 +1,13 @@
+{
+  "name": "pushdoc",
+  "version": "0.1.0",
+  "description": "Publish and share interactive HTML prototypes and Markdown documents (with Shiki syntax highlighting and Mermaid diagrams) directly to pushdoc.dev via MCP.",
+  "author": {
+    "name": "Prakhar",
+    "url": "https://pushdoc.dev"
+  },
+  "homepage": "https://pushdoc.dev",
+  "repository": "https://github.com/prakhar1989/artifacts",
+  "skills": "./skills/",
+  "mcpServers": "./.mcp.json"
+}
