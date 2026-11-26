@@ -17,7 +17,7 @@
     {
       "binding": "DB",
       "database_name": "artifacts-db",
-      "database_id": "00000000-0000-0000-0000-000000000000",
+      "database_id": "766d5122-1096-4e83-80a1-cc7b2eb55e56",
       "migrations_dir": "migrations"
     }
   ],
