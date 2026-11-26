@@ -2,7 +2,7 @@
 
 A lightweight, agent-first platform for publishing and sharing **HTML** prototypes and **Markdown** documents (with syntax-highlighted code via Shiki and theme-aware Mermaid diagrams via [Pele](https://pele.run)).
 
-Live at **[pushdoc.dev](https://pushdoc.dev)** (with cookie-less HTML sandboxing on `view.pushdoc.dev`).
+This project (`prakhar1989/artifacts`) is served in production at **[pushdoc.dev](https://pushdoc.dev)** (with cookie-less HTML sandboxing on `view.pushdoc.dev`).
 
 Built with **Cloudflare Workers + D1 + R2**, **Hono**, **Better Auth**, **Solid 2 + `@ui-sdk/solid`**, and **Tailwind CSS v4**.
 
