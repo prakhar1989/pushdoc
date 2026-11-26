@@ -654,3 +654,63 @@
   }
 }
 
+/* Minimal tactile editorial backdrop for the landing page */
+.art-landing-bg {
+  position: relative;
+  overflow-x: clip;
+  background-color: var(--bg);
+  background-image:
+    radial-gradient(ellipse 68% 58% at 78% 18%, rgba(29, 95, 167, 0.085), transparent 68%),
+    radial-gradient(ellipse 56% 54% at 14% 88%, rgba(196, 152, 92, 0.11), transparent 65%),
+    linear-gradient(180deg, rgba(255, 255, 255, 0.45) 0%, rgba(243, 241, 234, 0.35) 100%);
+}
+
+:root[data-theme="dark"] .art-landing-bg {
+  background-image:
+    radial-gradient(ellipse 68% 58% at 78% 18%, rgba(110, 168, 247, 0.095), transparent 68%),
+    radial-gradient(ellipse 56% 54% at 14% 88%, rgba(214, 178, 122, 0.065), transparent 65%),
+    linear-gradient(180deg, rgba(255, 255, 255, 0.02) 0%, rgba(0, 0, 0, 0.18) 100%);
+}
+
+.art-landing-bg::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0.032;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180' viewBox='0 0 180 180'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='180' height='180' filter='url(%23n)' opacity='1'/%3E%3C/svg%3E");
+  z-index: 0;
+}
+
+:root[data-theme="dark"] .art-landing-bg::before {
+  opacity: 0.045;
+}
+
+.art-landing-bg > * {
+  position: relative;
+  z-index: 1;
+}
+
+/* Subtle offset paper sheet behind the live preview card */
+.art-preview-stack {
+  position: relative;
+}
+
+.art-preview-stack::before {
+  content: "";
+  position: absolute;
+  inset: 0.65rem -0.55rem -0.65rem 0.55rem;
+  border-radius: 1rem;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  opacity: 0.78;
+  pointer-events: none;
+  z-index: 0;
+}
+
+.art-preview-stack > * {
+  position: relative;
+  z-index: 1;
+}
+
+

@@ -89,7 +89,7 @@ export function LandingPage(props: LandingPageProps) {
   }
 
   return (
-    <div class="min-h-dvh flex flex-col">
+    <div class="min-h-dvh flex flex-col art-landing-bg">
       <Header
         user={null}
         onSignIn={
@@ -250,7 +250,7 @@ export function LandingPage(props: LandingPageProps) {
           </div>
 
           {/* Right column: Compact live doc preview */}
-          <div class="lg:col-span-7">
+          <div class="lg:col-span-7 art-preview-stack">
             <div class="rounded-2xl border border-[var(--border)] bg-[var(--surface)] shadow-[var(--shadow-md)] overflow-hidden">
               <div class="flex items-center justify-between px-4 py-2.5 border-b border-[var(--border)] bg-[var(--bg-subtle)] text-xs text-[var(--text-muted)]">
                 <div class="flex items-center gap-2">
