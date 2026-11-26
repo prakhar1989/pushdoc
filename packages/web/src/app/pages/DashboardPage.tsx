@@ -554,6 +554,12 @@ export function DashboardPage(props: DashboardPageProps) {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.defaultPrevented) return;
 
+      if (e.key === "Escape" && mobileShareOpen()) {
+        e.preventDefault();
+        setMobileShareOpen(false);
+        return;
+      }
+
       // Cmd/Ctrl + K focuses search even from anywhere (unless a dialog is open)
       if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === "k") {
         if (hasOpenDialog()) return;
@@ -2158,6 +2164,222 @@ export function DashboardPage(props: DashboardPageProps) {
     );
   }
 
+  function renderMobileInfoSheet(item: ArtifactSummary) {
+    const isPublic = () => item.visibility === "public";
+    const hasSubfolders = () =>
+      Boolean(selectedArtifactRootFolderId()) &&
+      (selectedArtifactAvailableSubfolders().length > 0 ||
+        Boolean(selectedArtifactSubfolderId()));
+    const isEditingMarkdown = () =>
+      item.type === "markdown" && viewMode() === "edit";
+
+    return (
+      <>
+        <div
+          class="fixed inset-0 z-40 bg-black/35 dark:bg-black/60 backdrop-blur-[2px]"
+          onClick={() => setMobileShareOpen(false)}
+        />
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Document info"
+          class="fixed inset-x-0 bottom-0 z-50 rounded-t-2xl border-t border-[var(--border)] bg-[var(--surface)] shadow-[var(--shadow-md)] px-4 pt-2.5 pb-[calc(1.25rem+env(safe-area-inset-bottom,0px))] max-h-[82dvh] flex flex-col"
+        >
+          <div class="w-9 h-1 rounded-full bg-[var(--border-strong)] mx-auto mb-3 shrink-0" />
+
+          {/* Header: Full readable title + full metadata */}
+          <div class="flex items-start justify-between gap-3 pb-3.5 border-b border-[var(--border)] shrink-0">
+            <div class="min-w-0 flex-1">
+              <h2 class="m-0 text-[15px] font-semibold leading-snug text-[var(--text)] line-clamp-2">
+                {item.title}
+              </h2>
+              <div class="mt-1.5 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-[var(--text-secondary)]">
+                <span class="inline-flex items-center px-1.5 py-0.5 rounded bg-[var(--bg-subtle)] border border-[var(--border)] font-mono text-[11px] uppercase tracking-wide text-[var(--text-secondary)]">
+                  {item.type === "html" ? "HTML" : "Markdown"}
+                </span>
+                <Show when={item.authorName}>
+                  <span>{item.authorName}</span>
+                </Show>
+                <span>{formatBytes(item.sizeBytes)}</span>
+                <span>Updated {formatRelativeTime(item.updatedAt)}</span>
+              </div>
+            </div>
+            <button
+              type="button"
+              class="art-btn art-btn-ghost art-btn-sm w-9 h-9 px-0 shrink-0 -mr-1 -mt-1"
+              aria-label="Close panel"
+              onClick={() => setMobileShareOpen(false)}
+            >
+              <CloseIcon class="w-4 h-4" />
+            </button>
+          </div>
+
+          {/* Scrollable Body */}
+          <div class="overflow-y-auto art-thin-scroll pt-3.5 space-y-3.5">
+            {/* Visibility & Share Link */}
+            <div class="rounded-xl border border-[var(--border)] bg-[var(--bg-subtle)] p-3.5 space-y-3">
+              <div class="flex items-center justify-between gap-3">
+                <div class="flex items-center gap-2.5 min-w-0">
+                  <div
+                    class={[
+                      "w-8 h-8 rounded-lg flex items-center justify-center shrink-0 border",
+                      isPublic()
+                        ? "bg-[var(--accent-soft)] border-[var(--accent)]/25 text-[var(--accent)]"
+                        : "bg-[var(--surface)] border-[var(--border)] text-[var(--text-secondary)]",
+                    ]}
+                  >
+                    {isPublic() ? (
+                      <GlobeIcon class="w-4 h-4" />
+                    ) : (
+                      <LockIcon class="w-4 h-4" />
+                    )}
+                  </div>
+                  <div class="min-w-0">
+                    <div class="text-sm font-medium text-[var(--text)] leading-tight">
+                      {isPublic() ? "Unlisted link" : "Private"}
+                    </div>
+                    <div class="text-xs text-[var(--text-secondary)] mt-0.5">
+                      {isPublic()
+                        ? "Anyone with the link can view"
+                        : "Only you can view"}
+                    </div>
+                  </div>
+                </div>
+                <Switch
+                  class="art-switch shrink-0"
+                  checked={isPublic()}
+                  aria-label={`Toggle public link for ${item.title}`}
+                  onCheckedChange={(checked) =>
+                    void handleToggleVisibility(item, checked)
+                  }
+                >
+                  <SwitchThumb class="art-switch-thumb" />
+                </Switch>
+              </div>
+
+              <div class="flex items-center gap-2 rounded-lg border border-[var(--border)] bg-[var(--surface)] pl-3 pr-1.5 py-1.5">
+                <span class="font-mono text-xs text-[var(--text-secondary)] truncate flex-1 min-w-0">
+                  {item.url}
+                </span>
+                <button
+                  type="button"
+                  class="art-btn art-btn-sm h-8 px-2.5 text-xs shrink-0"
+                  onClick={() => void handleCopyLink(item)}
+                >
+                  {copiedId() === item.id ? (
+                    <>
+                      <CheckIcon class="w-3.5 h-3.5 text-[var(--success)]" />
+                      <span>Copied</span>
+                    </>
+                  ) : (
+                    <>
+                      <CopyIcon class="w-3.5 h-3.5" />
+                      <span>Copy</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
+
+            {/* Folder Placement */}
+            <div class="rounded-xl border border-[var(--border)] bg-[var(--bg-subtle)] p-3.5 space-y-2.5">
+              <div class="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                Folder
+              </div>
+              <div
+                class={[
+                  "grid gap-2",
+                  hasSubfolders() ? "grid-cols-2" : "grid-cols-1",
+                ]}
+              >
+                <div>
+                  <Show when={hasSubfolders()}>
+                    <label class="block text-[11px] font-medium text-[var(--text-secondary)] mb-1">
+                      Project
+                    </label>
+                  </Show>
+                  <select
+                    class="art-input h-10 px-3 text-sm"
+                    aria-label="Project folder"
+                    value={selectedArtifactRootFolderId()}
+                    onChange={(e) => {
+                      const nextRootId = e.currentTarget.value || null;
+                      void handleMoveArtifact(item, nextRootId);
+                    }}
+                  >
+                    <option value="">Unfiled</option>
+                    <For each={rootFolders()}>
+                      {(root) => <option value={root.id}>{root.name}</option>}
+                    </For>
+                  </select>
+                </div>
+
+                <Show when={hasSubfolders()}>
+                  <div>
+                    <label class="block text-[11px] font-medium text-[var(--text-secondary)] mb-1">
+                      Subfolder
+                    </label>
+                    <select
+                      class="art-input h-10 px-3 text-sm"
+                      aria-label="Subfolder"
+                      value={selectedArtifactSubfolderId()}
+                      onChange={(e) => {
+                        const subId = e.currentTarget.value;
+                        const targetId =
+                          subId || selectedArtifactRootFolderId() || null;
+                        void handleMoveArtifact(item, targetId);
+                      }}
+                    >
+                      <option value="">No subfolder</option>
+                      <For each={selectedArtifactAvailableSubfolders()}>
+                        {(sub) => <option value={sub.id}>{sub.name}</option>}
+                      </For>
+                    </select>
+                  </div>
+                </Show>
+              </div>
+            </div>
+
+            {/* Actions */}
+            <div class="pt-0.5 space-y-2">
+              <div class="grid grid-cols-2 gap-2.5">
+                <a
+                  href={buildStandaloneArtifactUrl(item.id)}
+                  class="art-btn h-11 px-3 text-sm font-medium w-full"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    setMobileShareOpen(false);
+                    navigate(buildStandaloneArtifactUrl(item.id));
+                  }}
+                >
+                  <ExternalLinkIcon class="w-4 h-4" />
+                  <span>Open</span>
+                </a>
+                <button
+                  type="button"
+                  class="art-btn h-11 px-3 text-sm font-medium w-full"
+                  onClick={() => void handleOpenEdit(item)}
+                >
+                  <EditIcon class="w-4 h-4" />
+                  <span>{isEditingMarkdown() ? "Preview" : "Edit"}</span>
+                </button>
+              </div>
+
+              <button
+                type="button"
+                class="art-btn art-btn-danger h-11 px-3 text-sm font-medium w-full border border-[var(--danger)]/25 bg-[var(--danger-soft)]/50"
+                onClick={() => void handleDeleteArtifact(item)}
+              >
+                <TrashIcon class="w-4 h-4" />
+                <span>Delete document</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      </>
+    );
+  }
+
   return (
     <div class="h-dvh w-screen overflow-hidden flex flex-col bg-[var(--bg)]">
       {/* Slim Workspace Header */}
@@ -2911,33 +3133,9 @@ export function DashboardPage(props: DashboardPageProps) {
                         />
                       </Show>
 
-                      {/* Slide-Up Share & Folder Sheet (on-demand, zero permanent footer height) */}
+                      {/* Slide-Up Document Info & Actions Sheet */}
                       <Show when={mobileShareOpen()}>
-                        <div
-                          class="fixed inset-0 z-40 bg-black/25 dark:bg-black/50 backdrop-blur-[2px]"
-                          onClick={() => setMobileShareOpen(false)}
-                        />
-                        <div class="fixed inset-x-0 bottom-0 z-50 rounded-t-2xl border-t border-[var(--border)] bg-[var(--surface)] shadow-[var(--shadow-md)] p-4 pb-[calc(1.5rem+env(safe-area-inset-bottom,0px))] space-y-3 max-h-[75dvh] overflow-y-auto">
-                          <div class="flex items-center justify-between gap-2">
-                            <div class="min-w-0">
-                              <div class="text-sm font-semibold truncate">
-                                {summary().title}
-                              </div>
-                              <div class="text-[11px] font-mono text-[var(--text-muted)]">
-                                /a/{summary().id}
-                              </div>
-                            </div>
-                            <button
-                              type="button"
-                              class="art-btn art-btn-ghost art-btn-sm w-8 h-8 px-0 shrink-0"
-                              aria-label="Close panel"
-                              onClick={() => setMobileShareOpen(false)}
-                            >
-                              <CloseIcon class="w-4 h-4" />
-                            </button>
-                          </div>
-                          {renderShareFolderPanel()}
-                        </div>
+                        {renderMobileInfoSheet(summary())}
                       </Show>
                     </div>
                   )}
