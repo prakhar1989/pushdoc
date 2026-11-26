@@ -4,6 +4,8 @@ import { getAppOrigin, type AppEnv } from "./api/env.js";
 import { artifactsRoutes } from "./api/routes/artifacts.js";
 import { deviceRoutes } from "./api/routes/device.js";
 import { installRoutes } from "./api/routes/install.js";
+import { mcpRoutes } from "./api/routes/mcp.js";
+import { oauthRoutes } from "./api/routes/oauth.js";
 import { sandboxRoutes } from "./api/routes/sandbox.js";
 import { tokensRoutes } from "./api/routes/tokens.js";
 
@@ -17,7 +19,11 @@ app.use("*", async (c, next) => {
     const appOrigin = c.env.APP_ORIGIN.replace(/\/$/, "");
     if (reqUrl.host === sandboxHost && reqUrl.host !== new URL(appOrigin).host) {
       if (!reqUrl.pathname.startsWith("/raw/")) {
-        if (reqUrl.pathname.startsWith("/api/")) {
+        if (
+          reqUrl.pathname.startsWith("/api/") ||
+          reqUrl.pathname.startsWith("/mcp") ||
+          reqUrl.pathname.startsWith("/oauth/")
+        ) {
           return c.text("Not Found", 404, { "X-Robots-Tag": "noindex, nofollow" });
         }
         return c.redirect(`${appOrigin}${reqUrl.pathname}${reqUrl.search}`, 302);
@@ -35,14 +41,20 @@ app.get("/api/health", (c) => {
   });
 });
 
+// Populate user from Bearer token or Better Auth session cookie for /api/*, /mcp, and /oauth/*
+app.use("/api/*", authMiddleware);
+app.use("/mcp", authMiddleware);
+app.use("/oauth/*", authMiddleware);
+
+// Remote MCP server (Streamable HTTP) and OAuth 2.1 + DCR discovery/endpoints
+app.route("/mcp", mcpRoutes);
+app.route("/", oauthRoutes);
+
 // Self-hosted CLI installer (/install.sh) and Agent Skill (/skill.md)
 app.route("/", installRoutes);
 
 // Cookie-less sandbox route (never parses auth cookies)
 app.route("/raw", sandboxRoutes);
-
-// Populate user from Bearer token or Better Auth session cookie for /api/*
-app.use("/api/*", authMiddleware);
 
 // Current authenticated user
 app.get("/api/me", (c) => {
