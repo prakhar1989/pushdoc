@@ -18,6 +18,7 @@
       "/oauth/*",
       "/raw/*",
       "/a/*",
+      "/og/*",
       "/install.sh",
       "/skill.md",
       "/llms.txt",
