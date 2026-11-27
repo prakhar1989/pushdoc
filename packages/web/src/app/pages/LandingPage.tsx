@@ -183,9 +183,6 @@ export function LandingPage(props: LandingPageProps) {
                     Continue with Google
                   </button>
                 </Show>
-                <span class="text-xs text-[var(--text-muted)]">
-                  Unlisted by default · nothing is indexed
-                </span>
               </div>
 
               <Show when={props.providers.email}>
