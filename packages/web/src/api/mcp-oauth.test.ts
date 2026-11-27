@@ -1051,6 +1051,7 @@ describe("MCP server & OAuth 2.1", () => {
     expect(listRes.json.result.cacheScope).toBe("private");
     expect(listRes.json.result.skills.map((s) => s.frontmatter.name)).toEqual([
       "pushdoc",
+      "pushdoc-diagrams",
       "pushdoc-rfc",
       "pushdoc-prototype",
       "pushdoc-organize",
@@ -1130,6 +1131,15 @@ describe("MCP server & OAuth 2.1", () => {
     }>("resources/directory/read", { uri: "skill://pushdoc/references" });
     expect(dirRefs.json.result.resources.map((r) => r.name)).toEqual([
       "formatting.md",
+    ]);
+
+    const diagRefs = await callModern<{
+      result: { resources: Array<{ uri: string; name: string }> };
+    }>("resources/directory/read", { uri: "skill://pushdoc-diagrams/references" });
+    expect(diagRefs.json.result.resources.map((r) => r.name)).toEqual([
+      "architecture-and-systems.md",
+      "data-and-strategy.md",
+      "planning-and-workflows.md",
     ]);
 
     const badDir = await callModern<{ error: { code: number } }>(

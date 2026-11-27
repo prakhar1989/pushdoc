@@ -1,4 +1,8 @@
 import { normalizeFolderSlug, utf8ByteLength } from "@artifacts/shared";
+import diagramsSkillTemplate from "../../../cli/skill/pushdoc-diagrams/SKILL.md?raw";
+import diagramsArchRef from "../../../cli/skill/pushdoc-diagrams/references/architecture-and-systems.md?raw";
+import diagramsDataRef from "../../../cli/skill/pushdoc-diagrams/references/data-and-strategy.md?raw";
+import diagramsPlanningRef from "../../../cli/skill/pushdoc-diagrams/references/planning-and-workflows.md?raw";
 import { sha256Hex } from "./crypto.js";
 import type { Env } from "./env.js";
 
@@ -245,7 +249,7 @@ Use the Pushdoc MCP tools to publish self-contained **HTML** prototypes or **Mar
    - Call \`list_teams\` to see which Team workspaces the user belongs to (\`slug\`, \`role\`, counts). If the user belongs to a team and asks to share team work (or mentions a team name), target that team with \`team: "<slug>"\`.
    - Call \`list_folders\` (passing \`team: "<slug>"\` for a team workspace) so you reuse existing \`project\` or \`project/subfolder\` names instead of creating near-duplicate folders.
 2. **Choose the right format** (see \`references/formatting.md\` for renderer & sandbox details):
-   - \`type: "markdown"\` — GFM Markdown, Shiki syntax-highlighted fenced code blocks, and Pele theme-aware \`mermaid\` diagrams.
+   - \`type: "markdown"\` — GFM Markdown, Shiki syntax-highlighted fenced code blocks, and theme-aware \`mermaid\` diagrams via Pele (all 32 Mermaid 12.1 diagram types — load the \`pushdoc-diagrams\` skill instead of defaulting to generic box flowcharts or sequence diagrams).
    - \`type: "html"\` — Self-contained HTML document rendered safely in the cookie-less \`${sandboxHost}\` sandbox.
 3. **Publish with \`push_doc\`**:
    - Pass \`title\`, \`content\`, \`type\`, optional \`team\` (team slug or ID; requires \`editor\` or \`admin\` role), optional \`folderPath\` (up to 2 levels deep, auto-created if missing), optional \`message\` (initial revision note), and \`visibility\`.
@@ -293,10 +297,11 @@ Any Markdown document stored in your Pushdoc \`skills\` folder (or \`skills/<gro
 
 - **GFM supported:** Tables, task lists, strikethrough, footnotes, autolinks, and blockquotes.
 - **Code blocks:** Always include a language tag (\`ts\`, \`tsx\`, \`sql\`, \`bash\`, \`json\`, \`yaml\`, \`diff\`, etc.) for Shiki syntax highlighting.
-- **Mermaid diagrams:** Use \`\`\`mermaid fenced code blocks. Pushdoc renders them synchronously to theme-aware SVG via Pele.
-  - Stick to standard diagram types (\`flowchart\`, \`sequenceDiagram\`, \`stateDiagram-v2\`, \`classDiagram\`, \`erDiagram\`, \`xychart-beta\`).
+- **Mermaid diagrams (Pele):** Use \`\`\`mermaid fenced code blocks. Pushdoc renders them synchronously to light/dark theme-aware SVG via **Pele** (supporting all 32 Mermaid 12.1 diagram types, responsive layout, and a built-in expand lightbox).
+  - **Do not default to generic box flowcharts or sequence diagrams** when a purpose-built type fits better: use \`architecture-beta\` (cloud/infra), \`agentflow-beta\` (AI agent pipelines), \`swimlane-beta\` (cross-team handoffs), \`C4Container\` / \`C4Component\` (system boundaries), \`eventmodeling\` (CQRS/events), \`sankey-beta\` (proportional flows), \`quadrantChart\` / \`radar-beta\` / \`wardley-beta\` (trade-offs & strategy), \`ishikawa-beta\` (postmortem root causes), \`treemap-beta\` (cost/size breakdowns), \`treeView-beta\` (repo trees), \`packet-beta\` (binary frames), \`timeline\` / \`gantt\` / \`kanban\` (plans), and more.
+  - Load the bundled \`pushdoc-diagrams\` skill (\`skill://pushdoc-diagrams/SKILL.md\`) for the full 32-type chooser and verified syntax recipes.
   - Quote node labels containing parentheses, brackets, or punctuation: \`api["Worker API (Hono)"]\`.
-  - Avoid raw HTML tags (\`<br/>\`, \`<b>\`) inside Mermaid labels.
+  - Avoid raw HTML tags (\`<br/>\`, \`<b>\`) inside Mermaid labels, and avoid hardcoded hex fills so light/dark CSS variables work cleanly.
 - **Sanitization:** Rendered HTML passes through \`rehype-sanitize\`; inline \`<script>\` tags are stripped. Use \`type: "html"\` whenever interactivity is needed.
 
 ## Interactive HTML (\`type: "html"\`)
@@ -312,6 +317,43 @@ Any Markdown document stored in your Pushdoc \`skills\` folder (or \`skills/<gro
       ],
     },
     {
+      name: "pushdoc-diagrams",
+      files: [
+        {
+          path: "SKILL.md",
+          mimeType: "text/markdown",
+          title: "Pushdoc Rich Diagrams (Pele) Skill",
+          description:
+            "Choose and author expressive Mermaid diagrams across Pele's full 32-type catalog instead of defaulting to generic box flowcharts and sequence diagrams.",
+          render: () => diagramsSkillTemplate,
+        },
+        {
+          path: "references/architecture-and-systems.md",
+          mimeType: "text/markdown",
+          title: "Pele Reference: Architecture & Systems Diagrams",
+          description:
+            "Verified Pele 1.13 syntax for architecture-beta, C4, agentflow-beta, swimlane-beta, eventmodeling, block-beta, packet-beta, treeView-beta, usecase-beta, requirementDiagram, and railroad.",
+          render: () => diagramsArchRef,
+        },
+        {
+          path: "references/data-and-strategy.md",
+          mimeType: "text/markdown",
+          title: "Pele Reference: Data, Metrics & Strategy Diagrams",
+          description:
+            "Verified Pele 1.13 syntax for xychart-beta, sankey-beta, quadrantChart, radar-beta, treemap-beta, pie, venn-beta, wardley-beta, cynefin-beta, and ishikawa-beta.",
+          render: () => diagramsDataRef,
+        },
+        {
+          path: "references/planning-and-workflows.md",
+          mimeType: "text/markdown",
+          title: "Pele Reference: Planning, Workflows & Upgraded Classics",
+          description:
+            "Verified Pele 1.13 syntax for timeline, gantt, kanban, journey, mindmap, gitGraph, stateDiagram-v2, erDiagram, classDiagram, upgraded flowchart shapes, and sequenceDiagram.",
+          render: () => diagramsPlanningRef,
+        },
+      ],
+    },
+    {
       name: "pushdoc-rfc",
       files: [
         {
@@ -322,7 +364,7 @@ Any Markdown document stored in your Pushdoc \`skills\` folder (or \`skills/<gro
             "Structured workflow for writing and publishing crisp RFCs, design docs, and architecture notes on Pushdoc.",
           render: (origin) => `---
 name: pushdoc-rfc
-description: Draft, diagram, and publish technical RFCs, architecture design docs, and engineering proposals to Pushdoc (Personal or Team workspaces) with clean Mermaid diagrams and folder organization.
+description: Draft, diagram, and publish technical RFCs, architecture design docs, and engineering proposals to Pushdoc (Personal or Team workspaces) with rich Pele Mermaid diagrams and folder organization.
 ---
 
 # Pushdoc RFC & Design Doc Workflow
@@ -338,10 +380,10 @@ Use this workflow when the user asks for an RFC, technical spec, architecture re
 2. **Structure the Markdown document cleanly**:
    - **Title & TL;DR** — 2–4 sentence summary of the problem, recommendation, and key trade-offs.
    - **Context & Goals / Non-Goals** — concise bullets.
-   - **Proposed Architecture** — include at least one clear \`mermaid\` diagram (read \`references/mermaid-guide.md\` before writing complex diagrams).
-   - **Key Decisions & Trade-offs** — use a GFM comparison table for alternatives considered.
-   - **Data Model / API Contract** — syntax-highlighted fenced blocks (\`sql\`, \`ts\`, \`json\`).
-   - **Rollout, Risks & Open Questions** — actionable checklist using GFM task lists (\`- [ ]\`).
+   - **Proposed Architecture** — include purpose-built \`mermaid\` diagrams instead of generic box flowcharts or sequence diagrams (load \`skill://pushdoc-diagrams/SKILL.md\` or read \`references/mermaid-guide.md\` to pick the best Pele diagram type: e.g. \`architecture-beta\` or \`C4Container\` for system topology, \`agentflow-beta\` for agent workflows, \`swimlane-beta\` or \`eventmodeling\` for cross-service flows, \`ishikawa-beta\` for postmortems).
+   - **Key Decisions & Trade-offs** — pair a GFM comparison table with a \`radar-beta\`, \`quadrantChart\`, or \`wardley-beta\` diagram when comparing architectural options or strategic maturity.
+   - **Data Model / API Contract** — syntax-highlighted fenced blocks (\`sql\`, \`ts\`, \`json\`) plus \`erDiagram\`, \`packet-beta\`, or \`railroad-ebnf-beta\` where appropriate.
+   - **Rollout, Risks & Open Questions** — actionable checklist using GFM task lists (\`- [ ]\`) and a \`timeline\` or \`gantt\` chart for multi-phase rollouts.
 3. **Publish or update**:
    - File under \`<project>/specs\` or \`<project>/rfcs\` (reusing an existing folder if one already matches).
    - Call \`push_doc\` for new docs (passing \`team\` if targeting a team workspace, and an optional \`message\`), or \`update_doc\` with the existing \`id\`, \`expectedVersion\`, and \`message\` when iterating (if \`VERSION_CONFLICT\` occurs, re-fetch via \`get_doc\` and merge before retrying).
@@ -356,19 +398,19 @@ Use this workflow when the user asks for an RFC, technical spec, architecture re
           mimeType: "text/markdown",
           title: "Pele Mermaid Diagram Guide",
           description:
-            "Best practices for authoring Mermaid diagrams that render cleanly on Pushdoc via Pele.",
+            "Best practices for choosing and authoring expressive Pele diagrams on Pushdoc.",
           render: () => `# Pele Mermaid Diagram Guide
 
-Pushdoc renders \`\`\`mermaid code blocks synchronously to CSS-variable-themed SVG using Pele.
+Pushdoc renders \`\`\`mermaid code blocks synchronously to CSS-variable-themed SVG using **Pele** (all 32 Mermaid 12.1.0 diagram types, responsive sizing, and full-screen lightbox).
 
-## Supported Diagram Types
+For full copy-ready syntax across all 32 types, load the \`pushdoc-diagrams\` skill (\`skill://pushdoc-diagrams/SKILL.md\`).
 
-- \`flowchart LR\` / \`flowchart TD\`
-- \`sequenceDiagram\`
-- \`stateDiagram-v2\`
-- \`classDiagram\`
-- \`erDiagram\`
-- \`xychart-beta\`
+## Choose Purpose-Built Diagrams (Skip Generic Boxes)
+
+- **Systems & Infra:** \`architecture-beta\` (built-in \`cloud\`, \`server\`, \`database\`, \`disk\`, \`internet\` icons), \`C4Context\` / \`C4Container\` / \`C4Component\` / \`C4Deployment\`, \`block-beta\`, \`packet-beta\`, \`treeView-beta\`, \`railroad-ebnf-beta\`
+- **Agents, Events & Processes:** \`agentflow-beta\` (AI agent flows/tools/connectors), \`swimlane-beta\` (cross-team handoffs), \`eventmodeling\` (CQRS/event streams), \`usecase-beta\`, \`requirementDiagram\`
+- **Strategy, Metrics & Postmortems:** \`wardley-beta\`, \`cynefin-beta\`, \`quadrantChart\`, \`radar-beta\`, \`sankey-beta\`, \`treemap-beta\`, \`xychart-beta\`, \`ishikawa-beta\`, \`venn-beta\`, \`pie\`
+- **Planning & Classics:** \`timeline\`, \`gantt\`, \`kanban\`, \`journey\`, \`mindmap\`, \`gitGraph\`, \`stateDiagram-v2\`, \`erDiagram\`, \`classDiagram\`, \`flowchart\` (with semantic \`@{ shape: ... }\` shapes), \`sequenceDiagram\` (with \`autonumber\` & \`box\`)
 
 ## Syntax Rules for Clean Rendering
 
@@ -378,9 +420,9 @@ Pushdoc renders \`\`\`mermaid code blocks synchronously to CSS-variable-themed S
 2. **Avoid raw HTML in labels**:
    - Do not use \`<br/>\` or \`<b>\` inside node text; keep labels short and plain.
 3. **Keep diagrams focused**:
-   - Aim for 5–12 nodes per diagram. Split large architectures into an overview flowchart plus a focused sequence diagram.
+   - Aim for 5–12 elements per diagram. Pair complementary views (e.g. \`architecture-beta\` overview + \`swimlane-beta\` workflow + \`radar-beta\` trade-offs).
 4. **Avoid hardcoded dark/light colors**:
-   - Let Pushdoc's theme-aware CSS variables style nodes so diagrams stay legible in both light and dark themes.
+   - Let Pushdoc's theme-aware CSS variables style nodes so diagrams stay legible in both light and dark themes (use \`var(--pele-accent)\` / \`var(--pele-series-1..8)\` if setting a chart palette).
 `,
         },
       ],

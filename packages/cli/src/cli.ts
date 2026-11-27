@@ -1396,6 +1396,60 @@ async function cmdComment(
   );
 }
 
+const DIAGRAMS_SKILL_FILES = [
+  "SKILL.md",
+  "references/architecture-and-systems.md",
+  "references/data-and-strategy.md",
+  "references/planning-and-workflows.md",
+] as const;
+
+function defaultSkillRoots(home: string): string[] {
+  return [
+    join(home, ".claude", "skills"),
+    join(home, ".gemini", "antigravity", "skills"),
+    join(home, ".codex", "skills"),
+    join(home, ".cursor", "skills"),
+    join(home, ".agents", "skills"),
+  ];
+}
+
+function isValidMarkdownPayload(text: string): boolean {
+  return text.trim().length > 0 && !/^\s*<!doctype\b|^\s*<html\b/i.test(text);
+}
+
+async function fetchDiagramsSkillFiles(
+  baseUrl: string,
+  localSkillDir?: string
+): Promise<Array<{ relPath: string; content: string }>> {
+  const results: Array<{ relPath: string; content: string }> = [];
+  for (const relPath of DIAGRAMS_SKILL_FILES) {
+    if (localSkillDir) {
+      const localPath = join(localSkillDir, "pushdoc-diagrams", relPath);
+      if (existsSync(localPath)) {
+        const content = (await readFile(localPath, "utf8")).replaceAll(
+          "{{ORIGIN}}",
+          baseUrl
+        );
+        results.push({ relPath, content });
+        continue;
+      }
+    }
+    try {
+      const res = await fetch(`${baseUrl}/skills/pushdoc-diagrams/${relPath}`, {
+        cache: "no-store",
+      });
+      if (!res.ok) continue;
+      const content = await res.text();
+      if (isValidMarkdownPayload(content)) {
+        results.push({ relPath, content });
+      }
+    } catch {
+      // Ignore optional diagrams skill fetch errors on older servers
+    }
+  }
+  return results;
+}
+
 async function cmdInstallSkill(flags: Record<string, string | boolean>) {
   const thisDir = dirname(fileURLToPath(import.meta.url));
   const candidates = [
@@ -1403,6 +1457,7 @@ async function cmdInstallSkill(flags: Record<string, string | boolean>) {
     resolve(thisDir, "../../skill/SKILL.md"),
   ];
   const skillSrcPath = candidates.find((p) => existsSync(p));
+  const localSkillDir = skillSrcPath ? dirname(skillSrcPath) : undefined;
 
   const cfg = await loadConfig();
   const baseUrl = (
@@ -1425,23 +1480,33 @@ async function cmdInstallSkill(flags: Record<string, string | boolean>) {
     skillContent = await res.text();
   }
 
-  const home = homedir();
-  const targets =
-    typeof flags.dir === "string"
-      ? [resolve(flags.dir)]
-      : [
-          join(home, ".claude", "skills", "pushdoc"),
-          join(home, ".gemini", "antigravity", "skills", "pushdoc"),
-          join(home, ".codex", "skills", "pushdoc"),
-          join(home, ".cursor", "skills", "pushdoc"),
-          join(home, ".agents", "skills", "pushdoc"),
-        ];
+  const diagramsFiles = await fetchDiagramsSkillFiles(baseUrl, localSkillDir);
 
-  for (const dir of targets) {
+  if (typeof flags.dir === "string") {
+    const dir = resolve(flags.dir);
     await mkdir(dir, { recursive: true });
     const dest = join(dir, "SKILL.md");
     await writeFile(dest, skillContent, "utf8");
     console.log(`Installed skill -> ${dest}`);
+    return;
+  }
+
+  const roots = defaultSkillRoots(homedir());
+  for (const root of roots) {
+    const pushdocDir = join(root, "pushdoc");
+    await mkdir(pushdocDir, { recursive: true });
+    const dest = join(pushdocDir, "SKILL.md");
+    await writeFile(dest, skillContent, "utf8");
+    console.log(`Installed skill -> ${dest}`);
+
+    for (const file of diagramsFiles) {
+      const diagDest = join(root, "pushdoc-diagrams", file.relPath);
+      await mkdir(dirname(diagDest), { recursive: true });
+      await writeFile(diagDest, file.content, "utf8");
+    }
+    if (diagramsFiles.length > 0) {
+      console.log(`Installed skill -> ${join(root, "pushdoc-diagrams", "SKILL.md")}`);
+    }
   }
 }
 
@@ -1526,25 +1591,35 @@ async function cmdUpdate(flags: Record<string, string | boolean>) {
   if (!flags["no-skill"]) {
     const skillUrl = `${baseUrl}/skill.md`;
     const skillRes = await fetch(skillUrl, { cache: "no-store" });
-    if (skillRes.ok) {
-      const skillContent = await skillRes.text();
-      if (skillContent.trim().length > 0 && !/^\s*<!doctype\b|^\s*<html\b/i.test(skillContent)) {
-        const home = homedir();
-        const targets =
-          typeof flags["skill-dir"] === "string"
-            ? [resolve(flags["skill-dir"])]
-            : [
-                join(home, ".claude", "skills", "pushdoc"),
-                join(home, ".gemini", "antigravity", "skills", "pushdoc"),
-                join(home, ".codex", "skills", "pushdoc"),
-                join(home, ".cursor", "skills", "pushdoc"),
-                join(home, ".agents", "skills", "pushdoc"),
-              ];
-        for (const dir of targets) {
+    const skillContent = skillRes.ok ? await skillRes.text() : "";
+    const hasMainSkill = isValidMarkdownPayload(skillContent);
+
+    if (typeof flags["skill-dir"] === "string") {
+      if (hasMainSkill) {
+        const dir = resolve(flags["skill-dir"]);
+        await mkdir(dir, { recursive: true });
+        const dest = join(dir, "SKILL.md");
+        await writeFile(dest, skillContent, "utf8");
+        skillsUpdated.push(dest);
+      }
+    } else {
+      const diagramsFiles = await fetchDiagramsSkillFiles(baseUrl);
+      const roots = defaultSkillRoots(homedir());
+      for (const root of roots) {
+        if (hasMainSkill) {
+          const dir = join(root, "pushdoc");
           await mkdir(dir, { recursive: true });
           const dest = join(dir, "SKILL.md");
           await writeFile(dest, skillContent, "utf8");
           skillsUpdated.push(dest);
+        }
+        for (const file of diagramsFiles) {
+          const diagDest = join(root, "pushdoc-diagrams", file.relPath);
+          await mkdir(dirname(diagDest), { recursive: true });
+          await writeFile(diagDest, file.content, "utf8");
+        }
+        if (diagramsFiles.length > 0) {
+          skillsUpdated.push(join(root, "pushdoc-diagrams", "SKILL.md"));
         }
       }
     }

@@ -1,8 +1,19 @@
 import { Hono } from "hono";
 import onboardingTemplate from "../../../../cli/skill/ONBOARDING.md?raw";
 import skillTemplate from "../../../../cli/skill/SKILL.md?raw";
+import diagramsSkillTemplate from "../../../../cli/skill/pushdoc-diagrams/SKILL.md?raw";
+import diagramsArchRef from "../../../../cli/skill/pushdoc-diagrams/references/architecture-and-systems.md?raw";
+import diagramsDataRef from "../../../../cli/skill/pushdoc-diagrams/references/data-and-strategy.md?raw";
+import diagramsPlanningRef from "../../../../cli/skill/pushdoc-diagrams/references/planning-and-workflows.md?raw";
 import { AGENT_DOC_PATHS, prefersMarkdown, renderTemplate } from "../agent-docs.js";
 import { getAppOrigin, type AppEnv } from "../env.js";
+
+const DIAGRAMS_SKILL_FILES: ReadonlyArray<{ path: string; content: string }> = [
+  { path: "SKILL.md", content: diagramsSkillTemplate },
+  { path: "references/architecture-and-systems.md", content: diagramsArchRef },
+  { path: "references/data-and-strategy.md", content: diagramsDataRef },
+  { path: "references/planning-and-workflows.md", content: diagramsPlanningRef },
+];
 
 function buildInstallScript(origin: string): string {
   return `#!/bin/sh
@@ -41,24 +52,33 @@ node -e '
   fs.writeFileSync(path, JSON.stringify(cfg, null, 2) + "\\n", { mode: 0o600 });
 ' "\$CONFIG_PATH" "\$ORIGIN"
 
-# Install Agent SKILL.md for Claude Code, Antigravity, Codex, Cursor, and generic agents
-SKILL_TMP="\$(mktemp)"
-trap 'rm -f "\$SKILL_TMP"' EXIT
-curl -fsSL "\$ORIGIN/skill.md" -o "\$SKILL_TMP"
+# Install Agent skills (pushdoc + pushdoc-diagrams) for Claude Code, Antigravity, Codex, Cursor, and generic agents
+SKILL_TMP_DIR="\$(mktemp -d)"
+trap 'rm -rf "\$SKILL_TMP_DIR"' EXIT
+curl -fsSL "\$ORIGIN/skill.md" -o "\$SKILL_TMP_DIR/pushdoc-SKILL.md"
+mkdir -p "\$SKILL_TMP_DIR/pushdoc-diagrams/references"
+curl -fsSL "\$ORIGIN/skills/pushdoc-diagrams/SKILL.md" -o "\$SKILL_TMP_DIR/pushdoc-diagrams/SKILL.md"
+curl -fsSL "\$ORIGIN/skills/pushdoc-diagrams/references/architecture-and-systems.md" -o "\$SKILL_TMP_DIR/pushdoc-diagrams/references/architecture-and-systems.md"
+curl -fsSL "\$ORIGIN/skills/pushdoc-diagrams/references/data-and-strategy.md" -o "\$SKILL_TMP_DIR/pushdoc-diagrams/references/data-and-strategy.md"
+curl -fsSL "\$ORIGIN/skills/pushdoc-diagrams/references/planning-and-workflows.md" -o "\$SKILL_TMP_DIR/pushdoc-diagrams/references/planning-and-workflows.md"
 
-for dir in \\
-  "\$HOME/.claude/skills/pushdoc" \\
-  "\$HOME/.gemini/antigravity/skills/pushdoc" \\
-  "\$HOME/.codex/skills/pushdoc" \\
-  "\$HOME/.cursor/skills/pushdoc" \\
-  "\$HOME/.agents/skills/pushdoc"; do
-  mkdir -p "\$dir"
-  cp "\$SKILL_TMP" "\$dir/SKILL.md"
+for root in \\
+  "\$HOME/.claude/skills" \\
+  "\$HOME/.gemini/antigravity/skills" \\
+  "\$HOME/.codex/skills" \\
+  "\$HOME/.cursor/skills" \\
+  "\$HOME/.agents/skills"; do
+  mkdir -p "\$root/pushdoc" "\$root/pushdoc-diagrams/references"
+  cp "\$SKILL_TMP_DIR/pushdoc-SKILL.md" "\$root/pushdoc/SKILL.md"
+  cp "\$SKILL_TMP_DIR/pushdoc-diagrams/SKILL.md" "\$root/pushdoc-diagrams/SKILL.md"
+  cp "\$SKILL_TMP_DIR/pushdoc-diagrams/references/architecture-and-systems.md" "\$root/pushdoc-diagrams/references/architecture-and-systems.md"
+  cp "\$SKILL_TMP_DIR/pushdoc-diagrams/references/data-and-strategy.md" "\$root/pushdoc-diagrams/references/data-and-strategy.md"
+  cp "\$SKILL_TMP_DIR/pushdoc-diagrams/references/planning-and-workflows.md" "\$root/pushdoc-diagrams/references/planning-and-workflows.md"
 done
 
 echo ""
 echo "Installed pushdoc CLI -> \$BIN_PATH"
-echo "Installed SKILL.md for Antigravity, Claude Code, Codex, and Cursor."
+echo "Installed pushdoc & pushdoc-diagrams skills for Antigravity, Claude Code, Codex, and Cursor."
 
 case ":\$PATH:" in
   *":\$BIN_DIR:"*) ;;
@@ -93,6 +113,17 @@ installRoutes.get("/skill.md", (c) => {
     "Cache-Control": "public, max-age=300",
   });
 });
+
+for (const file of DIAGRAMS_SKILL_FILES) {
+  installRoutes.get(`/skills/pushdoc-diagrams/${file.path}`, (c) => {
+    const origin = getAppOrigin(c.env, c.req.raw);
+    const rendered = renderTemplate(file.content, origin);
+    return c.text(rendered, 200, {
+      "Content-Type": "text/markdown; charset=utf-8",
+      "Cache-Control": "public, max-age=300",
+    });
+  });
+}
 
 function onboardingResponse(origin: string): Response {
   return new Response(renderTemplate(onboardingTemplate, origin), {

@@ -960,4 +960,59 @@ describe("CLI integration commands", () => {
       rmSync(skillDir, { recursive: true, force: true });
     }
   });
+
+  it("installs both pushdoc and pushdoc-diagrams skills with references via install-skill", async () => {
+    const { existsSync, mkdtempSync, readFileSync, rmSync } = await import(
+      "node:fs"
+    );
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+
+    const fakeHome = mkdtempSync(join(tmpdir(), "pushdoc-home-"));
+    const prevHome = process.env.HOME;
+    process.env.HOME = fakeHome;
+
+    try {
+      const res = await invokeCli(["install-skill"]);
+      expect(res.exitCode).toBe(0);
+
+      for (const root of [
+        join(fakeHome, ".claude", "skills"),
+        join(fakeHome, ".gemini", "antigravity", "skills"),
+        join(fakeHome, ".codex", "skills"),
+        join(fakeHome, ".cursor", "skills"),
+        join(fakeHome, ".agents", "skills"),
+      ]) {
+        expect(existsSync(join(root, "pushdoc", "SKILL.md"))).toBe(true);
+        expect(existsSync(join(root, "pushdoc-diagrams", "SKILL.md"))).toBe(true);
+        expect(
+          existsSync(
+            join(root, "pushdoc-diagrams", "references", "architecture-and-systems.md")
+          )
+        ).toBe(true);
+        expect(
+          existsSync(
+            join(root, "pushdoc-diagrams", "references", "data-and-strategy.md")
+          )
+        ).toBe(true);
+        expect(
+          existsSync(
+            join(root, "pushdoc-diagrams", "references", "planning-and-workflows.md")
+          )
+        ).toBe(true);
+      }
+
+      const diagramsMd = readFileSync(
+        join(fakeHome, ".claude", "skills", "pushdoc-diagrams", "SKILL.md"),
+        "utf8"
+      );
+      expect(diagramsMd).toContain("name: pushdoc-diagrams");
+      expect(diagramsMd).toContain("architecture-beta");
+      expect(diagramsMd).toContain("agentflow-beta");
+    } finally {
+      if (prevHome === undefined) delete process.env.HOME;
+      else process.env.HOME = prevHome;
+      rmSync(fakeHome, { recursive: true, force: true });
+    }
+  });
 });

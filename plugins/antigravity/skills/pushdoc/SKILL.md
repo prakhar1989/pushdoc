@@ -31,7 +31,8 @@ Prefer the Pushdoc MCP tools directly:
 - `create_folder` / `rename_folder` / `delete_folder` — Manage 2-level folders (`delete_folder` moves docs inside to Unfiled and never deletes docs).
 
 ## Authoring Guidelines
-- **Markdown (`type: "markdown"`):** Standard GFM, fenced code blocks with language tags (syntax-highlighted via Shiki), and `mermaid` fenced code blocks (rendered synchronously as theme-aware SVG via Pele).
+- **Markdown (`type: "markdown"`):** Standard GFM, fenced code blocks with language tags (syntax-highlighted via Shiki), and `mermaid` fenced code blocks rendered synchronously as theme-aware SVG via **Pele** (supporting all 32 Mermaid 12.1 diagram types + expand lightbox).
+  - **Avoid generic box flowcharts and sequence diagrams when a purpose-built type fits better:** use `architecture-beta`, `agentflow-beta`, `swimlane-beta`, `C4Container`/`C4Component`, `eventmodeling`, `sankey-beta`, `quadrantChart`, `radar-beta`, `wardley-beta`, `ishikawa-beta`, `treemap-beta`, `venn-beta`, `cynefin-beta`, `treeView-beta`, `packet-beta`, `timeline`, `gantt`, `kanban`, and more. Load the bundled **`pushdoc-diagrams`** skill for the full 32-type chooser and verified Pele syntax.
 - **HTML (`type: "html"`):** Self-contained HTML document (inline CSS/JS or CDN links). Rendered safely inside a cookie-less sandbox on `view.pushdoc.dev`.
 - **Iterating:** When revising a previously published doc, always pass `expectedVersion` (from `get_doc`) and `message` to `update_doc` with the existing `id` instead of creating duplicates; on `VERSION_CONFLICT`, call `get_doc` to inspect the latest version before retrying.
 - **Review & privacy:** Use `get_doc(includeComments: true)` / `list_comments` → `update_doc` → `resolve_comment` for review loops. **Comments and revision history are strictly owner-only — never exposed on `public` links.**

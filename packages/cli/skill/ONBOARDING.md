@@ -80,7 +80,7 @@ pushdoc delete <id>
 ```
 
 - **Repo defaults (`.pushdoc.json`):** Drop `{"team": "acme", "folder": "payments/rfcs", "visibility": "team"}` at the repo root so `pushdoc push`, `list`, and `folders` automatically target that team. Use `--personal` to override for one command.
-- Markdown: GFM, syntax-highlighted code fences, and ` ```mermaid ` diagrams.
+- Markdown: GFM, syntax-highlighted code fences, and ` ```mermaid ` diagrams rendered via **Pele** (all 32 Mermaid 12.1 types — `architecture-beta`, `agentflow-beta`, `swimlane-beta`, `C4Container`, `wardley-beta`, `eventmodeling`, `sankey-beta`, `radar-beta`, `quadrantChart`, `ishikawa-beta`, `treemap-beta`, `treeView-beta`, `packet-beta`, and more). Use the companion `pushdoc-diagrams` skill instead of defaulting to generic box flowcharts.
 - HTML: one self-contained file (inline CSS/JS or CDN links), served from a cookie-less sandbox origin.
 - Pass `--expected-version <N>` on updates to guard against concurrent edits (`409 VERSION_CONFLICT` → inspect latest before retrying).
 - Revision history and review comments are visible only to the owner (Personal) or team members (Team) — never exposed to outsiders on `public` links.
@@ -89,5 +89,6 @@ pushdoc delete <id>
 ## Resources
 
 - [Agent skill (SKILL.md)]({{ORIGIN}}/skill.md): drop-in skill for publishing workflows
-- [Installer]({{ORIGIN}}/install.sh): installs the CLI and skill
+- [Rich Diagrams skill (pushdoc-diagrams)]({{ORIGIN}}/skills/pushdoc-diagrams/SKILL.md): Pele 32-type diagram chooser and verified syntax recipes
+- [Installer]({{ORIGIN}}/install.sh): installs the CLI and both `pushdoc` + `pushdoc-diagrams` skills
 - REST API: `POST {{ORIGIN}}/api/artifacts` with `Authorization: Bearer <token>` and JSON `{title, type: "markdown"|"html", teamId?, visibility: "team"|"public"|"private", content}`

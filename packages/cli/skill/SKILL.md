@@ -25,7 +25,8 @@ Use the `pushdoc` CLI to publish self-contained **HTML** prototypes or **Markdow
      pushdoc folders --team acme   # Specific team workspace
      ```
 2. **Write the content locally** to a `.md` or `.html` file:
-   - **Markdown:** Standard GFM, fenced code blocks with language tags (syntax-highlighted via Shiki), and `mermaid` fenced code blocks (rendered synchronously as theme-aware SVG via Pele).
+   - **Markdown:** Standard GFM, fenced code blocks with language tags (syntax-highlighted via Shiki), and `mermaid` fenced code blocks rendered synchronously as theme-aware SVG via **Pele** (supporting all 32 Mermaid 12.1 diagram types + built-in expand lightbox).
+     - **Skip generic box flowcharts and sequence diagrams when a richer type fits better:** use `architecture-beta`, `agentflow-beta`, `swimlane-beta`, `C4Container`/`C4Component`, `eventmodeling`, `sankey-beta`, `quadrantChart`, `radar-beta`, `wardley-beta`, `ishikawa-beta`, `treemap-beta`, `venn-beta`, `cynefin-beta`, `treeView-beta`, `packet-beta`, `timeline`, `gantt`, `kanban`, and more. Load the companion **`pushdoc-diagrams`** skill (`{{ORIGIN}}/skills/pushdoc-diagrams/SKILL.md`) for the full chooser and verified Pele syntax.
    - **HTML:** Self-contained `.html` file (inline CSS/JS or CDN links). Runs safely on the cookie-less `view.pushdoc.dev` sandbox origin.
 3. **Publish with `pushdoc push`**:
    ```bash
