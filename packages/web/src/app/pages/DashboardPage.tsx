@@ -43,7 +43,6 @@ import type {
 } from "@artifacts/shared";
 import { formatBytes, formatRelativeTime } from "@artifacts/shared/utils";
 import { AgentOnboardingCard } from "../components/AgentOnboardingCard.js";
-import { ArtifactFormDialog } from "../components/ArtifactFormDialog.js";
 import {
   ArtifactSideDrawer,
   type DrawerTab,
@@ -113,11 +112,14 @@ import {
   loadArtifactList,
   patchCachedArtifact,
   peekArtifact,
+  preloadArtifactFormDialog,
   preloadNotionMarkdownEditor,
+  prefetchArtifactNavigation,
   removeListItem,
   setArtifactListCache,
   setCachedArtifact,
   upsertListItem,
+  whenIdle,
 } from "../lib/data.js";
 import type { OutlineHeading } from "../lib/markdown.js";
 import {
@@ -145,6 +147,11 @@ const SourceViewer = lazy(() =>
   import("../components/SourceViewer.js").then((m) => ({
     default: m.SourceViewer,
   }))
+);
+// Upload / edit dialog (pulls in zod via @artifacts/shared): only needed on
+// demand, so keep it off the dashboard's critical path.
+const ArtifactFormDialog = lazy(() =>
+  preloadArtifactFormDialog().then((m) => ({ default: m.ArtifactFormDialog }))
 );
 
 export interface DashboardPageProps {
@@ -286,6 +293,13 @@ export function DashboardPage(props: DashboardPageProps) {
   const [cliCopied, setCliCopied] = createSignal(false);
 
   const [formOpen, setFormOpen] = createSignal(false);
+  // Mount the lazy dialog on first open and keep it mounted afterwards so its
+  // close transition and internal state behave as before.
+  const [formMounted, setFormMounted] = createSignal(false);
+  const openForm = () => {
+    setFormMounted(true);
+    setFormOpen(true);
+  };
   const [editing, setEditing] = createSignal<ArtifactDetail | null>(null);
   const [folderDialogOpen, setFolderDialogOpen] = createSignal(false);
   const [folderDialogParentId, setFolderDialogParentId] = createSignal<string | null>(null);
@@ -683,6 +697,10 @@ export function DashboardPage(props: DashboardPageProps) {
 
   onSettled(() => {
     void loadWorkspace();
+    // Warm the upload/edit dialog chunk once the browser is idle.
+    const cancelDialogPreload = whenIdle(() => {
+      void preloadArtifactFormDialog().catch(() => undefined);
+    });
 
     if (typeof window === "undefined") return;
     const mql = window.matchMedia("(max-width: 767px)");
@@ -845,12 +863,13 @@ export function DashboardPage(props: DashboardPageProps) {
       } else if (key === "n") {
         e.preventDefault();
         setEditing(null);
-        setFormOpen(true);
+        openForm();
       }
     };
 
     window.addEventListener("keydown", onKeyDown);
     return () => {
+      cancelDialogPreload();
       stopPopState();
       mql.removeEventListener("change", onMediaChange);
       window.removeEventListener("keydown", onKeyDown);
@@ -1832,7 +1851,7 @@ export function DashboardPage(props: DashboardPageProps) {
     try {
       const detail = await api.getArtifact(item.id, { includeContent: true });
       setEditing(detail);
-      setFormOpen(true);
+      openForm();
     } catch {
       notify("Failed to load artifact for editing");
     }
@@ -2501,7 +2520,7 @@ export function DashboardPage(props: DashboardPageProps) {
                       class="art-btn art-btn-sm"
                       onClick={() => {
                         setEditing(null);
-                        setFormOpen(true);
+                        openForm();
                       }}
                     >
                       <PlusIcon class="w-3.5 h-3.5" />
@@ -2535,6 +2554,12 @@ export function DashboardPage(props: DashboardPageProps) {
                               !isSelected() || isMobile(),
                           },
                         ]}
+                        onPointerEnter={() =>
+                          prefetchArtifactNavigation(item, { viewerPage: false })
+                        }
+                        onPointerDown={() =>
+                          prefetchArtifactNavigation(item, { viewerPage: false })
+                        }
                         onClick={() => selectArtifact(item)}
                         onKeyDown={(e) => {
                           if (e.key === "Enter" || e.key === " ") {
@@ -3527,7 +3552,7 @@ export function DashboardPage(props: DashboardPageProps) {
                 void startNewDraftDoc();
               } else if (value === "upload") {
                 setEditing(null);
-                setFormOpen(true);
+                openForm();
               } else if (value === "folder") {
                 openNewFolderModal(
                   selectedFolder()?.depth === 1
@@ -4430,54 +4455,58 @@ export function DashboardPage(props: DashboardPageProps) {
         </Show>
       </main>
 
-      <ArtifactFormDialog
-        open={formOpen()}
-        editing={editing()}
-        folders={folders()}
-        defaultFolderId={selectedFolder()?.id ?? null}
-        teamId={activeTeam()?.id ?? null}
-        onOpenChange={(open) => setFormOpen(open)}
-        onOpenVisualEditor={() => void startNewDraftDoc()}
-        onSaved={(saved) => {
-          props.onOwnedIds?.([saved.id]);
-          invalidateArtifact(saved.id);
-          upsertListItem(saved);
-          setArtifacts((prev) => {
-            const exists = prev.some((a) => a.id === saved.id);
-            if (exists) {
-              return prev.map((a) => (a.id === saved.id ? saved : a));
-            }
-            return [saved, ...prev];
-          });
-          const wasAlreadySelected = selectedId() === saved.id;
-          setDocUrlSynced(true);
-          setSelectedId(saved.id);
-          if (wasAlreadySelected) {
-            exitRevisionPreview();
-            setConflict(null);
-            setConflictLocalDraft(null);
-            if (
-              loadedRevisionsForId === saved.id ||
-              (drawerOpen() && drawerTab() === "history")
-            ) {
-              loadedRevisionsForId = saved.id;
-              void refreshRevisions(saved.id);
-            }
-          }
-          if (isMobile()) {
-            setMobilePane("preview");
-          } else {
-            sashayHandle?.reveal("preview");
-          }
-          if (selectedDetail()?.id === saved.id) {
-            void loadArtifact(saved.id).then((d) => {
-              if (selectedId() !== saved.id) return;
-              setSelectedDetail(d);
-              if (d.content !== undefined) setSourceCode(d.content);
-            });
-          }
-        }}
-      />
+      <Show when={formMounted()}>
+        <Loading>
+          <ArtifactFormDialog
+            open={formOpen()}
+            editing={editing()}
+            folders={folders()}
+            defaultFolderId={selectedFolder()?.id ?? null}
+            teamId={activeTeam()?.id ?? null}
+            onOpenChange={(open) => setFormOpen(open)}
+            onOpenVisualEditor={() => void startNewDraftDoc()}
+            onSaved={(saved) => {
+              props.onOwnedIds?.([saved.id]);
+              invalidateArtifact(saved.id);
+              upsertListItem(saved);
+              setArtifacts((prev) => {
+                const exists = prev.some((a) => a.id === saved.id);
+                if (exists) {
+                  return prev.map((a) => (a.id === saved.id ? saved : a));
+                }
+                return [saved, ...prev];
+              });
+              const wasAlreadySelected = selectedId() === saved.id;
+              setDocUrlSynced(true);
+              setSelectedId(saved.id);
+              if (wasAlreadySelected) {
+                exitRevisionPreview();
+                setConflict(null);
+                setConflictLocalDraft(null);
+                if (
+                  loadedRevisionsForId === saved.id ||
+                  (drawerOpen() && drawerTab() === "history")
+                ) {
+                  loadedRevisionsForId = saved.id;
+                  void refreshRevisions(saved.id);
+                }
+              }
+              if (isMobile()) {
+                setMobilePane("preview");
+              } else {
+                sashayHandle?.reveal("preview");
+              }
+              if (selectedDetail()?.id === saved.id) {
+                void loadArtifact(saved.id).then((d) => {
+                  if (selectedId() !== saved.id) return;
+                  setSelectedDetail(d);
+                  if (d.content !== undefined) setSourceCode(d.content);
+                });
+              }
+            }}
+          />
+        </Loading>
+      </Show>
 
       <FolderDialog
         open={folderDialogOpen()}

@@ -213,10 +213,17 @@ export function setCachedArtifact(detail: ArtifactDetail): void {
   upsertListItem(summary);
 }
 
-/** Warm both data and code for opening an artifact from a list. */
-export function prefetchArtifactNavigation(item: Pick<ArtifactSummary, "id" | "type">): void {
+/**
+ * Warm both data and code for opening an artifact from a list (call on
+ * pointerenter/pointerdown). The workspace renders artifacts inline, so it
+ * passes `viewerPage: false` to skip the standalone viewer chunk.
+ */
+export function prefetchArtifactNavigation(
+  item: Pick<ArtifactSummary, "id" | "type">,
+  options: { viewerPage?: boolean } = {}
+): void {
   prefetchArtifact(item.id);
-  swallow(preloadViewerPage());
+  if (options.viewerPage ?? true) swallow(preloadViewerPage());
   if (item.type === "markdown") swallow(preloadMarkdownRenderer());
 }
 
