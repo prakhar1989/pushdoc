@@ -1,0 +1,879 @@
+import { normalizeFolderSlug, utf8ByteLength } from "@artifacts/shared";
+import { sha256Hex } from "./crypto.js";
+import type { Env } from "./env.js";
+
+export interface SkillResourceManifestItem {
+  uri: string;
+  digest: string;
+  size: number;
+}
+
+export interface SkillFrontmatter {
+  name: string;
+  description: string;
+  [key: string]: unknown;
+}
+
+export interface SkillEntry {
+  uri: string;
+  frontmatter: SkillFrontmatter;
+  resources: SkillResourceManifestItem[];
+}
+
+export interface McpResourceItem {
+  uri: string;
+  name: string;
+  title?: string;
+  description?: string;
+  mimeType?: string;
+  size?: number;
+  annotations?: {
+    lastModified?: string;
+  };
+}
+
+export interface McpTextResourceContent {
+  uri: string;
+  mimeType: string;
+  text: string;
+}
+
+interface BuiltinSkillFileDef {
+  /** Relative path within the skill root, e.g. "SKILL.md" or "references/formatting.md" */
+  path: string;
+  mimeType: string;
+  title?: string;
+  description?: string;
+  render: (origin: string, sandboxHost: string) => string;
+}
+
+interface BuiltinSkillDef {
+  name: string;
+  files: BuiltinSkillFileDef[];
+}
+
+interface MaterializedSkillFile {
+  uri: string;
+  name: string;
+  title?: string;
+  description?: string;
+  mimeType: string;
+  text: string;
+  size: number;
+  digest: string;
+  isPrivate: boolean;
+  lastModified?: string;
+}
+
+interface MaterializedSkill {
+  entry: SkillEntry;
+  files: MaterializedSkillFile[];
+  isPrivate: boolean;
+}
+
+const VALID_SKILL_NAME_RE = /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/;
+const MAX_USER_SKILLS = 50;
+
+function stripTrailingSlash(origin: string): string {
+  return origin.replace(/\/$/, "");
+}
+
+function sandboxHostFromOrigin(appOrigin: string, sandboxOrigin?: string): string {
+  if (sandboxOrigin) {
+    try {
+      return new URL(sandboxOrigin).host;
+    } catch {
+      // fall through
+    }
+  }
+  try {
+    const url = new URL(appOrigin);
+    if (url.hostname === "localhost" || url.hostname === "127.0.0.1") {
+      return url.host;
+    }
+    return `view.${url.host}`;
+  } catch {
+    return "view.pushdoc.dev";
+  }
+}
+
+function yamlQuote(value: string): string {
+  return JSON.stringify(value);
+}
+
+function parseYamlScalar(raw: string): unknown {
+  const trimmed = raw.trim();
+  if (trimmed === "") return "";
+  if (trimmed === "true") return true;
+  if (trimmed === "false") return false;
+  if (trimmed === "null" || trimmed === "~") return null;
+  if (/^-?\d+(?:\.\d+)?$/.test(trimmed)) {
+    const num = Number(trimmed);
+    if (Number.isFinite(num)) return num;
+  }
+  if (trimmed.startsWith('"') && trimmed.endsWith('"') && trimmed.length >= 2) {
+    try {
+      return JSON.parse(trimmed);
+    } catch {
+      return trimmed.slice(1, -1);
+    }
+  }
+  if (trimmed.startsWith("'") && trimmed.endsWith("'") && trimmed.length >= 2) {
+    return trimmed.slice(1, -1).replaceAll("''", "'");
+  }
+  if (trimmed.startsWith("[") && trimmed.endsWith("]")) {
+    const inner = trimmed.slice(1, -1).trim();
+    if (!inner) return [];
+    return inner.split(",").map((part) => parseYamlScalar(part));
+  }
+  return trimmed;
+}
+
+/**
+ * Parses leading YAML frontmatter (`---\n...\n---`) from a Markdown document.
+ * Preserves author-written fields for Agent Skills manifest verification.
+ */
+export function parseMarkdownFrontmatter(
+  content: string
+): Record<string, unknown> | null {
+  const match = content.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/);
+  if (!match) return null;
+
+  const block = match[1];
+  const lines = block.split(/\r?\n/);
+  const result: Record<string, unknown> = {};
+
+  let i = 0;
+  while (i < lines.length) {
+    const line = lines[i];
+    if (!line.trim() || line.trim().startsWith("#")) {
+      i += 1;
+      continue;
+    }
+
+    const kv = line.match(/^([A-Za-z0-9_-]+)\s*:\s*(.*)$/);
+    if (!kv) {
+      i += 1;
+      continue;
+    }
+
+    const key = kv[1];
+    const rest = kv[2].trim();
+
+    if (rest === "" && i + 1 < lines.length && /^\s+-\s+/.test(lines[i + 1])) {
+      const items: unknown[] = [];
+      i += 1;
+      while (i < lines.length) {
+        const itemMatch = lines[i].match(/^\s+-\s+(.*)$/);
+        if (!itemMatch) break;
+        items.push(parseYamlScalar(itemMatch[1]));
+        i += 1;
+      }
+      result[key] = items;
+      continue;
+    }
+
+    if (rest === "|" || rest === ">") {
+      const folded = rest === ">";
+      const chunks: string[] = [];
+      i += 1;
+      let baseIndent: number | null = null;
+      while (i < lines.length) {
+        const nextLine = lines[i];
+        if (nextLine.trim() === "") {
+          chunks.push("");
+          i += 1;
+          continue;
+        }
+        const indentMatch = nextLine.match(/^(\s+)/);
+        if (!indentMatch) break;
+        const indent = indentMatch[1].length;
+        if (baseIndent === null) baseIndent = indent;
+        if (indent < baseIndent) break;
+        chunks.push(nextLine.slice(baseIndent));
+        i += 1;
+      }
+      result[key] = (folded ? chunks.join(" ") : chunks.join("\n")).trim();
+      continue;
+    }
+
+    result[key] = parseYamlScalar(rest);
+    i += 1;
+  }
+
+  return result;
+}
+
+export function isValidSkillName(name: unknown): name is string {
+  return (
+    typeof name === "string" &&
+    VALID_SKILL_NAME_RE.test(name) &&
+    !name.includes("--")
+  );
+}
+
+function buildBuiltinSkillDefs(): BuiltinSkillDef[] {
+  return [
+    {
+      name: "pushdoc",
+      files: [
+        {
+          path: "SKILL.md",
+          mimeType: "text/markdown",
+          title: "Pushdoc Publishing & Organization Skill",
+          description:
+            "Core workflow for publishing, updating, searching, and organizing HTML prototypes and Markdown docs on Pushdoc.",
+          render: (origin, sandboxHost) => `---
+name: pushdoc
+description: Publish, update, search, and organize interactive HTML prototypes and Markdown documents (with Mermaid diagrams) on Pushdoc using the Pushdoc MCP tools.
+---
+
+# Pushdoc
+
+Use the Pushdoc MCP tools to publish self-contained **HTML** prototypes or **Markdown** design docs, RFCs, and reports, organize them into 2-level folders (\`project\` or \`project/subfolder\`), and return clean shareable URLs.
+
+## When to Use
+
+- The user wants to share, publish, or host a Markdown document, RFC, report, or architecture diagram.
+- The user wants to share an interactive HTML prototype, visualization, dashboard, or mini-app.
+- The user wants to update, search, read, organize, or delete previously published Pushdoc documents.
+
+## Publishing Workflow
+
+1. **Check existing folders first** with \`list_folders\` so you reuse the user's existing \`project\` or \`project/subfolder\` names instead of creating near-duplicate folders.
+2. **Choose the right format** (see \`references/formatting.md\` for renderer & sandbox details):
+   - \`type: "markdown"\` — GFM Markdown, Shiki syntax-highlighted fenced code blocks, and Pele theme-aware \`mermaid\` diagrams.
+   - \`type: "html"\` — Self-contained HTML document rendered safely in the cookie-less \`${sandboxHost}\` sandbox.
+3. **Publish with \`push_doc\`**:
+   - Pass \`title\`, \`content\`, \`type\`, optional \`folderPath\` (up to 2 levels deep, auto-created if missing), and \`visibility\`.
+   - \`visibility\` defaults to \`"private"\` (signed-in owner only). Pass \`visibility: "public"\` when the user asks for a shareable unlisted link (\`noindex, nofollow\`).
+4. **Iterate in-place with \`update_doc\`**:
+   - When revising an existing document, call \`update_doc\` with its 12-character \`id\` so the \`${origin}/a/<id>\` URL stays stable.
+   - You can also move a doc between folders with \`update_doc(id, folderPath)\` without re-uploading \`content\`.
+5. **Confirm before destructive calls**:
+   - Always confirm with the user before calling \`delete_doc\` (permanently deletes content).
+   - \`delete_folder\` safely moves documents inside to Unfiled and never deletes documents.
+6. **Return the URL clearly**:
+   - Always return the resulting \`${origin}/a/<id>\` link and state whether it is \`public\` (unlisted) or \`private\` (owner-only).
+
+## Personal Skills Hosted on Pushdoc
+
+Any Markdown document stored in your Pushdoc \`skills\` folder (or \`skills/<group>\`) is automatically exposed by this MCP server as a reusable Agent Skill under \`skill://user/<name>/SKILL.md\`. Include YAML frontmatter with \`name\` and \`description\` for full control over how it appears.
+`,
+        },
+        {
+          path: "references/formatting.md",
+          mimeType: "text/markdown",
+          title: "Pushdoc Markdown & HTML Formatting Reference",
+          description:
+            "Renderer capabilities and sandbox constraints for Pushdoc Markdown and HTML artifacts.",
+          render: (_origin, sandboxHost) => `# Pushdoc Formatting Reference
+
+## Markdown (\`type: "markdown"\`)
+
+- **GFM supported:** Tables, task lists, strikethrough, footnotes, autolinks, and blockquotes.
+- **Code blocks:** Always include a language tag (\`ts\`, \`tsx\`, \`sql\`, \`bash\`, \`json\`, \`yaml\`, \`diff\`, etc.) for Shiki syntax highlighting.
+- **Mermaid diagrams:** Use \`\`\`mermaid fenced code blocks. Pushdoc renders them synchronously to theme-aware SVG via Pele.
+  - Stick to standard diagram types (\`flowchart\`, \`sequenceDiagram\`, \`stateDiagram-v2\`, \`classDiagram\`, \`erDiagram\`, \`xychart-beta\`).
+  - Quote node labels containing parentheses, brackets, or punctuation: \`api["Worker API (Hono)"]\`.
+  - Avoid raw HTML tags (\`<br/>\`, \`<b>\`) inside Mermaid labels.
+- **Sanitization:** Rendered HTML passes through \`rehype-sanitize\`; inline \`<script>\` tags are stripped. Use \`type: "html"\` whenever interactivity is needed.
+
+## Interactive HTML (\`type: "html"\`)
+
+- **Self-contained:** Inline CSS and JS (or use reliable public CDNs) inside a single valid HTML5 document (\`<!doctype html>\`).
+- **Sandbox:** Served from the cookie-less \`${sandboxHost}\` origin inside \`<iframe sandbox="allow-scripts allow-forms allow-popups" referrerpolicy="no-referrer">\`.
+  - Never rely on Pushdoc session cookies or same-origin \`/api/*\` requests.
+  - Wrap \`localStorage\` access in \`try / catch\` so sandboxed viewers degrade gracefully.
+- **Responsive & theme-aware:** Include \`<meta name="viewport" content="width=device-width, initial-scale=1">\` and support both light and dark modes via \`prefers-color-scheme\` (or an explicit theme toggle).
+- **Size limit:** Maximum artifact payload is 5 MiB.
+`,
+        },
+      ],
+    },
+    {
+      name: "pushdoc-rfc",
+      files: [
+        {
+          path: "SKILL.md",
+          mimeType: "text/markdown",
+          title: "Pushdoc RFC & Architecture Doc Skill",
+          description:
+            "Structured workflow for writing and publishing crisp RFCs, design docs, and architecture notes on Pushdoc.",
+          render: (origin) => `---
+name: pushdoc-rfc
+description: Draft, diagram, and publish technical RFCs, architecture design docs, and engineering proposals to Pushdoc with clean Mermaid diagrams and folder organization.
+---
+
+# Pushdoc RFC & Design Doc Workflow
+
+Use this workflow when the user asks for an RFC, technical spec, architecture review, postmortem, or design proposal published on Pushdoc.
+
+## Steps
+
+1. **Discover existing folders & docs**:
+   - Call \`list_folders\` to see the user's current project folders.
+   - If the user is revising an existing spec, search with \`list_docs(q: "...")\` and fetch it via \`get_doc\` so you can update in-place instead of creating a duplicate.
+2. **Structure the Markdown document cleanly**:
+   - **Title & TL;DR** — 2–4 sentence summary of the problem, recommendation, and key trade-offs.
+   - **Context & Goals / Non-Goals** — concise bullets.
+   - **Proposed Architecture** — include at least one clear \`mermaid\` diagram (read \`references/mermaid-guide.md\` before writing complex diagrams).
+   - **Key Decisions & Trade-offs** — use a GFM comparison table for alternatives considered.
+   - **Data Model / API Contract** — syntax-highlighted fenced blocks (\`sql\`, \`ts\`, \`json\`).
+   - **Rollout, Risks & Open Questions** — actionable checklist using GFM task lists (\`- [ ]\`).
+3. **Publish or update**:
+   - File under \`<project>/specs\` or \`<project>/rfcs\` (reusing an existing folder if one already matches).
+   - Call \`push_doc\` for new docs (or \`update_doc\` with the existing \`id\` when iterating).
+   - Default to \`visibility: "private"\` unless the user asks to share the link publicly (in which case use \`visibility: "public"\`).
+4. **Respond concisely**:
+   - Share the \`${origin}/a/<id>\` URL, folder path, visibility, and highlight only the key decisions or open questions needing feedback.
+`,
+        },
+        {
+          path: "references/mermaid-guide.md",
+          mimeType: "text/markdown",
+          title: "Pele Mermaid Diagram Guide",
+          description:
+            "Best practices for authoring Mermaid diagrams that render cleanly on Pushdoc via Pele.",
+          render: () => `# Pele Mermaid Diagram Guide
+
+Pushdoc renders \`\`\`mermaid code blocks synchronously to CSS-variable-themed SVG using Pele.
+
+## Supported Diagram Types
+
+- \`flowchart LR\` / \`flowchart TD\`
+- \`sequenceDiagram\`
+- \`stateDiagram-v2\`
+- \`classDiagram\`
+- \`erDiagram\`
+- \`xychart-beta\`
+
+## Syntax Rules for Clean Rendering
+
+1. **Quote labels with special characters**:
+   - Good: \`worker["Cloudflare Worker (Hono)"] --> db[("D1 SQLite")]\`
+   - Bad: \`worker[Cloudflare Worker (Hono)] --> db[(D1 SQLite)]\`
+2. **Avoid raw HTML in labels**:
+   - Do not use \`<br/>\` or \`<b>\` inside node text; keep labels short and plain.
+3. **Keep diagrams focused**:
+   - Aim for 5–12 nodes per diagram. Split large architectures into an overview flowchart plus a focused sequence diagram.
+4. **Avoid hardcoded dark/light colors**:
+   - Let Pushdoc's theme-aware CSS variables style nodes so diagrams stay legible in both light and dark themes.
+`,
+        },
+      ],
+    },
+    {
+      name: "pushdoc-prototype",
+      files: [
+        {
+          path: "SKILL.md",
+          mimeType: "text/markdown",
+          title: "Pushdoc Interactive HTML Prototype Skill",
+          description:
+            "Workflow for creating and iterating on self-contained interactive HTML prototypes and dashboards on Pushdoc.",
+          render: (origin, sandboxHost) => `---
+name: pushdoc-prototype
+description: Build and publish polished, self-contained interactive HTML prototypes, UI mockups, and data visualizations on Pushdoc, iterating in-place across design revisions.
+---
+
+# Pushdoc Interactive HTML Prototype Workflow
+
+Use this workflow when the user asks for an interactive UI mockup, clickable prototype, dashboard, calculator, or visual explainer hosted on Pushdoc.
+
+## Steps
+
+1. **Check existing folders & prototypes**:
+   - Call \`list_folders\` to reuse the user's \`<project>/mockups\` or \`<project>/prototypes\` folder.
+   - If iterating on an existing prototype, call \`list_docs(type: "html")\` and \`get_doc\` so you can refine it in-place with \`update_doc\`.
+2. **Author a crisp, self-contained HTML5 document**:
+   - Start with \`<!doctype html>\` and include \`<meta name="viewport" content="width=device-width, initial-scale=1">\`.
+   - Keep CSS and JS inline (or use reliable, version-pinned CDNs) so the artifact works anywhere with zero build step.
+   - Design for the cookie-less \`${sandboxHost}\` iframe sandbox:
+     - No same-origin \`/api/*\` calls or session cookies.
+     - Guard \`localStorage\` / \`sessionStorage\` in \`try / catch\`.
+   - Include realistic sample data, working interactive states (filters, tabs, toggles, empty/error states), and clean typography.
+   - Support both light and dark modes (via CSS custom properties + \`prefers-color-scheme\`, optionally with a theme switcher).
+   - Ensure layouts work smoothly at both mobile (\`390px\`) and desktop (\`1280px\`) widths without horizontal overflow.
+3. **Publish & iterate**:
+   - Publish with \`push_doc(type: "html", ...)\`, using \`visibility: "public"\` when the user wants a shareable preview link (otherwise \`"private"\`).
+   - On follow-up edits, always use \`update_doc\` with the existing \`id\` so the \`${origin}/a/<id>\` preview link stays constant.
+4. **Return the preview link**:
+   - Share the \`${origin}/a/<id>\` URL, visibility, and a brief note on what interactive controls are included.
+`,
+        },
+      ],
+    },
+    {
+      name: "pushdoc-organize",
+      files: [
+        {
+          path: "SKILL.md",
+          mimeType: "text/markdown",
+          title: "Pushdoc Library Organization Skill",
+          description:
+            "Audit unfiled documents and organize a Pushdoc library into a clean 2-level folder taxonomy.",
+          render: () => `---
+name: pushdoc-organize
+description: Audit unfiled Pushdoc documents and organize a library into a clean 2-level project/subfolder structure without re-uploading document content.
+---
+
+# Pushdoc Library Organization Workflow
+
+Pushdoc supports a strict **2-level folder hierarchy**: \`project\` (level 1) and \`project/subfolder\` (level 2).
+
+## Steps
+
+1. **Inspect current state**:
+   - Call \`list_folders\` to see all existing folders, document counts, and \`unfiledCount\`.
+   - Call \`list_docs(unfiled: true, limit: 200)\` (and optionally \`list_docs(limit: 200)\` for a full library audit).
+2. **Design a concise 2-level taxonomy**:
+   - Group by project or domain at level 1 (e.g. \`pushdoc\`, \`infra\`, \`personal\`).
+   - Use consistent, short level-2 subfolders only when a project has distinct artifact categories (e.g. \`specs\`, \`mockups\`, \`notes\`, \`reports\`).
+   - Reuse existing folders whenever possible; avoid creating one-off folders for a single doc unless the user asks for it.
+3. **Propose the plan before moving anything**:
+   - Present a compact table showing each document title/ID, current folder, and proposed \`folderPath\`, plus any folder renames or deletions.
+   - Wait for the user's approval (or edits to the grouping).
+4. **Apply changes cleanly**:
+   - Use \`update_doc(id, folderPath: "project/subfolder")\` to move documents in-place without re-uploading \`content\`.
+   - Pass \`folderPath: null\` to move a document back to Unfiled.
+   - Use \`rename_folder\` to tidy names in-place, and \`delete_folder\` only after confirming empty/obsolete folders (documents inside are moved to Unfiled, never deleted).
+5. **Summarize the result**:
+   - Call \`list_folders\` once more and report the updated folder counts and remaining unfiled count.
+`,
+        },
+      ],
+    },
+  ];
+}
+
+async function materializeBuiltinSkills(
+  appOrigin: string,
+  sandboxOrigin?: string
+): Promise<MaterializedSkill[]> {
+  const origin = stripTrailingSlash(appOrigin);
+  const sandboxHost = sandboxHostFromOrigin(origin, sandboxOrigin);
+  const defs = buildBuiltinSkillDefs();
+
+  const results: MaterializedSkill[] = [];
+  for (const def of defs) {
+    const files: MaterializedSkillFile[] = [];
+    for (const f of def.files) {
+      const uri = `skill://${def.name}/${f.path}`;
+      const rawText = f.render(origin, sandboxHost);
+      const text = rawText.endsWith("\n") ? rawText : `${rawText}\n`;
+      const size = utf8ByteLength(text);
+      const digest = `sha256:${await sha256Hex(text)}`;
+      const segments = f.path.split("/");
+      files.push({
+        uri,
+        name: segments[segments.length - 1],
+        title: f.title,
+        description: f.description,
+        mimeType: f.mimeType,
+        text,
+        size,
+        digest,
+        isPrivate: false,
+      });
+    }
+
+    const skillMd = files.find((f) => f.uri === `skill://${def.name}/SKILL.md`)!;
+    const parsedFm = parseMarkdownFrontmatter(skillMd.text);
+    const frontmatter: SkillFrontmatter = {
+      ...(parsedFm ?? {}),
+      name:
+        typeof parsedFm?.name === "string" && parsedFm.name
+          ? parsedFm.name
+          : def.name,
+      description:
+        typeof parsedFm?.description === "string" && parsedFm.description
+          ? parsedFm.description
+          : def.name,
+    };
+
+    results.push({
+      entry: {
+        uri: skillMd.uri,
+        frontmatter,
+        resources: files.map((f) => ({
+          uri: f.uri,
+          digest: f.digest,
+          size: f.size,
+        })),
+      },
+      files,
+      isPrivate: false,
+    });
+  }
+
+  return results;
+}
+
+interface UserSkillArtifactRow {
+  id: string;
+  title: string;
+  r2_key: string;
+  updated_at: number;
+}
+
+function normalizeUserSkillName(raw: string, fallbackId: string): string {
+  const slug = normalizeFolderSlug(raw)
+    .replace(/-+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 64)
+    .replace(/-+$/g, "");
+  if (isValidSkillName(slug)) return slug;
+  return `doc-${fallbackId.toLowerCase().replace(/[^a-z0-9]/g, "")}`.slice(0, 64);
+}
+
+async function materializeUserSkills(
+  userId: string,
+  env: Env
+): Promise<MaterializedSkill[]> {
+  let skillsRoot: { id: string } | null = null;
+  try {
+    skillsRoot = await env.DB.prepare(
+      `SELECT id FROM folders WHERE user_id = ? AND parent_id IS NULL AND slug = ?`
+    )
+      .bind(userId, "skills")
+      .first<{ id: string }>();
+  } catch {
+    return [];
+  }
+
+  if (!skillsRoot) return [];
+
+  let rows: UserSkillArtifactRow[] = [];
+  try {
+    const res = await env.DB.prepare(
+      `SELECT a.id, a.title, a.r2_key, a.updated_at
+       FROM artifacts a
+       WHERE a.user_id = ?
+         AND a.type = 'markdown'
+         AND (a.folder_id = ? OR a.folder_id IN (SELECT id FROM folders WHERE parent_id = ? AND user_id = ?))
+       ORDER BY a.updated_at DESC
+       LIMIT ?`
+    )
+      .bind(userId, skillsRoot.id, skillsRoot.id, userId, MAX_USER_SKILLS)
+      .all<UserSkillArtifactRow>();
+    rows = res.results ?? [];
+  } catch {
+    return [];
+  }
+
+  if (rows.length === 0) return [];
+
+  const usedNames = new Set<string>();
+  const skills: MaterializedSkill[] = [];
+
+  for (const row of rows) {
+    const obj = await env.BUCKET.get(row.r2_key).catch(() => null);
+    if (!obj) continue;
+    const rawContent = await obj.text();
+    const parsedFm = parseMarkdownFrontmatter(rawContent);
+
+    let skillName: string;
+    let text: string;
+    let frontmatter: SkillFrontmatter;
+
+    const hasValidExplicitFrontmatter =
+      parsedFm !== null &&
+      isValidSkillName(parsedFm.name) &&
+      typeof parsedFm.description === "string" &&
+      parsedFm.description.trim().length > 0;
+
+    if (hasValidExplicitFrontmatter) {
+      const explicitName = parsedFm.name as string;
+      if (usedNames.has(explicitName)) {
+        // Avoid colliding with another skill of the exact same explicit name.
+        continue;
+      }
+      skillName = explicitName;
+      text = rawContent.endsWith("\n") ? rawContent : `${rawContent}\n`;
+      frontmatter = {
+        ...parsedFm,
+        name: explicitName,
+        description: parsedFm.description as string,
+      };
+    } else {
+      let candidate = normalizeUserSkillName(
+        typeof parsedFm?.name === "string" && parsedFm.name.trim()
+          ? parsedFm.name
+          : row.title,
+        row.id
+      );
+      if (usedNames.has(candidate)) {
+        const suffix = `-${row.id.slice(0, 4).toLowerCase()}`;
+        candidate = `${candidate.slice(0, 64 - suffix.length)}${suffix}`.replace(
+          /-+/g,
+          "-"
+        );
+      }
+      if (usedNames.has(candidate) || !isValidSkillName(candidate)) continue;
+      skillName = candidate;
+
+      const description =
+        typeof parsedFm?.description === "string" &&
+        parsedFm.description.trim().length > 0
+          ? parsedFm.description.trim()
+          : row.title.trim() || `Pushdoc skill ${skillName}`;
+
+      // Strip any incomplete leading frontmatter before prepending valid YAML frontmatter
+      const body = rawContent.replace(
+        /^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/,
+        ""
+      );
+      const normalizedBody = body.replace(/^\r?\n+/, "");
+      const synthesized = `---\nname: ${yamlQuote(skillName)}\ndescription: ${yamlQuote(description)}\n---\n\n${normalizedBody}`;
+      text = synthesized.endsWith("\n") ? synthesized : `${synthesized}\n`;
+      frontmatter = { name: skillName, description };
+    }
+
+    usedNames.add(skillName);
+
+    const uri = `skill://user/${skillName}/SKILL.md`;
+    const size = utf8ByteLength(text);
+    const digest = `sha256:${await sha256Hex(text)}`;
+    const lastModified = new Date(row.updated_at).toISOString();
+
+    const file: MaterializedSkillFile = {
+      uri,
+      name: "SKILL.md",
+      title: row.title,
+      description: frontmatter.description,
+      mimeType: "text/markdown",
+      text,
+      size,
+      digest,
+      isPrivate: true,
+      lastModified,
+    };
+
+    skills.push({
+      entry: {
+        uri,
+        frontmatter,
+        resources: [{ uri, digest, size }],
+      },
+      files: [file],
+      isPrivate: true,
+    });
+  }
+
+  return skills;
+}
+
+async function loadAllSkills(
+  userId: string,
+  env: Env,
+  appOrigin: string
+): Promise<MaterializedSkill[]> {
+  const [builtin, custom] = await Promise.all([
+    materializeBuiltinSkills(appOrigin, env.SANDBOX_ORIGIN),
+    materializeUserSkills(userId, env),
+  ]);
+  return [...builtin, ...custom];
+}
+
+export async function listMcpSkills(
+  userId: string,
+  env: Env,
+  appOrigin: string
+): Promise<{ skills: SkillEntry[]; cacheScope: "public" | "private"; ttlMs: number }> {
+  const all = await loadAllSkills(userId, env, appOrigin);
+  // skills/list inspects the authenticated user's `skills` folder, so keep cacheScope private
+  // to prevent cross-user sharing in intermediaries.
+  return {
+    skills: all.map((s) => s.entry),
+    cacheScope: "private",
+    ttlMs: 60_000,
+  };
+}
+
+export async function getMcpSkill(
+  uri: string,
+  userId: string,
+  env: Env,
+  appOrigin: string
+): Promise<{
+  skill: SkillEntry;
+  cacheScope: "public" | "private";
+  ttlMs: number;
+} | null> {
+  if (!uri.startsWith("skill://")) return null;
+
+  // Fast path: check built-in skills first without querying D1/R2
+  const builtin = await materializeBuiltinSkills(appOrigin, env.SANDBOX_ORIGIN);
+  const builtinMatch = builtin.find((s) => s.entry.uri === uri);
+  if (builtinMatch) {
+    return {
+      skill: builtinMatch.entry,
+      cacheScope: "public",
+      ttlMs: 300_000,
+    };
+  }
+
+  if (!uri.startsWith("skill://user/")) return null;
+  const custom = await materializeUserSkills(userId, env);
+  const customMatch = custom.find((s) => s.entry.uri === uri);
+  if (!customMatch) return null;
+
+  return {
+    skill: customMatch.entry,
+    cacheScope: "private",
+    ttlMs: 60_000,
+  };
+}
+
+export async function listMcpResources(
+  userId: string,
+  env: Env,
+  appOrigin: string
+): Promise<{
+  resources: McpResourceItem[];
+  cacheScope: "public" | "private";
+  ttlMs: number;
+}> {
+  const all = await loadAllSkills(userId, env, appOrigin);
+  const resources: McpResourceItem[] = [];
+  for (const skill of all) {
+    for (const f of skill.files) {
+      resources.push({
+        uri: f.uri,
+        name: f.name,
+        ...(f.title ? { title: f.title } : {}),
+        ...(f.description ? { description: f.description } : {}),
+        mimeType: f.mimeType,
+        size: f.size,
+        ...(f.lastModified
+          ? { annotations: { lastModified: f.lastModified } }
+          : {}),
+      });
+    }
+  }
+
+  return {
+    resources,
+    cacheScope: "private",
+    ttlMs: 60_000,
+  };
+}
+
+export async function readMcpResource(
+  uri: string,
+  userId: string,
+  env: Env,
+  appOrigin: string
+): Promise<{
+  content: McpTextResourceContent;
+  cacheScope: "public" | "private";
+  ttlMs: number;
+} | null> {
+  if (!uri.startsWith("skill://")) return null;
+
+  const builtin = await materializeBuiltinSkills(appOrigin, env.SANDBOX_ORIGIN);
+  for (const skill of builtin) {
+    const file = skill.files.find((f) => f.uri === uri);
+    if (file) {
+      return {
+        content: {
+          uri: file.uri,
+          mimeType: file.mimeType,
+          text: file.text,
+        },
+        cacheScope: "public",
+        ttlMs: 300_000,
+      };
+    }
+  }
+
+  if (!uri.startsWith("skill://user/")) return null;
+  const custom = await materializeUserSkills(userId, env);
+  for (const skill of custom) {
+    const file = skill.files.find((f) => f.uri === uri);
+    if (file) {
+      return {
+        content: {
+          uri: file.uri,
+          mimeType: file.mimeType,
+          text: file.text,
+        },
+        cacheScope: "private",
+        ttlMs: 60_000,
+      };
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Implements `resources/directory/read` for the `io.modelcontextprotocol/skills`
+ * extension (`directoryRead: true`). Directory URIs must not end with a trailing slash.
+ */
+export async function readMcpResourceDirectory(
+  uri: string,
+  userId: string,
+  env: Env,
+  appOrigin: string
+): Promise<{
+  resources: McpResourceItem[];
+  cacheScope: "public" | "private";
+  ttlMs: number;
+} | null> {
+  if (!uri.startsWith("skill://") || uri.endsWith("/")) return null;
+
+  const isUserNamespace = uri === "skill://user" || uri.startsWith("skill://user/");
+  const skills = isUserNamespace
+    ? await materializeUserSkills(userId, env)
+    : await materializeBuiltinSkills(appOrigin, env.SANDBOX_ORIGIN);
+
+  const prefix = `${uri}/`;
+  const children = new Map<string, McpResourceItem>();
+
+  for (const skill of skills) {
+    for (const file of skill.files) {
+      if (!file.uri.startsWith(prefix)) continue;
+      const remainder = file.uri.slice(prefix.length);
+      if (!remainder) continue;
+
+      const slashIdx = remainder.indexOf("/");
+      if (slashIdx === -1) {
+        children.set(file.uri, {
+          uri: file.uri,
+          name: remainder,
+          ...(file.title ? { title: file.title } : {}),
+          ...(file.description ? { description: file.description } : {}),
+          mimeType: file.mimeType,
+          size: file.size,
+          ...(file.lastModified
+            ? { annotations: { lastModified: file.lastModified } }
+            : {}),
+        });
+      } else {
+        const dirName = remainder.slice(0, slashIdx);
+        const dirUri = `${uri}/${dirName}`;
+        if (!children.has(dirUri)) {
+          children.set(dirUri, {
+            uri: dirUri,
+            name: dirName,
+            mimeType: "inode/directory",
+          });
+        }
+      }
+    }
+  }
+
+  if (children.size === 0) return null;
+
+  const sorted = [...children.values()].sort((a, b) =>
+    a.uri.localeCompare(b.uri)
+  );
+
+  return {
+    resources: sorted,
+    cacheScope: isUserNamespace ? "private" : "public",
+    ttlMs: isUserNamespace ? 60_000 : 300_000,
+  };
+}

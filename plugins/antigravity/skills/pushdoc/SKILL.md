@@ -15,12 +15,14 @@ Use the bundled **Pushdoc** MCP server (`https://pushdoc.dev/mcp`) to publish se
 ## MCP Tools
 Prefer the Pushdoc MCP tools directly:
 
-- `push_doc` — Publish a new document (`title`, `content`, `type`: `"html"` | `"markdown"`, optional `visibility`: `"private"` | `"public"`).
+- `push_doc` — Publish a new document (`title`, `content`, `type`: `"html"` | `"markdown"`, optional `visibility`: `"private"` | `"public"`, optional `folderPath`: `"project"` or `"project/subfolder"`).
   - Note: `visibility` defaults to `"private"` (owner-only). Pass `visibility: "public"` when the user wants an unlisted shareable link (`noindex, nofollow`).
-- `update_doc` — Update an existing document in-place by its 12-character `id` (`title`, `content`, `type`, or `visibility`) so the URL stays stable.
-- `list_docs` — List your published documents (optional `q` title search, `type`, `visibility`, `limit`).
+- `update_doc` — Update an existing document in-place by its 12-character `id` (`title`, `content`, `type`, `visibility`, or `folderPath`) so the URL stays stable.
+- `list_docs` — List your published documents (optional `q` full-text search, `type`, `visibility`, `folder`, `unfiled`, `limit`).
 - `get_doc` — Fetch metadata and full content of a document by `id`.
 - `delete_doc` — Permanently delete a document by `id` (confirm with the user before deleting).
+- `list_folders` — List existing 2-level folders (`project` / `project/subfolder`) and document counts. Call this before filing so you reuse existing folder names.
+- `create_folder` / `rename_folder` / `delete_folder` — Manage 2-level folders (`delete_folder` moves docs inside to Unfiled and never deletes docs).
 
 ## Authoring Guidelines
 - **Markdown (`type: "markdown"`):** Standard GFM, fenced code blocks with language tags (syntax-highlighted via Shiki), and `mermaid` fenced code blocks (rendered synchronously as theme-aware SVG via Pele).
@@ -29,4 +31,4 @@ Prefer the Pushdoc MCP tools directly:
 - **Returning links:** Always return the resulting `https://pushdoc.dev/a/<id>` URL directly to the user and note whether it is `public` (unlisted) or `private` (owner-only).
 
 ## CLI Fallback
-If the user specifically needs 2-level folder organization (`--folder project/subfolder`) or wants to push a large local file directly from the shell without loading it into context, use the `pushdoc` CLI (`pushdoc push <file> --title "..." --folder project/subfolder --visibility public`).
+If the user wants to push a large local file directly from the shell without loading it into context, use the `pushdoc` CLI (`pushdoc push <file> --title "..." --folder project/subfolder --visibility public`).

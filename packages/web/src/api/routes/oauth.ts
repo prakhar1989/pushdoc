@@ -186,6 +186,7 @@ oauthRoutes.get("/.well-known/oauth-authorization-server", (c) => {
       code_challenge_methods_supported: ["S256"],
       token_endpoint_auth_methods_supported: ["none", "client_secret_post"],
       scopes_supported: [DEFAULT_SCOPE],
+      authorization_response_iss_parameter_supported: true,
     },
     200,
     { "Cache-Control": "public, max-age=300" }
@@ -475,9 +476,13 @@ oauthRoutes.post("/oauth/authorize", async (c) => {
     );
   }
 
+  const origin = getAppOrigin(c.env, c.req.raw);
   const action = str("action");
   if (action !== "approve") {
-    const params: Record<string, string> = { error: "access_denied" };
+    const params: Record<string, string> = {
+      error: "access_denied",
+      iss: origin,
+    };
     if (validated.state) params.state = validated.state;
     return c.redirect(appendQuery(validated.redirectUri, params), 302);
   }
@@ -507,7 +512,7 @@ oauthRoutes.post("/oauth/authorize", async (c) => {
     )
     .run();
 
-  const params: Record<string, string> = { code: rawCode };
+  const params: Record<string, string> = { code: rawCode, iss: origin };
   if (validated.state) params.state = validated.state;
   return c.redirect(appendQuery(validated.redirectUri, params), 302);
 });

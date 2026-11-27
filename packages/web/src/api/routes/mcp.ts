@@ -38,12 +38,34 @@ import {
   normalizeSearchSnippet,
   upsertArtifactSearchIndex,
 } from "../search.js";
+import {
+  getMcpSkill,
+  listMcpResources,
+  listMcpSkills,
+  readMcpResource,
+  readMcpResourceDirectory,
+} from "../mcp-skills.js";
 
-const SUPPORTED_PROTOCOL_VERSIONS = [
+const MODERN_PROTOCOL_VERSIONS = ["2026-07-28"] as const;
+const LEGACY_PROTOCOL_VERSIONS = [
+  "2025-11-25",
   "2025-06-18",
   "2025-03-26",
   "2024-11-05",
 ] as const;
+const ALL_PROTOCOL_VERSIONS = [
+  ...MODERN_PROTOCOL_VERSIONS,
+  ...LEGACY_PROTOCOL_VERSIONS,
+] as const;
+
+const SERVER_NAME = "pushdoc";
+const SERVER_TITLE = "Pushdoc";
+const SERVER_VERSION = "0.2.0";
+const MCP_INSTRUCTIONS =
+  "Use push_doc to publish HTML prototypes or Markdown documents (optionally organized into 1- or 2-level folders via folderPath) and share the returned URL. Call list_folders first to reuse existing folders. Use update_doc to edit or move an existing document in-place, list_docs to browse/search, get_doc to read content, and delete_doc to remove one (confirm first). Load the bundled Pushdoc skills for authoring and organization playbooks.";
+
+const BASE64_SENTINEL_PREFIX = "=?base64?";
+const BASE64_SENTINEL_SUFFIX = "?=";
 
 interface JsonRpcRequest {
   jsonrpc?: string;
@@ -1056,101 +1078,476 @@ async function callTool(
   return null;
 }
 
+interface RpcOutcome {
+  status: 200 | 400 | 404;
+  body: Record<string, unknown>;
+}
+
+const utf8Decoder = new TextDecoder("utf-8", { fatal: true });
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function isValidPlainHeaderValue(value: string): boolean {
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code !== 0x09 && (code < 0x20 || code > 0x7e)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function decodeMcpHeaderValue(
+  raw: string
+): { ok: true; value: string } | { ok: false } {
+  if (!isValidPlainHeaderValue(raw)) {
+    return { ok: false };
+  }
+  if (
+    raw.startsWith(BASE64_SENTINEL_PREFIX) &&
+    raw.endsWith(BASE64_SENTINEL_SUFFIX) &&
+    raw.length >= BASE64_SENTINEL_PREFIX.length + BASE64_SENTINEL_SUFFIX.length
+  ) {
+    const b64 = raw.slice(
+      BASE64_SENTINEL_PREFIX.length,
+      raw.length - BASE64_SENTINEL_SUFFIX.length
+    );
+    try {
+      const binary = atob(b64);
+      const bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i++) {
+        bytes[i] = binary.charCodeAt(i);
+      }
+      return { ok: true, value: utf8Decoder.decode(bytes) };
+    } catch {
+      return { ok: false };
+    }
+  }
+  return { ok: true, value: raw };
+}
+
+function isLoopbackHost(hostname: string): boolean {
+  return hostname === "localhost" || hostname === "127.0.0.1" || hostname === "[::1]";
+}
+
+function isAllowedOrigin(originHeader: string | null, appOrigin: string): boolean {
+  if (!originHeader) return true;
+  const normalizedApp = appOrigin.replace(/\/$/, "");
+  if (originHeader === normalizedApp) return true;
+  try {
+    const incoming = new URL(originHeader);
+    const app = new URL(normalizedApp);
+    if (incoming.origin === app.origin) return true;
+    if (isLoopbackHost(incoming.hostname) && isLoopbackHost(app.hostname)) {
+      return true;
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
+
+function isModernVersion(version: string): boolean {
+  return MODERN_PROTOCOL_VERSIONS.includes(
+    version as (typeof MODERN_PROTOCOL_VERSIONS)[number]
+  );
+}
+
+function isLegacyVersion(version: string): boolean {
+  return LEGACY_PROTOCOL_VERSIONS.includes(
+    version as (typeof LEGACY_PROTOCOL_VERSIONS)[number]
+  );
+}
+
+function serverInfoMeta(appOrigin: string) {
+  return {
+    "io.modelcontextprotocol/serverInfo": {
+      name: SERVER_NAME,
+      title: SERVER_TITLE,
+      version: SERVER_VERSION,
+      websiteUrl: appOrigin.replace(/\/$/, ""),
+    },
+  };
+}
+
+function rpcOk(
+  id: string | number | null | undefined,
+  result: Record<string, unknown>,
+  modern: boolean,
+  appOrigin: string
+): RpcOutcome {
+  return {
+    status: 200,
+    body: {
+      jsonrpc: "2.0",
+      id: id ?? null,
+      result: modern
+        ? {
+            resultType: "complete",
+            ...result,
+            _meta: {
+              ...serverInfoMeta(appOrigin),
+              ...(isPlainObject(result._meta) ? result._meta : {}),
+            },
+          }
+        : result,
+    },
+  };
+}
+
+function rpcErr(
+  status: 200 | 400 | 404,
+  id: string | number | null | undefined,
+  code: number,
+  message: string,
+  data?: Record<string, unknown>
+): RpcOutcome {
+  return {
+    status,
+    body: {
+      jsonrpc: "2.0",
+      id: id ?? null,
+      error: {
+        code,
+        message,
+        ...(data ? { data } : {}),
+      },
+    },
+  };
+}
+
+function validateModernHeaders(
+  msg: JsonRpcRequest,
+  rawRequest: Request
+): RpcOutcome | null {
+  const method = msg.method ?? "";
+  const params = isPlainObject(msg.params) ? msg.params : {};
+  const meta = isPlainObject(params._meta) ? params._meta : null;
+  const metaVersion =
+    typeof meta?.["io.modelcontextprotocol/protocolVersion"] === "string"
+      ? meta["io.modelcontextprotocol/protocolVersion"]
+      : null;
+
+  const headerVersion = rawRequest.headers.get("MCP-Protocol-Version")?.trim() || null;
+  const headerMethod = rawRequest.headers.get("Mcp-Method")?.trim() || null;
+  const rawHeaderName = rawRequest.headers.get("Mcp-Name");
+
+  if (!headerVersion) {
+    return rpcErr(
+      400,
+      msg.id,
+      -32020,
+      "Header mismatch: missing required MCP-Protocol-Version header"
+    );
+  }
+
+  if (metaVersion !== null && headerVersion !== metaVersion) {
+    return rpcErr(
+      400,
+      msg.id,
+      -32020,
+      `Header mismatch: MCP-Protocol-Version header '${headerVersion}' does not match _meta protocolVersion '${metaVersion}'`
+    );
+  }
+
+  const effectiveVersion = metaVersion ?? headerVersion;
+  if (!isModernVersion(effectiveVersion)) {
+    return rpcErr(400, msg.id, -32022, "Unsupported protocol version", {
+      supported: [...ALL_PROTOCOL_VERSIONS],
+      requested: effectiveVersion,
+    });
+  }
+
+  if (!headerMethod || headerMethod !== method) {
+    return rpcErr(
+      400,
+      msg.id,
+      -32020,
+      `Header mismatch: Mcp-Method header '${headerMethod ?? ""}' does not match body method '${method}'`
+    );
+  }
+
+  let expectedName: string | null = null;
+  let nameRequired = false;
+  if (method === "tools/call" || method === "prompts/get") {
+    expectedName = typeof params.name === "string" ? params.name : "";
+    nameRequired = true;
+  } else if (method === "resources/read") {
+    expectedName = typeof params.uri === "string" ? params.uri : "";
+    nameRequired = true;
+  } else if (method === "skills/get" || method === "resources/directory/read") {
+    expectedName = typeof params.uri === "string" ? params.uri : "";
+    nameRequired = false;
+  }
+
+  if (nameRequired && rawHeaderName === null) {
+    return rpcErr(
+      400,
+      msg.id,
+      -32020,
+      `Header mismatch: missing required Mcp-Name header for '${method}'`
+    );
+  }
+
+  if (rawHeaderName !== null && expectedName !== null) {
+    const decoded = decodeMcpHeaderValue(rawHeaderName);
+    if (!decoded.ok) {
+      return rpcErr(
+        400,
+        msg.id,
+        -32020,
+        "Header mismatch: malformed Mcp-Name header value"
+      );
+    }
+    if (decoded.value !== expectedName) {
+      return rpcErr(
+        400,
+        msg.id,
+        -32020,
+        `Header mismatch: Mcp-Name header value '${decoded.value}' does not match body value '${expectedName}'`
+      );
+    }
+  }
+
+  return null;
+}
+
 async function handleRpcMessage(
   msg: JsonRpcRequest,
   user: UserSummary,
   env: Env,
   rawRequest: Request
-): Promise<Record<string, unknown> | null> {
+): Promise<RpcOutcome | null> {
   if (!msg || typeof msg !== "object" || msg.jsonrpc !== "2.0" || !msg.method) {
-    return {
-      jsonrpc: "2.0",
-      id: msg?.id ?? null,
-      error: { code: -32600, message: "Invalid Request" },
-    };
+    return rpcErr(400, msg?.id ?? null, -32600, "Invalid Request");
   }
 
   const isNotification = msg.id === undefined || msg.id === null;
   const method = msg.method;
+  const appOrigin = getAppOrigin(env, rawRequest);
 
   if (method === "notifications/initialized" || method.startsWith("notifications/")) {
     return null;
   }
 
+  const params = isPlainObject(msg.params) ? msg.params : {};
+  const meta = isPlainObject(params._meta) ? params._meta : null;
+  const metaVersion =
+    typeof meta?.["io.modelcontextprotocol/protocolVersion"] === "string"
+      ? meta["io.modelcontextprotocol/protocolVersion"]
+      : null;
+  const headerVersion = rawRequest.headers.get("MCP-Protocol-Version")?.trim() || null;
+  const headerMethod = rawRequest.headers.get("Mcp-Method")?.trim() || null;
+
+  const isModernRequest =
+    method === "server/discover" ||
+    metaVersion !== null ||
+    headerMethod !== null ||
+    (headerVersion !== null && !isLegacyVersion(headerVersion));
+
+  if (isModernRequest) {
+    const headerErr = validateModernHeaders(msg, rawRequest);
+    if (headerErr) return headerErr;
+  }
+
+  if (method === "server/discover") {
+    return rpcOk(
+      msg.id,
+      {
+        supportedVersions: [...MODERN_PROTOCOL_VERSIONS],
+        capabilities: {
+          tools: {},
+          resources: {},
+          extensions: {
+            "io.modelcontextprotocol/skills": {
+              directoryRead: true,
+            },
+          },
+        },
+        instructions: MCP_INSTRUCTIONS,
+        ttlMs: 300_000,
+        cacheScope: "public",
+      },
+      true,
+      appOrigin
+    );
+  }
+
   if (method === "ping") {
-    return isNotification ? null : { jsonrpc: "2.0", id: msg.id, result: {} };
+    if (isModernRequest) {
+      return rpcErr(404, msg.id, -32601, `Method not found: ${method}`);
+    }
+    return isNotification ? null : rpcOk(msg.id, {}, false, appOrigin);
   }
 
   if (method === "initialize") {
+    if (isModernRequest) {
+      return rpcErr(404, msg.id, -32601, `Method not found: ${method}`);
+    }
     const requestedVersion =
-      typeof msg.params?.protocolVersion === "string"
-        ? msg.params.protocolVersion
-        : "";
-    const protocolVersion = SUPPORTED_PROTOCOL_VERSIONS.includes(
-      requestedVersion as (typeof SUPPORTED_PROTOCOL_VERSIONS)[number]
-    )
+      typeof params.protocolVersion === "string" ? params.protocolVersion : "";
+    const protocolVersion = isLegacyVersion(requestedVersion)
       ? requestedVersion
-      : SUPPORTED_PROTOCOL_VERSIONS[1];
+      : "2025-06-18";
 
-    return {
-      jsonrpc: "2.0",
-      id: msg.id ?? null,
-      result: {
+    return rpcOk(
+      msg.id,
+      {
         protocolVersion,
         capabilities: {
           tools: {},
+          resources: {},
         },
         serverInfo: {
-          name: "pushdoc",
-          version: "0.1.0",
+          name: SERVER_NAME,
+          version: SERVER_VERSION,
         },
-        instructions:
-          "Use push_doc to publish HTML prototypes or Markdown documents and share the returned URL. Use update_doc to edit an existing document in-place, list_docs to browse your docs, get_doc to read content, and delete_doc to remove one.",
+        instructions: MCP_INSTRUCTIONS,
       },
-    };
+      false,
+      appOrigin
+    );
   }
 
   if (method === "tools/list") {
-    return {
-      jsonrpc: "2.0",
-      id: msg.id ?? null,
-      result: {
+    return rpcOk(
+      msg.id,
+      {
         tools: MCP_TOOLS,
+        ...(isModernRequest ? { ttlMs: 300_000, cacheScope: "public" } : {}),
       },
-    };
+      isModernRequest,
+      appOrigin
+    );
   }
 
   if (method === "tools/call") {
-    const toolName =
-      typeof msg.params?.name === "string" ? msg.params.name : "";
-    const rawArgs = msg.params?.arguments;
-    const args =
-      rawArgs && typeof rawArgs === "object" && !Array.isArray(rawArgs)
-        ? (rawArgs as Record<string, unknown>)
-        : {};
+    const toolName = typeof params.name === "string" ? params.name : "";
+    const rawArgs = params.arguments;
+    const args = isPlainObject(rawArgs) ? rawArgs : {};
 
     const result = await callTool(toolName, args, user, env, rawRequest);
     if (!result) {
-      return {
-        jsonrpc: "2.0",
-        id: msg.id ?? null,
-        error: { code: -32602, message: `Unknown tool: ${toolName}` },
-      };
+      return rpcErr(200, msg.id, -32602, `Unknown tool: ${toolName}`);
     }
 
-    return {
-      jsonrpc: "2.0",
-      id: msg.id ?? null,
-      result,
-    };
+    return rpcOk(msg.id, result, isModernRequest, appOrigin);
+  }
+
+  if (method === "skills/list") {
+    const listed = await listMcpSkills(user.id, env, appOrigin);
+    return rpcOk(
+      msg.id,
+      {
+        skills: listed.skills,
+        ttlMs: listed.ttlMs,
+        cacheScope: listed.cacheScope,
+      },
+      true,
+      appOrigin
+    );
+  }
+
+  if (method === "skills/get") {
+    const uri = typeof params.uri === "string" ? params.uri : "";
+    if (!uri) {
+      return rpcErr(200, msg.id, -32602, "Missing or invalid 'uri'");
+    }
+    const found = await getMcpSkill(uri, user.id, env, appOrigin);
+    if (!found) {
+      return rpcErr(200, msg.id, -32602, `Unknown skill: ${uri}`, { uri });
+    }
+    return rpcOk(
+      msg.id,
+      {
+        skill: found.skill,
+        ttlMs: found.ttlMs,
+        cacheScope: found.cacheScope,
+      },
+      true,
+      appOrigin
+    );
+  }
+
+  if (method === "resources/list") {
+    const listed = await listMcpResources(user.id, env, appOrigin);
+    return rpcOk(
+      msg.id,
+      {
+        resources: listed.resources,
+        ...(isModernRequest
+          ? { ttlMs: listed.ttlMs, cacheScope: listed.cacheScope }
+          : {}),
+      },
+      isModernRequest,
+      appOrigin
+    );
+  }
+
+  if (method === "resources/templates/list") {
+    return rpcOk(
+      msg.id,
+      {
+        resourceTemplates: [],
+        ...(isModernRequest ? { ttlMs: 300_000, cacheScope: "public" } : {}),
+      },
+      isModernRequest,
+      appOrigin
+    );
+  }
+
+  if (method === "resources/read") {
+    const uri = typeof params.uri === "string" ? params.uri : "";
+    if (!uri) {
+      return rpcErr(200, msg.id, -32602, "Missing or invalid 'uri'");
+    }
+    const found = await readMcpResource(uri, user.id, env, appOrigin);
+    if (!found) {
+      return rpcErr(200, msg.id, -32602, "Resource not found", { uri });
+    }
+    return rpcOk(
+      msg.id,
+      {
+        contents: [found.content],
+        ...(isModernRequest
+          ? { ttlMs: found.ttlMs, cacheScope: found.cacheScope }
+          : {}),
+      },
+      isModernRequest,
+      appOrigin
+    );
+  }
+
+  if (method === "resources/directory/read") {
+    const uri = typeof params.uri === "string" ? params.uri : "";
+    if (!uri) {
+      return rpcErr(200, msg.id, -32602, "Missing or invalid 'uri'");
+    }
+    const found = await readMcpResourceDirectory(uri, user.id, env, appOrigin);
+    if (!found) {
+      return rpcErr(200, msg.id, -32602, "Directory not found", { uri });
+    }
+    return rpcOk(
+      msg.id,
+      {
+        resources: found.resources,
+        ttlMs: found.ttlMs,
+        cacheScope: found.cacheScope,
+      },
+      true,
+      appOrigin
+    );
   }
 
   if (isNotification) return null;
-  return {
-    jsonrpc: "2.0",
-    id: msg.id,
-    error: { code: -32601, message: `Method not found: ${method}` },
-  };
+  return rpcErr(
+    isModernRequest ? 404 : 200,
+    msg.id,
+    -32601,
+    `Method not found: ${method}`
+  );
 }
 
 export const mcpRoutes = new Hono<AppEnv>();
@@ -1175,6 +1572,17 @@ function unauthorizedMcpResponse(origin: string) {
 mcpRoutes.post("/", async (c) => {
   const user = c.get("user");
   const origin = getAppOrigin(c.env, c.req.raw);
+
+  if (!isAllowedOrigin(c.req.header("Origin") ?? null, origin)) {
+    return c.json(
+      {
+        jsonrpc: "2.0",
+        error: { code: -32600, message: "Forbidden origin" },
+      },
+      403
+    );
+  }
+
   if (!user) {
     return unauthorizedMcpResponse(origin);
   }
@@ -1204,30 +1612,33 @@ mcpRoutes.post("/", async (c) => {
         400
       );
     }
-    const responses = (
+    const outcomes = (
       await Promise.all(
         payload.map((item) =>
           handleRpcMessage(item as JsonRpcRequest, user, c.env, c.req.raw)
         )
       )
-    ).filter((r): r is Record<string, unknown> => r !== null);
+    ).filter((r): r is RpcOutcome => r !== null);
 
-    if (responses.length === 0) {
+    if (outcomes.length === 0) {
       return c.body(null, 202);
     }
-    return c.json(responses, 200);
+    return c.json(
+      outcomes.map((o) => o.body),
+      200
+    );
   }
 
-  const response = await handleRpcMessage(
+  const outcome = await handleRpcMessage(
     payload as JsonRpcRequest,
     user,
     c.env,
     c.req.raw
   );
-  if (response === null) {
+  if (outcome === null) {
     return c.body(null, 202);
   }
-  return c.json(response, 200);
+  return c.json(outcome.body, outcome.status);
 });
 
 mcpRoutes.get("/", (c) => {
