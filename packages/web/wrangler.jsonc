@@ -21,6 +21,7 @@
       "/og/*",
       "/install.sh",
       "/skill.md",
+      "/skills/*",
       "/llms.txt",
       "/llms-full.txt",
       "/AGENTS.md",
