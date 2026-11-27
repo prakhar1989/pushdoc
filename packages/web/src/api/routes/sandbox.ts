@@ -71,9 +71,9 @@ sandboxRoutes.get("/:id", async (c) => {
 
   // 3. Enforce HMAC verification:
   //    - UNCONDITIONALLY required whenever ?v=<N> is present (EVEN on public artifacts!)
-  //    - Required for unversioned requests when visibility === "private"
+  //    - Required for unversioned requests whenever visibility !== "public" ("private" or "team")
   const requiresSignature =
-    requestedVersion !== undefined || row.visibility === "private";
+    requestedVersion !== undefined || row.visibility !== "public";
 
   if (requiresSignature) {
     const expValues = c.req.queries("exp");
@@ -157,7 +157,7 @@ sandboxRoutes.get("/:id", async (c) => {
   headers.set("Cross-Origin-Resource-Policy", "cross-origin");
   headers.set(
     "Cache-Control",
-    row.visibility === "private" || requestedVersion !== undefined
+    row.visibility !== "public" || requestedVersion !== undefined
       ? "private, no-store"
       : "public, max-age=60"
   );

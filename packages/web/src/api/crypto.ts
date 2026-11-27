@@ -59,6 +59,12 @@ export function generateOAuthCode(): string {
   return toBase64Url(bytes);
 }
 
+export function generateInviteToken(): string {
+  const bytes = new Uint8Array(24);
+  crypto.getRandomValues(bytes);
+  return toBase64Url(bytes);
+}
+
 const USER_CODE_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 
 export function generateUserCode(): string {

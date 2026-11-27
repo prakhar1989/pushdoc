@@ -9,6 +9,7 @@ import { mcpRoutes } from "./api/routes/mcp.js";
 import { oauthRoutes } from "./api/routes/oauth.js";
 import { ogRoutes, serveArtifactPageWithOg } from "./api/routes/og.js";
 import { sandboxRoutes } from "./api/routes/sandbox.js";
+import { invitesRoutes, teamsRoutes } from "./api/routes/teams.js";
 import { tokensRoutes } from "./api/routes/tokens.js";
 
 const app = new Hono<AppEnv>();
@@ -77,9 +78,11 @@ app.on(["GET", "POST"], "/api/auth/*", (c) => {
   return auth.handler(c.req.raw);
 });
 
-// Artifacts, folders & API tokens
+// Artifacts, folders, teams, invites & API tokens
 app.route("/api/artifacts", artifactsRoutes);
 app.route("/api/folders", foldersRoutes);
+app.route("/api/teams", teamsRoutes);
+app.route("/api/invites", invitesRoutes);
 app.route("/api/tokens", tokensRoutes);
 
 // Dynamic Open Graph PNG cards for social previews

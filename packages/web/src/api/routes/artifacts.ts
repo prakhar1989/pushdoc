@@ -2,6 +2,7 @@ import { Hono, type Context } from "hono";
 import {
   CreateArtifactSchema,
   CreateCommentSchema,
+  MoveArtifactToTeamSchema,
   RestoreRevisionSchema,
   UpdateArtifactSchema,
   UpdateCommentSchema,
@@ -20,6 +21,7 @@ import {
   listArtifactsService,
   listCommentsService,
   listRevisionsService,
+  moveArtifactToTeamService,
   restoreRevisionService,
   updateArtifactService,
   updateCommentService,
@@ -50,7 +52,7 @@ function handleServiceError(c: Context<AppEnv>, err: unknown) {
 
 export const artifactsRoutes = new Hono<AppEnv>();
 
-// 1. GET /api/artifacts — list or full-text search signed-in user's artifacts
+// 1. GET /api/artifacts — list or full-text search signed-in user's Personal or Team artifacts
 artifactsRoutes.get("/", requireAuth, async (c) => {
   const user = c.get("user")!;
   const q = c.req.query("q")?.trim();
@@ -58,6 +60,7 @@ artifactsRoutes.get("/", requireAuth, async (c) => {
   const rawVisibility = c.req.query("visibility");
   const folderId = c.req.query("folderId")?.trim();
   const folderPath = c.req.query("folder")?.trim();
+  const team = c.req.query("team")?.trim();
   const unfiled = c.req.query("unfiled") === "1";
   const rawLimit = c.req.query("limit");
   const parsedLimit = rawLimit ? Number(rawLimit) : undefined;
@@ -65,7 +68,9 @@ artifactsRoutes.get("/", requireAuth, async (c) => {
   const type: ArtifactType | undefined =
     rawType === "html" || rawType === "markdown" ? rawType : undefined;
   const visibility: ArtifactVisibility | undefined =
-    rawVisibility === "public" || rawVisibility === "private"
+    rawVisibility === "public" ||
+    rawVisibility === "team" ||
+    rawVisibility === "private"
       ? rawVisibility
       : undefined;
 
@@ -77,6 +82,7 @@ artifactsRoutes.get("/", requireAuth, async (c) => {
       visibility,
       folderId,
       folderPath,
+      team,
       unfiled,
       limit:
         parsedLimit !== undefined && Number.isFinite(parsedLimit)
@@ -99,7 +105,16 @@ artifactsRoutes.post("/reindex", requireAuth, async (c) => {
 // 3. POST /api/artifacts — create new artifact (creates immutable v1 revision)
 artifactsRoutes.post("/", requireAuth, async (c) => {
   const user = c.get("user")!;
-  const body = await c.req.json().catch(() => null);
+  const rawBody = await c.req.json().catch(() => null);
+  const teamFromQuery = c.req.query("team")?.trim();
+  const body =
+    rawBody &&
+    typeof rawBody === "object" &&
+    !Array.isArray(rawBody) &&
+    !("teamId" in rawBody) &&
+    teamFromQuery
+      ? { ...(rawBody as Record<string, unknown>), teamId: teamFromQuery }
+      : rawBody;
   const parsed = CreateArtifactSchema.safeParse(body);
   if (!parsed.success) {
     return c.json(
@@ -120,6 +135,34 @@ artifactsRoutes.post("/", requireAuth, async (c) => {
       source
     );
     return c.json(summary, 201);
+  } catch (err) {
+    return handleServiceError(c, err);
+  }
+});
+
+// 3b. POST /api/artifacts/:id/move-to-team — transfer a Personal artifact into a Team workspace
+artifactsRoutes.post("/:id/move-to-team", requireAuth, async (c) => {
+  const user = c.get("user")!;
+  const id = c.req.param("id");
+  const body = await c.req.json().catch(() => null);
+  const parsed = MoveArtifactToTeamSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json(
+      { error: "Validation failed", details: parsed.error.flatten() },
+      400
+    );
+  }
+
+  const appOrigin = getAppOrigin(c.env, c.req.raw);
+  try {
+    const summary = await moveArtifactToTeamService(
+      c.env,
+      appOrigin,
+      user,
+      id,
+      parsed.data
+    );
+    return c.json(summary);
   } catch (err) {
     return handleServiceError(c, err);
   }

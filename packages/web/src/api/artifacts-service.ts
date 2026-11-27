@@ -15,6 +15,8 @@ import {
   type CreateArtifactInput,
   type CreateCommentInput,
   type EditSource,
+  type MoveArtifactToTeamInput,
+  type TeamRole,
   type UpdateArtifactInput,
   type UpdateCommentInput,
   type UserSummary,
@@ -22,11 +24,13 @@ import {
 } from "@artifacts/shared";
 import {
   canAccessArtifact,
+  canEditTeamContent,
   getArtifactAccessDenial,
   type ArtifactAction,
 } from "./access.js";
 import { signSandboxToken } from "./crypto.js";
 import { getSigningSecret, type Env } from "./env.js";
+import { ServiceError, type ServiceErrorCode } from "./errors.js";
 import {
   resolveFolderById,
   resolveFolderByPath,
@@ -37,42 +41,19 @@ import {
   SNIPPET_MARK_START,
   buildFtsQuery,
   deleteArtifactSearchIndex,
+  ensureTeamSearchIndex,
   ensureUserSearchIndex,
   normalizeSearchSnippet,
   upsertArtifactSearchIndex,
 } from "./search.js";
+import { getUserTeamRole, resolveTeamForUser } from "./teams-service.js";
 
-export type ServiceErrorCode =
-  | "VALIDATION_ERROR"
-  | "AUTH_REQUIRED"
-  | "FORBIDDEN"
-  | "NOT_FOUND"
-  | "PAYLOAD_TOO_LARGE"
-  | "VERSION_CONFLICT"
-  | "INVALID_FOLDER_PATH";
-
-export class ServiceError extends Error {
-  readonly status: 400 | 401 | 403 | 404 | 409 | 413;
-  readonly code: ServiceErrorCode;
-  readonly data?: Record<string, unknown>;
-
-  constructor(
-    status: 400 | 401 | 403 | 404 | 409 | 413,
-    code: ServiceErrorCode,
-    message: string,
-    data?: Record<string, unknown>
-  ) {
-    super(message);
-    this.name = "ServiceError";
-    this.status = status;
-    this.code = code;
-    this.data = data;
-  }
-}
+export { ServiceError, type ServiceErrorCode };
 
 interface ArtifactRow {
   id: string;
   user_id: string;
+  team_id?: string | null;
   title: string;
   type: ArtifactType;
   visibility: ArtifactVisibility;
@@ -82,6 +63,7 @@ interface ArtifactRow {
   size_bytes: number;
   version?: number;
   last_edit_source?: EditSource;
+  last_edited_by?: string | null;
   created_at: number;
   updated_at: number;
   author_name?: string | null;
@@ -150,8 +132,12 @@ export function versionedR2KeyFor(
   userId: string,
   artifactId: string,
   version: number,
-  type: ArtifactType
+  type: ArtifactType,
+  teamId?: string | null
 ): string {
+  if (teamId) {
+    return `t/${teamId}/${artifactId}/v${version}.${extForType(type)}`;
+  }
   return `${userId}/${artifactId}/v${version}.${extForType(type)}`;
 }
 
@@ -192,7 +178,7 @@ export async function buildRawUrl(
     return `${sandboxOrigin}/raw/${artifactId}?v=${options.version}&exp=${exp}&sig=${encodeURIComponent(sig)}`;
   }
 
-  if (options.visibility === "private") {
+  if (options.visibility !== "public") {
     const exp = Math.floor(Date.now() / 1000) + 120;
     const sig = await signSandboxToken(artifactId, exp, getSigningSecret(env));
     return `${sandboxOrigin}/raw/${artifactId}?exp=${exp}&sig=${encodeURIComponent(sig)}`;
@@ -203,10 +189,15 @@ export async function buildRawUrl(
 
 function assertArtifactAccess(
   actor: UserSummary | null,
-  artifact: { user_id: string; visibility: ArtifactVisibility },
-  action: ArtifactAction
+  artifact: {
+    user_id: string;
+    visibility: ArtifactVisibility;
+    team_id?: string | null;
+  },
+  action: ArtifactAction,
+  teamRole?: TeamRole | null
 ): void {
-  const denial = getArtifactAccessDenial(actor, artifact, action);
+  const denial = getArtifactAccessDenial(actor, artifact, action, teamRole);
   if (!denial) return;
   if (denial.status === 401) {
     throw new ServiceError(401, "AUTH_REQUIRED", denial.body.error);
@@ -217,13 +208,19 @@ function assertArtifactAccess(
 function serializeArtifactSummary(
   row: ArtifactRow,
   appOrigin: string,
-  currentUserId?: string | null
+  currentUserId?: string | null,
+  teamRole?: TeamRole | null
 ): ArtifactSummary {
+  const actor = currentUserId ? { id: currentUserId } : null;
   const isOwner = Boolean(currentUserId && row.user_id === currentUserId);
+  const canComment = canAccessArtifact(actor, row, "comment", teamRole);
+  const canEdit = canAccessArtifact(actor, row, "edit", teamRole);
+  const canAdmin = canAccessArtifact(actor, row, "admin", teamRole);
   const snippet = normalizeSearchSnippet(row.match_snippet);
   const summary: ArtifactSummary = {
     id: row.id,
     userId: row.user_id,
+    teamId: row.team_id ?? null,
     title: row.title,
     type: row.type,
     visibility: row.visibility,
@@ -234,13 +231,17 @@ function serializeArtifactSummary(
     updatedAt: Number(row.updated_at),
     url: `${appOrigin}/a/${row.id}`,
     isOwner,
+    canComment,
+    canEdit,
+    canAdmin,
     authorName: row.author_name ?? null,
     ...(snippet ? { snippet } : {}),
   };
 
-  if (isOwner) {
+  if (canComment) {
     summary.version = Number(row.version ?? 1);
     summary.lastEditSource = (row.last_edit_source ?? "web") as EditSource;
+    summary.lastEditedBy = row.last_edited_by ?? row.user_id;
     if (
       row.open_comment_count !== undefined &&
       row.open_comment_count !== null
@@ -611,6 +612,7 @@ export interface ListArtifactsOptions {
   folderId?: string;
   folderPath?: string;
   unfiled?: boolean;
+  team?: string;
   limit?: number;
 }
 
@@ -627,14 +629,42 @@ export async function listArtifactsService(
       : 200;
   const limit = Math.min(Math.max(rawLimit, 1), 500);
 
-  const conditions: string[] = ["a.user_id = ?"];
-  const params: (string | number)[] = [actor.id];
+  let targetTeamId: string | null = null;
+  let targetTeamRole: TeamRole | null = null;
+
+  if (options.team?.trim()) {
+    const resolved = await resolveTeamForUser(
+      env.DB,
+      options.team.trim(),
+      actor.id
+    );
+    targetTeamId = resolved.team.id;
+    targetTeamRole = resolved.role;
+  }
+
+  const conditions: string[] = [];
+  const params: (string | number)[] = [];
+
+  if (targetTeamId) {
+    conditions.push("a.team_id = ?");
+    params.push(targetTeamId);
+    conditions.push("(a.visibility != 'private' OR a.user_id = ?)");
+    params.push(actor.id);
+  } else {
+    conditions.push("a.user_id = ?");
+    params.push(actor.id);
+    conditions.push("a.team_id IS NULL");
+  }
 
   if (options.type === "html" || options.type === "markdown") {
     conditions.push("a.type = ?");
     params.push(options.type);
   }
-  if (options.visibility === "public" || options.visibility === "private") {
+  if (
+    options.visibility === "public" ||
+    options.visibility === "team" ||
+    options.visibility === "private"
+  ) {
     conditions.push("a.visibility = ?");
     params.push(options.visibility);
   }
@@ -645,16 +675,24 @@ export async function listArtifactsService(
     const resolved = await resolveFolderById(
       env.DB,
       actor.id,
-      options.folderId
+      options.folderId,
+      targetTeamId
     );
     if (!resolved) {
       return [];
     }
     if (resolved.depth === 1) {
-      conditions.push(
-        "(a.folder_id = ? OR a.folder_id IN (SELECT id FROM folders WHERE parent_id = ? AND user_id = ?))"
-      );
-      params.push(resolved.id, resolved.id, actor.id);
+      if (targetTeamId) {
+        conditions.push(
+          "(a.folder_id = ? OR a.folder_id IN (SELECT id FROM folders WHERE parent_id = ? AND team_id = ?))"
+        );
+        params.push(resolved.id, resolved.id, targetTeamId);
+      } else {
+        conditions.push(
+          "(a.folder_id = ? OR a.folder_id IN (SELECT id FROM folders WHERE parent_id = ? AND user_id = ? AND team_id IS NULL))"
+        );
+        params.push(resolved.id, resolved.id, actor.id);
+      }
     } else {
       conditions.push("a.folder_id = ?");
       params.push(resolved.id);
@@ -665,7 +703,8 @@ export async function listArtifactsService(
       resolved = await resolveFolderByPath(
         env.DB,
         actor.id,
-        options.folderPath
+        options.folderPath,
+        targetTeamId
       );
     } catch (err) {
       throw new ServiceError(
@@ -678,10 +717,17 @@ export async function listArtifactsService(
       return [];
     }
     if (resolved.depth === 1) {
-      conditions.push(
-        "(a.folder_id = ? OR a.folder_id IN (SELECT id FROM folders WHERE parent_id = ? AND user_id = ?))"
-      );
-      params.push(resolved.id, resolved.id, actor.id);
+      if (targetTeamId) {
+        conditions.push(
+          "(a.folder_id = ? OR a.folder_id IN (SELECT id FROM folders WHERE parent_id = ? AND team_id = ?))"
+        );
+        params.push(resolved.id, resolved.id, targetTeamId);
+      } else {
+        conditions.push(
+          "(a.folder_id = ? OR a.folder_id IN (SELECT id FROM folders WHERE parent_id = ? AND user_id = ? AND team_id IS NULL))"
+        );
+        params.push(resolved.id, resolved.id, actor.id);
+      }
     } else {
       conditions.push("a.folder_id = ?");
       params.push(resolved.id);
@@ -689,9 +735,15 @@ export async function listArtifactsService(
   }
 
   if (q) {
-    await ensureUserSearchIndex(env.DB, env.BUCKET, actor.id).catch(
-      () => undefined
-    );
+    if (targetTeamId) {
+      await ensureTeamSearchIndex(env.DB, env.BUCKET, targetTeamId).catch(
+        () => undefined
+      );
+    } else {
+      await ensureUserSearchIndex(env.DB, env.BUCKET, actor.id).catch(
+        () => undefined
+      );
+    }
     const ftsQuery = buildFtsQuery(q);
     const likePattern = `%${q.toLowerCase()}%`;
 
@@ -703,17 +755,33 @@ export async function listArtifactsService(
           OR LOWER(a.id) LIKE ?
           OR LOWER(COALESCE(CASE WHEN f.id IS NULL THEN '' WHEN pf.slug IS NOT NULL THEN pf.slug || '/' || f.slug ELSE f.slug END, '')) LIKE ?)`,
       ];
-      const ftsParams: (string | number)[] = [
-        SNIPPET_MARK_START,
-        SNIPPET_MARK_END,
-        actor.id,
-        ftsQuery,
-        ...params,
-        likePattern,
-        likePattern,
-        likePattern,
-        limit,
-      ];
+
+      const ftsWhere = targetTeamId
+        ? `WHERE artifacts_fts MATCH ?`
+        : `WHERE user_id = ? AND artifacts_fts MATCH ?`;
+
+      const ftsParams: (string | number)[] = targetTeamId
+        ? [
+            SNIPPET_MARK_START,
+            SNIPPET_MARK_END,
+            ftsQuery,
+            ...params,
+            likePattern,
+            likePattern,
+            likePattern,
+            limit,
+          ]
+        : [
+            SNIPPET_MARK_START,
+            SNIPPET_MARK_END,
+            actor.id,
+            ftsQuery,
+            ...params,
+            likePattern,
+            likePattern,
+            likePattern,
+            limit,
+          ];
 
       const result = await env.DB.prepare(
         `WITH fts_hits AS (
@@ -722,7 +790,7 @@ export async function listArtifactsService(
              bm25(artifacts_fts, 0.0, 0.0, 5.0, 1.0) AS rank,
              snippet(artifacts_fts, 3, ?, ?, '…', 22) AS match_snippet
            FROM artifacts_fts
-           WHERE user_id = ? AND artifacts_fts MATCH ?
+           ${ftsWhere}
          )
          SELECT a.*, u.name AS author_name, ${FOLDER_PATH_EXPR},
                 ${OPEN_COMMENT_COUNT_EXPR},
@@ -742,7 +810,7 @@ export async function listArtifactsService(
         .all<ArtifactRow>();
 
       return (result.results ?? []).map((row) =>
-        serializeArtifactSummary(row, appOrigin, actor.id)
+        serializeArtifactSummary(row, appOrigin, actor.id, targetTeamRole)
       );
     }
 
@@ -768,7 +836,7 @@ export async function listArtifactsService(
     .all<ArtifactRow>();
 
   return (result.results ?? []).map((row) =>
-    serializeArtifactSummary(row, appOrigin, actor.id)
+    serializeArtifactSummary(row, appOrigin, actor.id, targetTeamRole)
   );
 }
 
@@ -779,13 +847,44 @@ export async function createArtifactService(
   input: CreateArtifactInput,
   source: EditSource
 ): Promise<ArtifactSummary> {
-  const { title, type, visibility, content } = input;
+  const { title, type, content } = input;
   const sizeBytes = utf8ByteLength(content);
   if (sizeBytes > MAX_ARTIFACT_BYTES) {
     throw new ServiceError(
       413,
       "PAYLOAD_TOO_LARGE",
       `Artifact exceeds maximum size of ${MAX_ARTIFACT_BYTES} bytes`
+    );
+  }
+
+  let targetTeamId: string | null = null;
+  let targetTeamRole: TeamRole | null = null;
+
+  if (input.teamId?.trim()) {
+    const resolved = await resolveTeamForUser(
+      env.DB,
+      input.teamId.trim(),
+      actor.id
+    );
+    if (!canEditTeamContent(resolved.role)) {
+      throw new ServiceError(
+        403,
+        "FORBIDDEN",
+        "Only team editors and admins can create artifacts"
+      );
+    }
+    targetTeamId = resolved.team.id;
+    targetTeamRole = resolved.role;
+  }
+
+  const visibility: ArtifactVisibility =
+    input.visibility ?? (targetTeamId ? "team" : "public");
+
+  if (!targetTeamId && visibility === "team") {
+    throw new ServiceError(
+      400,
+      "VALIDATION_ERROR",
+      "Team visibility requires a team workspace"
     );
   }
 
@@ -797,7 +896,8 @@ export async function createArtifactService(
       const folder = await resolveOrCreateFolderPath(
         env.DB,
         actor.id,
-        input.folderPath
+        input.folderPath,
+        targetTeamId
       );
       resolvedFolderId = folder.id;
       resolvedFolderPath = folder.path;
@@ -809,7 +909,12 @@ export async function createArtifactService(
       );
     }
   } else if (input.folderId) {
-    const folder = await resolveFolderById(env.DB, actor.id, input.folderId);
+    const folder = await resolveFolderById(
+      env.DB,
+      actor.id,
+      input.folderId,
+      targetTeamId
+    );
     if (!folder) {
       throw new ServiceError(404, "NOT_FOUND", "Folder not found");
     }
@@ -819,7 +924,7 @@ export async function createArtifactService(
 
   const id = generateArtifactId();
   const revId = generateRevisionId();
-  const r2Key = versionedR2KeyFor(actor.id, id, 1, type);
+  const r2Key = versionedR2KeyFor(actor.id, id, 1, type, targetTeamId);
   const now = Date.now();
   const message = input.message?.trim() || null;
 
@@ -833,11 +938,12 @@ export async function createArtifactService(
     await env.DB.batch([
       env.DB.prepare(
         `INSERT INTO artifacts
-           (id, user_id, title, type, visibility, folder_id, r2_key, size_bytes, version, last_edit_source, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)`
+           (id, user_id, team_id, title, type, visibility, folder_id, r2_key, size_bytes, version, last_edit_source, last_edited_by, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)`
       ).bind(
         id,
         actor.id,
+        targetTeamId,
         title,
         type,
         visibility,
@@ -845,6 +951,7 @@ export async function createArtifactService(
         r2Key,
         sizeBytes,
         source,
+        actor.id,
         now,
         now
       ),
@@ -880,6 +987,7 @@ export async function createArtifactService(
   return {
     id,
     userId: actor.id,
+    teamId: targetTeamId,
     title,
     type,
     visibility,
@@ -888,11 +996,17 @@ export async function createArtifactService(
     sizeBytes,
     version: 1,
     lastEditSource: source,
+    lastEditedBy: actor.id,
     openCommentCount: 0,
     createdAt: now,
     updatedAt: now,
     url: `${appOrigin}/a/${id}`,
     isOwner: true,
+    canComment: true,
+    canEdit: true,
+    canAdmin: targetTeamId
+      ? targetTeamRole === "admin" || targetTeamRole === "editor"
+      : true,
     authorName: actor.name,
   };
 }
@@ -925,12 +1039,16 @@ export async function getArtifactService(
     throw new ServiceError(404, "NOT_FOUND", "Artifact not found");
   }
 
-  assertArtifactAccess(actor, row, "read");
+  const teamRole = await getUserTeamRole(env.DB, row.team_id, actor?.id);
+  assertArtifactAccess(actor, row, "read", teamRole);
 
-  const isOwner = canAccessArtifact(actor, row, "comment");
+  const canComment = canAccessArtifact(actor, row, "comment", teamRole);
+  const canEdit = canAccessArtifact(actor, row, "edit", teamRole);
+  const canAdmin = canAccessArtifact(actor, row, "admin", teamRole);
+  const isOwner = Boolean(actor && row.user_id === actor.id);
 
   if (options.version !== undefined) {
-    assertArtifactAccess(actor, row, "comment");
+    assertArtifactAccess(actor, row, "comment", teamRole);
 
     if (!Number.isSafeInteger(options.version) || options.version < 1) {
       throw new ServiceError(400, "VALIDATION_ERROR", "Invalid revision version");
@@ -974,6 +1092,7 @@ export async function getArtifactService(
     return {
       id: row.id,
       userId: row.user_id,
+      teamId: row.team_id ?? null,
       title: rev.title,
       type: targetType,
       visibility: row.visibility,
@@ -982,11 +1101,15 @@ export async function getArtifactService(
       sizeBytes: Number(rev.size_bytes),
       version: Number(rev.version),
       lastEditSource: rev.source,
+      lastEditedBy: rev.author_id ?? row.user_id,
       openCommentCount,
       createdAt: Number(row.created_at),
       updatedAt: Number(rev.created_at),
       url: `${appOrigin}/a/${row.id}`,
-      isOwner: true,
+      isOwner,
+      canComment,
+      canEdit,
+      canAdmin,
       authorName: row.author_name ?? null,
       rawUrl,
       ...(content !== undefined ? { content } : {}),
@@ -1012,9 +1135,9 @@ export async function getArtifactService(
     content = await obj.text();
   }
 
-  // Strict zero-leakage: non-owners/guests NEVER trigger comment queries or receive
+  // Strict zero-leakage: non-members/guests NEVER trigger comment queries or receive
   // version, lastEditSource, openCommentCount, or comments (even if ?includeComments=true).
-  if (isOwner) {
+  if (canComment) {
     let comments: ArtifactComment[] | undefined;
     if (options.includeComments) {
       const commentData = await fetchArtifactComments(env.DB, row.id, "all");
@@ -1023,7 +1146,7 @@ export async function getArtifactService(
     } else {
       row.open_comment_count = await getOpenCommentCount(env.DB, row.id);
     }
-    const summary = serializeArtifactSummary(row, appOrigin, actor?.id);
+    const summary = serializeArtifactSummary(row, appOrigin, actor?.id, teamRole);
     return {
       ...summary,
       rawUrl,
@@ -1032,7 +1155,7 @@ export async function getArtifactService(
     };
   }
 
-  const summary = serializeArtifactSummary(row, appOrigin, actor?.id);
+  const summary = serializeArtifactSummary(row, appOrigin, actor?.id, teamRole);
   return {
     ...summary,
     rawUrl,
@@ -1061,7 +1184,8 @@ export async function updateArtifactService(
   if (!existing) {
     throw new ServiceError(404, "NOT_FOUND", "Artifact not found");
   }
-  assertArtifactAccess(actor, existing, "edit");
+  const teamRole = await getUserTeamRole(env.DB, existing.team_id, actor.id);
+  assertArtifactAccess(actor, existing, "edit", teamRole);
 
   // Pre-write optimistic concurrency check BEFORE any side effects (folder creation or R2 writes)
   const currentVersion = Number(existing.version ?? 1);
@@ -1083,6 +1207,15 @@ export async function updateArtifactService(
     }
   }
 
+  const nextVisibility = input.visibility ?? existing.visibility;
+  if (!existing.team_id && nextVisibility === "team") {
+    throw new ServiceError(
+      400,
+      "VALIDATION_ERROR",
+      "Team visibility requires a team workspace"
+    );
+  }
+
   let nextFolderId: string | null = existing.folder_id ?? null;
   let nextFolderPath: string | null = existing.folder_path ?? null;
 
@@ -1094,8 +1227,9 @@ export async function updateArtifactService(
       try {
         const folder = await resolveOrCreateFolderPath(
           env.DB,
-          existing.user_id,
-          input.folderPath
+          actor.id,
+          input.folderPath,
+          existing.team_id
         );
         nextFolderId = folder.id;
         nextFolderPath = folder.path;
@@ -1114,8 +1248,9 @@ export async function updateArtifactService(
     } else {
       const folder = await resolveFolderById(
         env.DB,
-        existing.user_id,
-        input.folderId
+        actor.id,
+        input.folderId,
+        existing.team_id
       );
       if (!folder) {
         throw new ServiceError(404, "NOT_FOUND", "Folder not found");
@@ -1127,7 +1262,6 @@ export async function updateArtifactService(
 
   const nextTitle = input.title ?? existing.title;
   const nextType = input.type ?? existing.type;
-  const nextVisibility = input.visibility ?? existing.visibility;
   const titleChanged = nextTitle !== existing.title;
   const typeChanged = nextType !== existing.type;
   const contentProvided = input.content !== undefined;
@@ -1234,7 +1368,8 @@ export async function updateArtifactService(
     existing.user_id,
     id,
     nextVersion,
-    nextType
+    nextType,
+    existing.team_id
   );
   const now = Date.now();
   const normalizedMessage = input.message?.trim() || null;
@@ -1276,7 +1411,7 @@ export async function updateArtifactService(
   stmts.push(
     env.DB.prepare(
       `UPDATE artifacts
-       SET title = ?, type = ?, visibility = ?, folder_id = ?, r2_key = ?, size_bytes = ?, version = ?, last_edit_source = ?, updated_at = ?
+       SET title = ?, type = ?, visibility = ?, folder_id = ?, r2_key = ?, size_bytes = ?, version = ?, last_edit_source = ?, last_edited_by = ?, updated_at = ?
        WHERE id = ? AND user_id = ? AND version = ?`
     ).bind(
       nextTitle,
@@ -1287,6 +1422,7 @@ export async function updateArtifactService(
       nextSizeBytes,
       nextVersion,
       source,
+      actor.id,
       now,
       id,
       existing.user_id,
@@ -1401,15 +1537,18 @@ export async function deleteArtifactService(
   id: string
 ): Promise<{ ok: true; id: string }> {
   const existing = await env.DB.prepare(
-    `SELECT id, user_id, visibility, r2_key FROM artifacts WHERE id = ?`
+    `SELECT id, user_id, team_id, visibility, r2_key FROM artifacts WHERE id = ?`
   )
     .bind(id)
-    .first<Pick<ArtifactRow, "id" | "user_id" | "visibility" | "r2_key">>();
+    .first<
+      Pick<ArtifactRow, "id" | "user_id" | "team_id" | "visibility" | "r2_key">
+    >();
 
   if (!existing) {
     throw new ServiceError(404, "NOT_FOUND", "Artifact not found");
   }
-  assertArtifactAccess(actor, existing, "admin");
+  const teamRole = await getUserTeamRole(env.DB, existing.team_id, actor.id);
+  assertArtifactAccess(actor, existing, "admin", teamRole);
 
   // Collect ALL distinct R2 keys BEFORE deleting the artifact row (cascade wipes artifact_revisions)
   const revKeysResult = await env.DB.prepare(
@@ -1466,7 +1605,8 @@ export async function listRevisionsService(
   if (!artifact) {
     throw new ServiceError(404, "NOT_FOUND", "Artifact not found");
   }
-  assertArtifactAccess(actor, artifact, "comment");
+  const teamRole = await getUserTeamRole(env.DB, artifact.team_id, actor.id);
+  assertArtifactAccess(actor, artifact, "comment", teamRole);
 
   const res = await env.DB.prepare(
     `SELECT r.id, r.artifact_id, r.version, r.title, r.r2_key, r.size_bytes,
@@ -1516,7 +1656,8 @@ export async function getRevisionService(
   if (!artifact) {
     throw new ServiceError(404, "NOT_FOUND", "Artifact not found");
   }
-  assertArtifactAccess(actor, artifact, "comment");
+  const teamRole = await getUserTeamRole(env.DB, artifact.team_id, actor.id);
+  assertArtifactAccess(actor, artifact, "comment", teamRole);
 
   const revRow = await resolveRevisionRow(env.DB, artifact, version);
   if (!revRow) {
@@ -1578,7 +1719,8 @@ export async function restoreRevisionService(
   if (!existing) {
     throw new ServiceError(404, "NOT_FOUND", "Artifact not found");
   }
-  assertArtifactAccess(actor, existing, "edit");
+  const teamRole = await getUserTeamRole(env.DB, existing.team_id, actor.id);
+  assertArtifactAccess(actor, existing, "edit", teamRole);
 
   const targetRev = await resolveRevisionRow(env.DB, existing, targetVersion);
   if (!targetRev) {
@@ -1613,7 +1755,8 @@ export async function restoreRevisionService(
     existing.user_id,
     existing.id,
     nextVersion,
-    restoredType
+    restoredType,
+    existing.team_id
   );
   const now = Date.now();
   const restoreMessage = options.message?.trim()
@@ -1781,15 +1924,16 @@ export async function listCommentsService(
   resolvedCount: number;
 }> {
   const artifact = await env.DB.prepare(
-    `SELECT id, user_id, visibility FROM artifacts WHERE id = ?`
+    `SELECT id, user_id, team_id, visibility FROM artifacts WHERE id = ?`
   )
     .bind(artifactId)
-    .first<Pick<ArtifactRow, "id" | "user_id" | "visibility">>();
+    .first<Pick<ArtifactRow, "id" | "user_id" | "team_id" | "visibility">>();
 
   if (!artifact) {
     throw new ServiceError(404, "NOT_FOUND", "Artifact not found");
   }
-  assertArtifactAccess(actor, artifact, "comment");
+  const teamRole = await getUserTeamRole(env.DB, artifact.team_id, actor.id);
+  assertArtifactAccess(actor, artifact, "comment", teamRole);
 
   return fetchArtifactComments(env.DB, artifactId, statusFilter);
 }
@@ -1802,15 +1946,18 @@ export async function createCommentService(
   source: EditSource
 ): Promise<ArtifactComment> {
   const artifact = await env.DB.prepare(
-    `SELECT id, user_id, visibility, version FROM artifacts WHERE id = ?`
+    `SELECT id, user_id, team_id, visibility, version FROM artifacts WHERE id = ?`
   )
     .bind(artifactId)
-    .first<Pick<ArtifactRow, "id" | "user_id" | "visibility" | "version">>();
+    .first<
+      Pick<ArtifactRow, "id" | "user_id" | "team_id" | "visibility" | "version">
+    >();
 
   if (!artifact) {
     throw new ServiceError(404, "NOT_FOUND", "Artifact not found");
   }
-  assertArtifactAccess(actor, artifact, "comment");
+  const teamRole = await getUserTeamRole(env.DB, artifact.team_id, actor.id);
+  assertArtifactAccess(actor, artifact, "comment", teamRole);
 
   const parentId = input.parentId?.trim() || null;
   if (parentId) {
@@ -1886,15 +2033,16 @@ export async function updateCommentService(
   input: UpdateCommentInput
 ): Promise<ArtifactComment> {
   const artifact = await env.DB.prepare(
-    `SELECT id, user_id, visibility FROM artifacts WHERE id = ?`
+    `SELECT id, user_id, team_id, visibility FROM artifacts WHERE id = ?`
   )
     .bind(artifactId)
-    .first<Pick<ArtifactRow, "id" | "user_id" | "visibility">>();
+    .first<Pick<ArtifactRow, "id" | "user_id" | "team_id" | "visibility">>();
 
   if (!artifact) {
     throw new ServiceError(404, "NOT_FOUND", "Artifact not found");
   }
-  assertArtifactAccess(actor, artifact, "comment");
+  const teamRole = await getUserTeamRole(env.DB, artifact.team_id, actor.id);
+  assertArtifactAccess(actor, artifact, "comment", teamRole);
 
   const existing = await env.DB.prepare(
     `SELECT c.*, u.name AS author_name
@@ -1907,6 +2055,19 @@ export async function updateCommentService(
 
   if (!existing) {
     throw new ServiceError(404, "NOT_FOUND", "Comment not found");
+  }
+
+  if (
+    input.body !== undefined &&
+    existing.author_id !== actor.id &&
+    teamRole !== "admin" &&
+    artifact.user_id !== actor.id
+  ) {
+    throw new ServiceError(
+      403,
+      "FORBIDDEN",
+      "Only the comment author or a team admin can edit comment text"
+    );
   }
 
   const nextBody = input.body !== undefined ? input.body : existing.body;
@@ -1961,24 +2122,37 @@ export async function deleteCommentService(
   commentId: string
 ): Promise<{ ok: true; id: string }> {
   const artifact = await env.DB.prepare(
-    `SELECT id, user_id, visibility FROM artifacts WHERE id = ?`
+    `SELECT id, user_id, team_id, visibility FROM artifacts WHERE id = ?`
   )
     .bind(artifactId)
-    .first<Pick<ArtifactRow, "id" | "user_id" | "visibility">>();
+    .first<Pick<ArtifactRow, "id" | "user_id" | "team_id" | "visibility">>();
 
   if (!artifact) {
     throw new ServiceError(404, "NOT_FOUND", "Artifact not found");
   }
-  assertArtifactAccess(actor, artifact, "comment");
+  const teamRole = await getUserTeamRole(env.DB, artifact.team_id, actor.id);
+  assertArtifactAccess(actor, artifact, "comment", teamRole);
 
   const existing = await env.DB.prepare(
-    `SELECT id FROM artifact_comments WHERE id = ? AND artifact_id = ?`
+    `SELECT id, author_id FROM artifact_comments WHERE id = ? AND artifact_id = ?`
   )
     .bind(commentId, artifactId)
-    .first<{ id: string }>();
+    .first<{ id: string; author_id: string | null }>();
 
   if (!existing) {
     throw new ServiceError(404, "NOT_FOUND", "Comment not found");
+  }
+
+  if (
+    existing.author_id !== actor.id &&
+    teamRole !== "admin" &&
+    artifact.user_id !== actor.id
+  ) {
+    throw new ServiceError(
+      403,
+      "FORBIDDEN",
+      "Only the comment author or a team admin can delete this comment"
+    );
   }
 
   await env.DB.batch([
@@ -1991,4 +2165,118 @@ export async function deleteCommentService(
   ]);
 
   return { ok: true, id: commentId };
+}
+
+/**
+ * Transfers a Personal artifact (preserving its /a/:id URL, revisions, and comments)
+ * into a Team workspace where the actor is an editor or admin.
+ */
+export async function moveArtifactToTeamService(
+  env: Env,
+  appOrigin: string,
+  actor: UserSummary,
+  artifactId: string,
+  input: MoveArtifactToTeamInput
+): Promise<ArtifactSummary> {
+  const existing = await env.DB.prepare(
+    `SELECT a.*, u.name AS author_name, ${FOLDER_PATH_EXPR}, ${OPEN_COMMENT_COUNT_EXPR}
+     FROM artifacts a
+     LEFT JOIN user u ON u.id = a.user_id
+     ${FOLDER_JOIN_SQL}
+     WHERE a.id = ?`
+  )
+    .bind(artifactId)
+    .first<ArtifactRow>();
+
+  if (!existing) {
+    throw new ServiceError(404, "NOT_FOUND", "Artifact not found");
+  }
+
+  if (existing.team_id) {
+    throw new ServiceError(
+      400,
+      "VALIDATION_ERROR",
+      "Artifact already belongs to a team workspace"
+    );
+  }
+
+  if (existing.user_id !== actor.id) {
+    throw new ServiceError(
+      403,
+      "FORBIDDEN",
+      "Only the artifact owner can move it to a team"
+    );
+  }
+
+  const { team, role } = await resolveTeamForUser(
+    env.DB,
+    input.teamId,
+    actor.id
+  );
+  if (!canEditTeamContent(role)) {
+    throw new ServiceError(
+      403,
+      "FORBIDDEN",
+      "Only team editors and admins can move artifacts into this team"
+    );
+  }
+
+  let nextFolderId: string | null = null;
+  let nextFolderPath: string | null = null;
+
+  if (input.folderPath && input.folderPath.trim()) {
+    try {
+      const folder = await resolveOrCreateFolderPath(
+        env.DB,
+        actor.id,
+        input.folderPath,
+        team.id
+      );
+      nextFolderId = folder.id;
+      nextFolderPath = folder.path;
+    } catch (err) {
+      throw new ServiceError(
+        400,
+        "INVALID_FOLDER_PATH",
+        err instanceof Error ? err.message : "Invalid folder path"
+      );
+    }
+  } else if (input.folderId) {
+    const folder = await resolveFolderById(
+      env.DB,
+      actor.id,
+      input.folderId,
+      team.id
+    );
+    if (!folder) {
+      throw new ServiceError(404, "NOT_FOUND", "Target team folder not found");
+    }
+    nextFolderId = folder.id;
+    nextFolderPath = folder.path;
+  }
+
+  const nextVisibility: ArtifactVisibility = input.visibility ?? "team";
+  const now = Date.now();
+
+  await env.DB.prepare(
+    `UPDATE artifacts
+     SET team_id = ?, folder_id = ?, visibility = ?, updated_at = ?
+     WHERE id = ? AND user_id = ? AND team_id IS NULL`
+  )
+    .bind(team.id, nextFolderId, nextVisibility, now, artifactId, actor.id)
+    .run();
+
+  return serializeArtifactSummary(
+    {
+      ...existing,
+      team_id: team.id,
+      folder_id: nextFolderId,
+      folder_path: nextFolderPath,
+      visibility: nextVisibility,
+      updated_at: now,
+    },
+    appOrigin,
+    actor.id,
+    role
+  );
 }

@@ -1,4 +1,4 @@
-import { Hono } from "hono";
+import { Hono, type Context } from "hono";
 import {
   CreateFolderSchema,
   FOLDER_COLORS,
@@ -9,12 +9,16 @@ import {
   parseFolderPath,
   type FolderSummary,
 } from "@artifacts/shared";
+import { canEditTeamContent } from "../access.js";
 import { requireAuth } from "../auth.js";
 import type { AppEnv } from "../env.js";
+import { ServiceError } from "../errors.js";
+import { getUserTeamRole, resolveTeamForUser } from "../teams-service.js";
 
 export interface FolderRow {
   id: string;
   user_id: string;
+  team_id?: string | null;
   parent_id: string | null;
   name: string;
   slug: string;
@@ -26,25 +30,51 @@ export interface FolderRow {
   artifact_count?: number;
 }
 
+function handleFolderError(c: Context<AppEnv>, err: unknown) {
+  if (err instanceof ServiceError) {
+    if (err.code === "AUTH_REQUIRED") {
+      return c.json({ error: err.message, code: "AUTH_REQUIRED" }, 401);
+    }
+    return c.json({ error: err.message, ...(err.data ?? {}) }, err.status);
+  }
+  throw err;
+}
+
 export async function resolveFolderById(
   db: D1Database,
   userId: string,
-  folderId: string
+  folderId: string,
+  teamId?: string | null
 ): Promise<{ id: string; path: string; depth: 1 | 2 } | null> {
-  const row = await db
-    .prepare(
-      `SELECT f.id, f.slug, f.depth, pf.slug AS parent_slug
-       FROM folders f
-       LEFT JOIN folders pf ON pf.id = f.parent_id
-       WHERE f.id = ? AND f.user_id = ?`
-    )
-    .bind(folderId, userId)
-    .first<{
-      id: string;
-      slug: string;
-      depth: 1 | 2;
-      parent_slug: string | null;
-    }>();
+  const row = teamId
+    ? await db
+        .prepare(
+          `SELECT f.id, f.slug, f.depth, pf.slug AS parent_slug
+           FROM folders f
+           LEFT JOIN folders pf ON pf.id = f.parent_id
+           WHERE f.id = ? AND f.team_id = ?`
+        )
+        .bind(folderId, teamId)
+        .first<{
+          id: string;
+          slug: string;
+          depth: 1 | 2;
+          parent_slug: string | null;
+        }>()
+    : await db
+        .prepare(
+          `SELECT f.id, f.slug, f.depth, pf.slug AS parent_slug
+           FROM folders f
+           LEFT JOIN folders pf ON pf.id = f.parent_id
+           WHERE f.id = ? AND f.user_id = ? AND f.team_id IS NULL`
+        )
+        .bind(folderId, userId)
+        .first<{
+          id: string;
+          slug: string;
+          depth: 1 | 2;
+          parent_slug: string | null;
+        }>();
 
   if (!row) return null;
   return {
@@ -57,29 +87,46 @@ export async function resolveFolderById(
 export async function resolveFolderByPath(
   db: D1Database,
   userId: string,
-  rawPath: string
+  rawPath: string,
+  teamId?: string | null
 ): Promise<{ id: string; path: string; depth: 1 | 2 } | null> {
   const parsed = parseFolderPath(rawPath);
-  const root = await db
-    .prepare(
-      `SELECT id, slug FROM folders
-       WHERE user_id = ? AND parent_id IS NULL AND slug = ?`
-    )
-    .bind(userId, parsed.slugs[0])
-    .first<{ id: string; slug: string }>();
+  const root = teamId
+    ? await db
+        .prepare(
+          `SELECT id, slug FROM folders
+           WHERE team_id = ? AND parent_id IS NULL AND slug = ?`
+        )
+        .bind(teamId, parsed.slugs[0])
+        .first<{ id: string; slug: string }>()
+    : await db
+        .prepare(
+          `SELECT id, slug FROM folders
+           WHERE user_id = ? AND team_id IS NULL AND parent_id IS NULL AND slug = ?`
+        )
+        .bind(userId, parsed.slugs[0])
+        .first<{ id: string; slug: string }>();
 
   if (!root) return null;
   if (parsed.slugs.length === 1) {
     return { id: root.id, depth: 1, path: root.slug };
   }
 
-  const child = await db
-    .prepare(
-      `SELECT id, slug FROM folders
-       WHERE user_id = ? AND parent_id = ? AND slug = ?`
-    )
-    .bind(userId, root.id, parsed.slugs[1])
-    .first<{ id: string; slug: string }>();
+  const child = teamId
+    ? await db
+        .prepare(
+          `SELECT id, slug FROM folders
+           WHERE team_id = ? AND parent_id = ? AND slug = ?`
+        )
+        .bind(teamId, root.id, parsed.slugs[1])
+        .first<{ id: string; slug: string }>()
+    : await db
+        .prepare(
+          `SELECT id, slug FROM folders
+           WHERE user_id = ? AND team_id IS NULL AND parent_id = ? AND slug = ?`
+        )
+        .bind(userId, root.id, parsed.slugs[1])
+        .first<{ id: string; slug: string }>();
 
   if (!child) return null;
   return { id: child.id, depth: 2, path: `${root.slug}/${child.slug}` };
@@ -88,45 +135,79 @@ export async function resolveFolderByPath(
 export async function resolveOrCreateFolderPath(
   db: D1Database,
   userId: string,
-  rawPath: string
+  rawPath: string,
+  teamId?: string | null
 ): Promise<{ id: string; path: string }> {
   const parsed = parseFolderPath(rawPath);
   const now = Date.now();
+  const normalizedTeamId = teamId ?? null;
 
-  let root = await db
-    .prepare(
-      `SELECT id, slug FROM folders
-       WHERE user_id = ? AND parent_id IS NULL AND slug = ?`
-    )
-    .bind(userId, parsed.slugs[0])
-    .first<{ id: string; slug: string }>();
+  let root = normalizedTeamId
+    ? await db
+        .prepare(
+          `SELECT id, slug FROM folders
+           WHERE team_id = ? AND parent_id IS NULL AND slug = ?`
+        )
+        .bind(normalizedTeamId, parsed.slugs[0])
+        .first<{ id: string; slug: string }>()
+    : await db
+        .prepare(
+          `SELECT id, slug FROM folders
+           WHERE user_id = ? AND team_id IS NULL AND parent_id IS NULL AND slug = ?`
+        )
+        .bind(userId, parsed.slugs[0])
+        .first<{ id: string; slug: string }>();
 
   if (!root) {
-    const countRow = await db
-      .prepare(
-        `SELECT COUNT(*) AS cnt FROM folders WHERE user_id = ? AND depth = 1`
-      )
-      .bind(userId)
-      .first<{ cnt: number }>();
+    const countRow = normalizedTeamId
+      ? await db
+          .prepare(
+            `SELECT COUNT(*) AS cnt FROM folders WHERE team_id = ? AND depth = 1`
+          )
+          .bind(normalizedTeamId)
+          .first<{ cnt: number }>()
+      : await db
+          .prepare(
+            `SELECT COUNT(*) AS cnt FROM folders WHERE user_id = ? AND team_id IS NULL AND depth = 1`
+          )
+          .bind(userId)
+          .first<{ cnt: number }>();
     const color = FOLDER_COLORS[(countRow?.cnt ?? 0) % FOLDER_COLORS.length];
     const rootId = generateFolderId();
     try {
       await db
         .prepare(
-          `INSERT INTO folders (id, user_id, parent_id, name, slug, depth, color, created_at, updated_at)
-           VALUES (?, ?, NULL, ?, ?, 1, ?, ?, ?)`
+          `INSERT INTO folders (id, user_id, team_id, parent_id, name, slug, depth, color, created_at, updated_at)
+           VALUES (?, ?, ?, NULL, ?, ?, 1, ?, ?, ?)`
         )
-        .bind(rootId, userId, parsed.segments[0], parsed.slugs[0], color, now, now)
+        .bind(
+          rootId,
+          userId,
+          normalizedTeamId,
+          parsed.segments[0],
+          parsed.slugs[0],
+          color,
+          now,
+          now
+        )
         .run();
       root = { id: rootId, slug: parsed.slugs[0] };
     } catch {
-      root = await db
-        .prepare(
-          `SELECT id, slug FROM folders
-           WHERE user_id = ? AND parent_id IS NULL AND slug = ?`
-        )
-        .bind(userId, parsed.slugs[0])
-        .first<{ id: string; slug: string }>();
+      root = normalizedTeamId
+        ? await db
+            .prepare(
+              `SELECT id, slug FROM folders
+               WHERE team_id = ? AND parent_id IS NULL AND slug = ?`
+            )
+            .bind(normalizedTeamId, parsed.slugs[0])
+            .first<{ id: string; slug: string }>()
+        : await db
+            .prepare(
+              `SELECT id, slug FROM folders
+               WHERE user_id = ? AND team_id IS NULL AND parent_id IS NULL AND slug = ?`
+            )
+            .bind(userId, parsed.slugs[0])
+            .first<{ id: string; slug: string }>();
       if (!root) throw new Error("Failed to create root folder");
     }
   }
@@ -135,25 +216,34 @@ export async function resolveOrCreateFolderPath(
     return { id: root.id, path: root.slug };
   }
 
-  let child = await db
-    .prepare(
-      `SELECT id, slug FROM folders
-       WHERE user_id = ? AND parent_id = ? AND slug = ?`
-    )
-    .bind(userId, root.id, parsed.slugs[1])
-    .first<{ id: string; slug: string }>();
+  let child = normalizedTeamId
+    ? await db
+        .prepare(
+          `SELECT id, slug FROM folders
+           WHERE team_id = ? AND parent_id = ? AND slug = ?`
+        )
+        .bind(normalizedTeamId, root.id, parsed.slugs[1])
+        .first<{ id: string; slug: string }>()
+    : await db
+        .prepare(
+          `SELECT id, slug FROM folders
+           WHERE user_id = ? AND team_id IS NULL AND parent_id = ? AND slug = ?`
+        )
+        .bind(userId, root.id, parsed.slugs[1])
+        .first<{ id: string; slug: string }>();
 
   if (!child) {
     const childId = generateFolderId();
     try {
       await db
         .prepare(
-          `INSERT INTO folders (id, user_id, parent_id, name, slug, depth, color, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, 2, NULL, ?, ?)`
+          `INSERT INTO folders (id, user_id, team_id, parent_id, name, slug, depth, color, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, 2, NULL, ?, ?)`
         )
         .bind(
           childId,
           userId,
+          normalizedTeamId,
           root.id,
           parsed.segments[1],
           parsed.slugs[1],
@@ -163,13 +253,21 @@ export async function resolveOrCreateFolderPath(
         .run();
       child = { id: childId, slug: parsed.slugs[1] };
     } catch {
-      child = await db
-        .prepare(
-          `SELECT id, slug FROM folders
-           WHERE user_id = ? AND parent_id = ? AND slug = ?`
-        )
-        .bind(userId, root.id, parsed.slugs[1])
-        .first<{ id: string; slug: string }>();
+      child = normalizedTeamId
+        ? await db
+            .prepare(
+              `SELECT id, slug FROM folders
+               WHERE team_id = ? AND parent_id = ? AND slug = ?`
+            )
+            .bind(normalizedTeamId, root.id, parsed.slugs[1])
+            .first<{ id: string; slug: string }>()
+        : await db
+            .prepare(
+              `SELECT id, slug FROM folders
+               WHERE user_id = ? AND team_id IS NULL AND parent_id = ? AND slug = ?`
+            )
+            .bind(userId, root.id, parsed.slugs[1])
+            .first<{ id: string; slug: string }>();
       if (!child) throw new Error("Failed to create subfolder");
     }
   }
@@ -179,29 +277,68 @@ export async function resolveOrCreateFolderPath(
 
 export const foldersRoutes = new Hono<AppEnv>();
 
-// GET /api/folders — list user's n=2 folders with live artifact counts
+// GET /api/folders — list Personal or Team n=2 folders with live artifact counts
 foldersRoutes.get("/", requireAuth, async (c) => {
   const user = c.get("user")!;
+  const teamParam = c.req.query("team")?.trim();
 
-  const rowsRes = await c.env.DB.prepare(
-    `SELECT f.*,
-            pf.slug AS parent_slug,
-            COUNT(a.id) AS artifact_count
-     FROM folders f
-     LEFT JOIN folders pf ON pf.id = f.parent_id
-     LEFT JOIN artifacts a ON a.folder_id = f.id AND a.user_id = f.user_id
-     WHERE f.user_id = ?
-     GROUP BY f.id
-     ORDER BY f.depth ASC, LOWER(f.name) ASC`
-  )
-    .bind(user.id)
-    .all<FolderRow>();
+  let targetTeamId: string | null = null;
+  if (teamParam) {
+    try {
+      const resolved = await resolveTeamForUser(c.env.DB, teamParam, user.id);
+      targetTeamId = resolved.team.id;
+    } catch (err) {
+      return handleFolderError(c, err);
+    }
+  }
 
-  const unfiledRes = await c.env.DB.prepare(
-    `SELECT COUNT(*) AS cnt FROM artifacts WHERE user_id = ? AND folder_id IS NULL`
-  )
-    .bind(user.id)
-    .first<{ cnt: number }>();
+  const rowsRes = targetTeamId
+    ? await c.env.DB.prepare(
+        `SELECT f.*,
+                pf.slug AS parent_slug,
+                COUNT(a.id) AS artifact_count
+         FROM folders f
+         LEFT JOIN folders pf ON pf.id = f.parent_id
+         LEFT JOIN artifacts a
+           ON a.folder_id = f.id
+          AND a.team_id = f.team_id
+          AND (a.visibility != 'private' OR a.user_id = ?)
+         WHERE f.team_id = ?
+         GROUP BY f.id
+         ORDER BY f.depth ASC, LOWER(f.name) ASC`
+      )
+        .bind(user.id, targetTeamId)
+        .all<FolderRow>()
+    : await c.env.DB.prepare(
+        `SELECT f.*,
+                pf.slug AS parent_slug,
+                COUNT(a.id) AS artifact_count
+         FROM folders f
+         LEFT JOIN folders pf ON pf.id = f.parent_id
+         LEFT JOIN artifacts a
+           ON a.folder_id = f.id
+          AND a.user_id = f.user_id
+          AND a.team_id IS NULL
+         WHERE f.user_id = ? AND f.team_id IS NULL
+         GROUP BY f.id
+         ORDER BY f.depth ASC, LOWER(f.name) ASC`
+      )
+        .bind(user.id)
+        .all<FolderRow>();
+
+  const unfiledRes = targetTeamId
+    ? await c.env.DB.prepare(
+        `SELECT COUNT(*) AS cnt FROM artifacts
+         WHERE team_id = ? AND folder_id IS NULL AND (visibility != 'private' OR user_id = ?)`
+      )
+        .bind(targetTeamId, user.id)
+        .first<{ cnt: number }>()
+    : await c.env.DB.prepare(
+        `SELECT COUNT(*) AS cnt FROM artifacts
+         WHERE user_id = ? AND team_id IS NULL AND folder_id IS NULL`
+      )
+        .bind(user.id)
+        .first<{ cnt: number }>();
 
   const rows = rowsRes.results ?? [];
 
@@ -223,6 +360,7 @@ foldersRoutes.get("/", requireAuth, async (c) => {
     return {
       id: r.id,
       userId: r.user_id,
+      teamId: r.team_id ?? null,
       parentId: r.parent_id,
       name: r.name,
       slug: r.slug,
@@ -242,7 +380,7 @@ foldersRoutes.get("/", requireAuth, async (c) => {
   });
 });
 
-// POST /api/folders — create a Level 1 project or Level 2 subfolder
+// POST /api/folders — create a Level 1 project or Level 2 subfolder (Personal or Team)
 foldersRoutes.post("/", requireAuth, async (c) => {
   const user = c.get("user")!;
   const body = await c.req.json().catch(() => null);
@@ -252,6 +390,23 @@ foldersRoutes.post("/", requireAuth, async (c) => {
       { error: "Validation failed", details: parsed.error.flatten() },
       400
     );
+  }
+
+  const rawTeam = parsed.data.teamId ?? c.req.query("team")?.trim() ?? null;
+  let targetTeamId: string | null = null;
+  if (rawTeam) {
+    try {
+      const resolved = await resolveTeamForUser(c.env.DB, rawTeam, user.id);
+      if (!canEditTeamContent(resolved.role)) {
+        return c.json(
+          { error: "Only team editors and admins can create folders" },
+          403
+        );
+      }
+      targetTeamId = resolved.team.id;
+    } catch (err) {
+      return handleFolderError(c, err);
+    }
   }
 
   const name = parsed.data.name;
@@ -268,11 +423,17 @@ foldersRoutes.post("/", requireAuth, async (c) => {
   let parentSlug: string | null = null;
 
   if (parentId) {
-    const parent = await c.env.DB.prepare(
-      `SELECT id, depth, slug FROM folders WHERE id = ? AND user_id = ?`
-    )
-      .bind(parentId, user.id)
-      .first<{ id: string; depth: number; slug: string }>();
+    const parent = targetTeamId
+      ? await c.env.DB.prepare(
+          `SELECT id, depth, slug FROM folders WHERE id = ? AND team_id = ?`
+        )
+          .bind(parentId, targetTeamId)
+          .first<{ id: string; depth: number; slug: string }>()
+      : await c.env.DB.prepare(
+          `SELECT id, depth, slug FROM folders WHERE id = ? AND user_id = ? AND team_id IS NULL`
+        )
+          .bind(parentId, user.id)
+          .first<{ id: string; depth: number; slug: string }>();
 
     if (!parent) {
       return c.json({ error: "Parent folder not found" }, 404);
@@ -289,17 +450,29 @@ foldersRoutes.post("/", requireAuth, async (c) => {
     parentSlug = parent.slug;
   }
 
-  const existing = parentId
-    ? await c.env.DB.prepare(
-        `SELECT id FROM folders WHERE user_id = ? AND parent_id = ? AND slug = ?`
-      )
-        .bind(user.id, parentId, slug)
-        .first<{ id: string }>()
-    : await c.env.DB.prepare(
-        `SELECT id FROM folders WHERE user_id = ? AND parent_id IS NULL AND slug = ?`
-      )
-        .bind(user.id, slug)
-        .first<{ id: string }>();
+  const existing = targetTeamId
+    ? parentId
+      ? await c.env.DB.prepare(
+          `SELECT id FROM folders WHERE team_id = ? AND parent_id = ? AND slug = ?`
+        )
+          .bind(targetTeamId, parentId, slug)
+          .first<{ id: string }>()
+      : await c.env.DB.prepare(
+          `SELECT id FROM folders WHERE team_id = ? AND parent_id IS NULL AND slug = ?`
+        )
+          .bind(targetTeamId, slug)
+          .first<{ id: string }>()
+    : parentId
+      ? await c.env.DB.prepare(
+          `SELECT id FROM folders WHERE user_id = ? AND team_id IS NULL AND parent_id = ? AND slug = ?`
+        )
+          .bind(user.id, parentId, slug)
+          .first<{ id: string }>()
+      : await c.env.DB.prepare(
+          `SELECT id FROM folders WHERE user_id = ? AND team_id IS NULL AND parent_id IS NULL AND slug = ?`
+        )
+          .bind(user.id, slug)
+          .first<{ id: string }>();
 
   if (existing) {
     return c.json(
@@ -310,26 +483,44 @@ foldersRoutes.post("/", requireAuth, async (c) => {
 
   let color: string | null = parsed.data.color ?? null;
   if (depth === 1 && !color) {
-    const countRow = await c.env.DB.prepare(
-      `SELECT COUNT(*) AS cnt FROM folders WHERE user_id = ? AND depth = 1`
-    )
-      .bind(user.id)
-      .first<{ cnt: number }>();
+    const countRow = targetTeamId
+      ? await c.env.DB.prepare(
+          `SELECT COUNT(*) AS cnt FROM folders WHERE team_id = ? AND depth = 1`
+        )
+          .bind(targetTeamId)
+          .first<{ cnt: number }>()
+      : await c.env.DB.prepare(
+          `SELECT COUNT(*) AS cnt FROM folders WHERE user_id = ? AND team_id IS NULL AND depth = 1`
+        )
+          .bind(user.id)
+          .first<{ cnt: number }>();
     color = FOLDER_COLORS[(countRow?.cnt ?? 0) % FOLDER_COLORS.length];
   }
 
   const id = generateFolderId();
   const now = Date.now();
   await c.env.DB.prepare(
-    `INSERT INTO folders (id, user_id, parent_id, name, slug, depth, color, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    `INSERT INTO folders (id, user_id, team_id, parent_id, name, slug, depth, color, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   )
-    .bind(id, user.id, parentId, name, slug, depth, color, now, now)
+    .bind(
+      id,
+      user.id,
+      targetTeamId,
+      parentId,
+      name,
+      slug,
+      depth,
+      color,
+      now,
+      now
+    )
     .run();
 
   const summary: FolderSummary = {
     id,
     userId: user.id,
+    teamId: targetTeamId,
     parentId,
     name,
     slug,
@@ -354,12 +545,27 @@ foldersRoutes.put("/:id", requireAuth, async (c) => {
     `SELECT f.*, pf.slug AS parent_slug
      FROM folders f
      LEFT JOIN folders pf ON pf.id = f.parent_id
-     WHERE f.id = ? AND f.user_id = ?`
+     WHERE f.id = ?`
   )
-    .bind(id, user.id)
+    .bind(id)
     .first<FolderRow>();
 
   if (!existing) {
+    return c.json({ error: "Folder not found" }, 404);
+  }
+
+  if (existing.team_id) {
+    const role = await getUserTeamRole(c.env.DB, existing.team_id, user.id);
+    if (!role) {
+      return c.json({ error: "Folder not found" }, 404);
+    }
+    if (!canEditTeamContent(role)) {
+      return c.json(
+        { error: "Only team editors and admins can rename folders" },
+        403
+      );
+    }
+  } else if (existing.user_id !== user.id) {
     return c.json({ error: "Folder not found" }, 404);
   }
 
@@ -384,17 +590,29 @@ foldersRoutes.put("/:id", requireAuth, async (c) => {
     parsed.data.color !== undefined ? parsed.data.color : existing.color;
 
   if (nextSlug !== existing.slug) {
-    const dup = existing.parent_id
-      ? await c.env.DB.prepare(
-          `SELECT id FROM folders WHERE user_id = ? AND parent_id = ? AND slug = ? AND id != ?`
-        )
-          .bind(user.id, existing.parent_id, nextSlug, id)
-          .first<{ id: string }>()
-      : await c.env.DB.prepare(
-          `SELECT id FROM folders WHERE user_id = ? AND parent_id IS NULL AND slug = ? AND id != ?`
-        )
-          .bind(user.id, nextSlug, id)
-          .first<{ id: string }>();
+    const dup = existing.team_id
+      ? existing.parent_id
+        ? await c.env.DB.prepare(
+            `SELECT id FROM folders WHERE team_id = ? AND parent_id = ? AND slug = ? AND id != ?`
+          )
+            .bind(existing.team_id, existing.parent_id, nextSlug, id)
+            .first<{ id: string }>()
+        : await c.env.DB.prepare(
+            `SELECT id FROM folders WHERE team_id = ? AND parent_id IS NULL AND slug = ? AND id != ?`
+          )
+            .bind(existing.team_id, nextSlug, id)
+            .first<{ id: string }>()
+      : existing.parent_id
+        ? await c.env.DB.prepare(
+            `SELECT id FROM folders WHERE user_id = ? AND team_id IS NULL AND parent_id = ? AND slug = ? AND id != ?`
+          )
+            .bind(user.id, existing.parent_id, nextSlug, id)
+            .first<{ id: string }>()
+        : await c.env.DB.prepare(
+            `SELECT id FROM folders WHERE user_id = ? AND team_id IS NULL AND parent_id IS NULL AND slug = ? AND id != ?`
+          )
+            .bind(user.id, nextSlug, id)
+            .first<{ id: string }>();
 
     if (dup) {
       return c.json(
@@ -407,14 +625,15 @@ foldersRoutes.put("/:id", requireAuth, async (c) => {
   const now = Date.now();
   await c.env.DB.prepare(
     `UPDATE folders SET name = ?, slug = ?, color = ?, updated_at = ?
-     WHERE id = ? AND user_id = ?`
+     WHERE id = ?`
   )
-    .bind(nextName, nextSlug, nextColor, now, id, user.id)
+    .bind(nextName, nextSlug, nextColor, now, id)
     .run();
 
   return c.json({
     id: existing.id,
     userId: existing.user_id,
+    teamId: existing.team_id ?? null,
     parentId: existing.parent_id,
     name: nextName,
     slug: nextSlug,
@@ -436,12 +655,52 @@ foldersRoutes.delete("/:id", requireAuth, async (c) => {
   const id = c.req.param("id");
 
   const existing = await c.env.DB.prepare(
-    `SELECT id, depth FROM folders WHERE id = ? AND user_id = ?`
+    `SELECT id, user_id, team_id, depth FROM folders WHERE id = ?`
   )
-    .bind(id, user.id)
-    .first<{ id: string; depth: number }>();
+    .bind(id)
+    .first<{ id: string; user_id: string; team_id: string | null; depth: number }>();
 
   if (!existing) {
+    return c.json({ error: "Folder not found" }, 404);
+  }
+
+  if (existing.team_id) {
+    const role = await getUserTeamRole(c.env.DB, existing.team_id, user.id);
+    if (!role) {
+      return c.json({ error: "Folder not found" }, 404);
+    }
+    if (!canEditTeamContent(role)) {
+      return c.json(
+        { error: "Only team editors and admins can delete folders" },
+        403
+      );
+    }
+
+    await c.env.DB.prepare(
+      `UPDATE artifacts
+       SET folder_id = NULL
+       WHERE team_id = ?
+         AND (folder_id = ? OR folder_id IN (SELECT id FROM folders WHERE parent_id = ? AND team_id = ?))`
+    )
+      .bind(existing.team_id, id, id, existing.team_id)
+      .run();
+
+    await c.env.DB.prepare(
+      `DELETE FROM folders WHERE parent_id = ? AND team_id = ?`
+    )
+      .bind(id, existing.team_id)
+      .run();
+
+    await c.env.DB.prepare(
+      `DELETE FROM folders WHERE id = ? AND team_id = ?`
+    )
+      .bind(id, existing.team_id)
+      .run();
+
+    return c.json({ ok: true, id });
+  }
+
+  if (existing.user_id !== user.id) {
     return c.json({ error: "Folder not found" }, 404);
   }
 
@@ -449,20 +708,20 @@ foldersRoutes.delete("/:id", requireAuth, async (c) => {
   await c.env.DB.prepare(
     `UPDATE artifacts
      SET folder_id = NULL
-     WHERE user_id = ?
-       AND (folder_id = ? OR folder_id IN (SELECT id FROM folders WHERE parent_id = ? AND user_id = ?))`
+     WHERE user_id = ? AND team_id IS NULL
+       AND (folder_id = ? OR folder_id IN (SELECT id FROM folders WHERE parent_id = ? AND user_id = ? AND team_id IS NULL))`
   )
     .bind(user.id, id, id, user.id)
     .run();
 
   await c.env.DB.prepare(
-    `DELETE FROM folders WHERE parent_id = ? AND user_id = ?`
+    `DELETE FROM folders WHERE parent_id = ? AND user_id = ? AND team_id IS NULL`
   )
     .bind(id, user.id)
     .run();
 
   await c.env.DB.prepare(
-    `DELETE FROM folders WHERE id = ? AND user_id = ?`
+    `DELETE FROM folders WHERE id = ? AND user_id = ? AND team_id IS NULL`
   )
     .bind(id, user.id)
     .run();

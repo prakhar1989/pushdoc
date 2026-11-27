@@ -187,6 +187,59 @@ export async function ensureUserSearchIndex(
 }
 
 /**
+ * Lazily indexes any existing artifacts in a team workspace that are not yet in artifacts_fts.
+ */
+export async function ensureTeamSearchIndex(
+  db: D1Database,
+  bucket: R2Bucket,
+  teamId: string,
+  batchSize = 50
+): Promise<number> {
+  const missing = await db
+    .prepare(
+      `SELECT id, user_id, title, type, r2_key
+       FROM artifacts
+       WHERE team_id = ?
+         AND id NOT IN (SELECT artifact_id FROM artifacts_fts)
+       LIMIT ?`
+    )
+    .bind(teamId, batchSize)
+    .all<UnindexedArtifactRow & { user_id: string }>();
+
+  const rows = missing.results ?? [];
+  if (rows.length === 0) return 0;
+
+  const prepared = await Promise.all(
+    rows.map(async (row) => {
+      let content = "";
+      try {
+        const obj = await bucket.get(row.r2_key);
+        if (obj) content = await obj.text();
+      } catch {
+        // Index title even if R2 object cannot be read
+      }
+      return {
+        id: row.id,
+        userId: row.user_id,
+        title: row.title,
+        body: extractIndexableText(content, row.type),
+      };
+    })
+  );
+
+  const stmts = prepared.map((item) =>
+    db
+      .prepare(
+        `INSERT INTO artifacts_fts (artifact_id, user_id, title, body) VALUES (?, ?, ?, ?)`
+      )
+      .bind(item.id, item.userId, item.title, item.body)
+  );
+
+  await db.batch(stmts);
+  return prepared.length;
+}
+
+/**
  * Fully rebuilds the search index for a user's artifacts from R2.
  */
 export async function reindexUserArtifacts(

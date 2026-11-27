@@ -5,6 +5,8 @@ export const ARTIFACT_ID_LENGTH = 12;
 export const FOLDER_ID_LENGTH = 12;
 export const REVISION_ID_LENGTH = 12;
 export const COMMENT_ID_LENGTH = 12;
+export const TEAM_ID_LENGTH = 12;
+export const TEAM_INVITE_ID_LENGTH = 12;
 export const MAX_FOLDER_DEPTH = 2;
 export const MAX_ARTIFACT_BYTES = 5 * 1024 * 1024; // 5 MiB
 
@@ -24,6 +26,8 @@ const makeId = customAlphabet(ALPHABET, ARTIFACT_ID_LENGTH);
 const makeFolderId = customAlphabet(ALPHABET, FOLDER_ID_LENGTH);
 const makeRevisionId = customAlphabet(ALPHABET, REVISION_ID_LENGTH);
 const makeCommentId = customAlphabet(ALPHABET, COMMENT_ID_LENGTH);
+const makeTeamId = customAlphabet(ALPHABET, TEAM_ID_LENGTH);
+const makeTeamInviteId = customAlphabet(ALPHABET, TEAM_INVITE_ID_LENGTH);
 
 export function generateArtifactId(): string {
   return makeId();
@@ -39,6 +43,34 @@ export function generateRevisionId(): string {
 
 export function generateCommentId(): string {
   return makeCommentId();
+}
+
+export function generateTeamId(): string {
+  return makeTeamId();
+}
+
+export function generateTeamInviteId(): string {
+  return makeTeamInviteId();
+}
+
+export const RESERVED_TEAM_SLUGS = new Set([
+  "personal",
+  "new",
+  "create",
+  "settings",
+  "invite",
+  "invites",
+  "api",
+  "admin",
+]);
+
+export function normalizeTeamSlug(raw: string): string {
+  return raw
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9-]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 48);
 }
 
 export function normalizeFolderSlug(raw: string): string {
@@ -102,8 +134,11 @@ export function parseFolderPath(raw: string): ParsedFolderPath {
 export const ArtifactTypeSchema = z.enum(["html", "markdown"]);
 export type ArtifactType = z.infer<typeof ArtifactTypeSchema>;
 
-export const ArtifactVisibilitySchema = z.enum(["public", "private"]);
+export const ArtifactVisibilitySchema = z.enum(["public", "team", "private"]);
 export type ArtifactVisibility = z.infer<typeof ArtifactVisibilitySchema>;
+
+export const TeamRoleSchema = z.enum(["admin", "editor", "viewer"]);
+export type TeamRole = z.infer<typeof TeamRoleSchema>;
 
 export const EditSourceSchema = z.enum(["web", "cli", "mcp"]);
 export type EditSource = z.infer<typeof EditSourceSchema>;
@@ -118,9 +153,53 @@ export const FolderColorSchema = z
   .nullable()
   .optional();
 
+export const CreateTeamSchema = z.object({
+  name: z.string().trim().min(1, "Team name is required").max(80),
+  slug: z.string().trim().min(2).max(48).optional(),
+  color: FolderColorSchema,
+});
+export type CreateTeamInput = z.infer<typeof CreateTeamSchema>;
+
+export const UpdateTeamSchema = z
+  .object({
+    name: z.string().trim().min(1).max(80).optional(),
+    slug: z.string().trim().min(2).max(48).optional(),
+    color: FolderColorSchema,
+  })
+  .refine(
+    (data) =>
+      data.name !== undefined ||
+      data.slug !== undefined ||
+      data.color !== undefined,
+    { message: "At least one field must be provided" }
+  );
+export type UpdateTeamInput = z.infer<typeof UpdateTeamSchema>;
+
+export const UpdateTeamMemberSchema = z.object({
+  role: TeamRoleSchema,
+});
+export type UpdateTeamMemberInput = z.infer<typeof UpdateTeamMemberSchema>;
+
+export const CreateTeamInviteSchema = z.object({
+  role: TeamRoleSchema.default("editor"),
+  email: z.string().trim().email("Valid email address required").nullable().optional(),
+  maxUses: z.number().int().min(1).max(1000).nullable().optional(),
+  expiresInDays: z.number().int().min(1).max(365).nullable().optional(),
+});
+export type CreateTeamInviteInput = z.infer<typeof CreateTeamInviteSchema>;
+
+export const MoveArtifactToTeamSchema = z.object({
+  teamId: z.string().trim().min(1, "Target team is required"),
+  folderId: z.string().trim().min(1).nullable().optional(),
+  folderPath: z.string().trim().max(160).nullable().optional(),
+  visibility: ArtifactVisibilitySchema.optional(),
+});
+export type MoveArtifactToTeamInput = z.infer<typeof MoveArtifactToTeamSchema>;
+
 export const CreateFolderSchema = z.object({
   name: z.string().trim().min(1, "Folder name is required").max(80),
   parentId: z.string().trim().min(1).nullable().optional(),
+  teamId: z.string().trim().min(1).nullable().optional(),
   color: FolderColorSchema,
 });
 export type CreateFolderInput = z.infer<typeof CreateFolderSchema>;
@@ -135,16 +214,23 @@ export const UpdateFolderSchema = z
   });
 export type UpdateFolderInput = z.infer<typeof UpdateFolderSchema>;
 
-export const CreateArtifactSchema = z.object({
-  title: z.string().trim().min(1, "Title is required").max(200),
-  type: ArtifactTypeSchema,
-  visibility: ArtifactVisibilitySchema.default("public"),
-  content: z.string().min(1, "Content cannot be empty"),
-  folderId: z.string().trim().min(1).nullable().optional(),
-  folderPath: z.string().trim().max(160).nullable().optional(),
-  message: z.string().trim().max(500).nullable().optional(),
-});
-export type CreateArtifactInput = z.infer<typeof CreateArtifactSchema>;
+export const CreateArtifactSchema = z
+  .object({
+    title: z.string().trim().min(1, "Title is required").max(200),
+    type: ArtifactTypeSchema,
+    visibility: ArtifactVisibilitySchema.optional(),
+    content: z.string().min(1, "Content cannot be empty"),
+    teamId: z.string().trim().min(1).nullable().optional(),
+    folderId: z.string().trim().min(1).nullable().optional(),
+    folderPath: z.string().trim().max(160).nullable().optional(),
+    message: z.string().trim().max(500).nullable().optional(),
+  })
+  .transform((data) => ({
+    ...data,
+    visibility:
+      data.visibility ?? (data.teamId ? ("team" as const) : ("public" as const)),
+  }));
+export type CreateArtifactInput = z.input<typeof CreateArtifactSchema>;
 
 export const UpdateArtifactSchema = z
   .object({
@@ -221,6 +307,7 @@ export interface UserSummary {
 export interface FolderSummary {
   id: string;
   userId: string;
+  teamId?: string | null;
   parentId: string | null;
   name: string;
   slug: string;
@@ -233,9 +320,61 @@ export interface FolderSummary {
   updatedAt: number;
 }
 
+export interface TeamSummary {
+  id: string;
+  slug: string;
+  name: string;
+  color: string | null;
+  role: TeamRole;
+  memberCount: number;
+  artifactCount: number;
+  createdBy: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface TeamMemberSummary {
+  teamId: string;
+  userId: string;
+  email: string;
+  name: string | null;
+  image: string | null;
+  role: TeamRole;
+  joinedAt: number;
+}
+
+export interface TeamInviteSummary {
+  id: string;
+  teamId: string;
+  role: TeamRole;
+  email: string | null;
+  maxUses: number | null;
+  useCount: number;
+  expiresAt: number | null;
+  revokedAt: number | null;
+  createdBy: string;
+  createdAt: number;
+  inviteUrl?: string;
+}
+
+export interface TeamInvitePreview {
+  teamId: string;
+  teamSlug: string;
+  teamName: string;
+  teamColor: string | null;
+  role: TeamRole;
+  email: string | null;
+  expiresAt: number | null;
+  expired: boolean;
+  revoked: boolean;
+  exhausted: boolean;
+  alreadyMember?: boolean;
+}
+
 export interface ArtifactSummary {
   id: string;
   userId: string;
+  teamId?: string | null;
   title: string;
   type: ArtifactType;
   visibility: ArtifactVisibility;
@@ -246,7 +385,11 @@ export interface ArtifactSummary {
   updatedAt: number;
   url: string;
   isOwner?: boolean;
+  canComment?: boolean;
+  canEdit?: boolean;
+  canAdmin?: boolean;
   authorName?: string | null;
+  lastEditedBy?: string | null;
   snippet?: string | null;
   version?: number;
   lastEditSource?: EditSource;
