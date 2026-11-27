@@ -66,6 +66,7 @@ import {
   PlusIcon,
   SearchIcon,
   SunIcon,
+  TerminalIcon,
   TrashIcon,
   UploadIcon,
 } from "../components/Icons.js";
@@ -2342,26 +2343,39 @@ export function DashboardPage(props: DashboardPageProps) {
 
             {/* Actions */}
             <div class="pt-0.5 space-y-2">
-              <div class="grid grid-cols-2 gap-2.5">
+              <div class="grid grid-cols-3 gap-2">
                 <a
                   href={buildStandaloneArtifactUrl(item.id)}
-                  class="art-btn h-11 px-3 text-sm font-medium w-full"
+                  class="art-btn h-11 px-2 text-sm font-medium w-full"
                   onClick={(e) => {
                     e.preventDefault();
                     setMobileShareOpen(false);
                     navigate(buildStandaloneArtifactUrl(item.id));
                   }}
                 >
-                  <ExternalLinkIcon class="w-4 h-4" />
+                  <ExternalLinkIcon class="w-4 h-4 shrink-0" />
                   <span>Open</span>
                 </a>
                 <button
                   type="button"
-                  class="art-btn h-11 px-3 text-sm font-medium w-full"
+                  class="art-btn h-11 px-2 text-sm font-medium w-full"
                   onClick={() => void handleOpenEdit(item)}
                 >
-                  <EditIcon class="w-4 h-4" />
+                  <EditIcon class="w-4 h-4 shrink-0" />
                   <span>{isEditingMarkdown() ? "Preview" : "Edit"}</span>
+                </button>
+                <button
+                  type="button"
+                  class="art-btn h-11 px-2 text-sm font-medium w-full"
+                  onClick={() => {
+                    setMobileShareOpen(false);
+                    void handleViewModeChange(
+                      viewMode() === "source" ? "preview" : "source"
+                    );
+                  }}
+                >
+                  <TerminalIcon class="w-4 h-4 shrink-0" />
+                  <span>{viewMode() === "source" ? "Preview" : "Source"}</span>
                 </button>
               </div>
 
@@ -3030,7 +3044,7 @@ export function DashboardPage(props: DashboardPageProps) {
                 >
                   {(summary) => (
                     <div class="flex-1 min-h-0 flex flex-col bg-[var(--surface)] relative">
-                      {/* Single Slim Mobile Reader Bar: ← Back + Preview/Edit/Source + Copy + Info */}
+                      {/* Single Slim Mobile Reader Bar: ← Back + (Done if editing/source) + Copy + Info */}
                       <div class="shrink-0 h-11 px-2.5 border-b border-[var(--border)] bg-[var(--surface)] flex items-center justify-between gap-2">
                         <button
                           type="button"
@@ -3044,43 +3058,21 @@ export function DashboardPage(props: DashboardPageProps) {
                           }}
                         >
                           <ArrowLeftIcon class="w-4 h-4 shrink-0" />
-                          <span class="truncate max-w-[5.5rem]">
+                          <span class="truncate max-w-[10rem]">
                             {activeListTitle()}
                           </span>
                         </button>
 
                         <div class="flex items-center gap-1.5 shrink-0">
-                          <SegmentedControl
-                            class="art-segmented"
-                            value={viewMode()}
-                            onValueChange={(val) => {
-                              if (val === "preview" || val === "edit" || val === "source") {
-                                void handleViewModeChange(val);
-                              }
-                            }}
-                          >
-                            <SegmentedControlIndicator class="art-segmented-indicator" />
-                            <SegmentedControlItem
-                              value="preview"
-                              class="art-segmented-item px-2 h-7 text-xs"
+                          <Show when={viewMode() !== "preview"}>
+                            <button
+                              type="button"
+                              class="art-btn art-btn-sm h-8 px-2.5 text-xs shrink-0"
+                              onClick={() => void handleViewModeChange("preview")}
                             >
-                              Preview
-                            </SegmentedControlItem>
-                            <Show when={summary().type === "markdown"}>
-                              <SegmentedControlItem
-                                value="edit"
-                                class="art-segmented-item px-2 h-7 text-xs"
-                              >
-                                Edit
-                              </SegmentedControlItem>
-                            </Show>
-                            <SegmentedControlItem
-                              value="source"
-                              class="art-segmented-item px-2 h-7 text-xs"
-                            >
-                              Source
-                            </SegmentedControlItem>
-                          </SegmentedControl>
+                              {viewMode() === "edit" ? "Done" : "Preview"}
+                            </button>
+                          </Show>
 
                           <button
                             type="button"
