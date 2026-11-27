@@ -2989,17 +2989,13 @@ export function DashboardPage(props: DashboardPageProps) {
                   when={mobilePane() === "preview" && selectedSummary()}
                   fallback={
                     <>
-                      {/* Horizontal Top Switcher for Folders / Artifacts / Preview */}
+                      {/* Horizontal Top Switcher for Folders / Artifacts */}
                       <div class="shrink-0 px-3 py-2 border-b border-[var(--border)] bg-[var(--bg-subtle)]">
                         <SegmentedControl
                           class="art-segmented w-full"
                           value={mobilePane()}
                           onValueChange={(val) => {
-                            if (
-                              val === "folders" ||
-                              val === "list" ||
-                              val === "preview"
-                            ) {
+                            if (val === "folders" || val === "list") {
                               setMobilePane(val);
                             }
                           }}
@@ -3016,13 +3012,6 @@ export function DashboardPage(props: DashboardPageProps) {
                             class="art-segmented-item flex-1"
                           >
                             Artifacts ({filteredArtifacts().length})
-                          </SegmentedControlItem>
-                          <SegmentedControlItem
-                            value="preview"
-                            class="art-segmented-item flex-1"
-                            disabled={!selectedSummary() && !draftDoc()}
-                          >
-                            Preview
                           </SegmentedControlItem>
                         </SegmentedControl>
                       </div>
