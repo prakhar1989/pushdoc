@@ -71,6 +71,11 @@ export function matchInviteRoute(pathname: string): string | null {
   return match ? match[1] : null;
 }
 
+export function matchTeamRoute(pathname: string): string | null {
+  const match = pathname.match(/^\/t\/([a-z0-9-]+)\/?$/i);
+  return match ? match[1].toLowerCase() : null;
+}
+
 export function isStandaloneView(search: string): boolean {
   const params = new URLSearchParams(search);
   return params.get("view") === "standalone";
@@ -93,12 +98,12 @@ export function buildWorkspaceUrl(options: {
     return buildArtifactUrl(options.docId);
   }
   const params = new URLSearchParams();
-  if (options.teamSlug) {
-    params.set("team", options.teamSlug);
-  }
   if (options.folderPath) {
     params.set("folder", options.folderPath);
   }
   const qs = params.toString();
-  return qs ? `/?${qs}` : "/";
+  const basePath = options.teamSlug
+    ? `/t/${encodeURIComponent(options.teamSlug)}`
+    : "/";
+  return qs ? `${basePath}?${qs}` : basePath;
 }

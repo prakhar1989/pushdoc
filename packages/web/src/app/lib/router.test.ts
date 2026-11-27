@@ -5,6 +5,7 @@ import {
   buildWorkspaceUrl,
   isStandaloneView,
   matchArtifactRoute,
+  matchTeamRoute,
 } from "./router.js";
 
 describe("router helpers", () => {
@@ -18,6 +19,15 @@ describe("router helpers", () => {
     expect(matchArtifactRoute("/cli-auth")).toBeNull();
   });
 
+  it("matches /t/:slug team workspace paths", () => {
+    expect(matchTeamRoute("/t/devapoju")).toBe("devapoju");
+    expect(matchTeamRoute("/t/acme-eng/")).toBe("acme-eng");
+    expect(matchTeamRoute("/t/Acme-Eng")).toBe("acme-eng");
+    expect(matchTeamRoute("/")).toBeNull();
+    expect(matchTeamRoute("/t/")).toBeNull();
+    expect(matchTeamRoute("/t/a/b")).toBeNull();
+  });
+
   it("detects standalone viewer query flag", () => {
     expect(isStandaloneView("?view=standalone")).toBe(true);
     expect(isStandaloneView("?foo=1&view=standalone")).toBe(true);
@@ -25,7 +35,7 @@ describe("router helpers", () => {
     expect(isStandaloneView("?view=preview")).toBe(false);
   });
 
-  it("builds clean slash-based URLs for browsing mode and standalone viewer", () => {
+  it("builds clean slash-based URLs for browsing mode, teams, and standalone viewer", () => {
     expect(buildArtifactUrl("L8WKfC3kcHWC")).toBe("/a/L8WKfC3kcHWC");
     expect(buildStandaloneArtifactUrl("L8WKfC3kcHWC")).toBe(
       "/a/L8WKfC3kcHWC?view=standalone"
@@ -34,6 +44,7 @@ describe("router helpers", () => {
       buildWorkspaceUrl({
         docId: "L8WKfC3kcHWC",
         folderPath: "project/specs",
+        teamSlug: "devapoju",
       })
     ).toBe("/a/L8WKfC3kcHWC");
     expect(
@@ -42,6 +53,17 @@ describe("router helpers", () => {
         folderPath: "project/specs",
       })
     ).toBe("/?folder=project%2Fspecs");
+    expect(
+      buildWorkspaceUrl({
+        teamSlug: "devapoju",
+      })
+    ).toBe("/t/devapoju");
+    expect(
+      buildWorkspaceUrl({
+        teamSlug: "devapoju",
+        folderPath: "payments/rfcs",
+      })
+    ).toBe("/t/devapoju?folder=payments%2Frfcs");
     expect(buildWorkspaceUrl({})).toBe("/");
   });
 });

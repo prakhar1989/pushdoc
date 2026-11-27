@@ -124,6 +124,7 @@ import {
   buildStandaloneArtifactUrl,
   buildWorkspaceUrl,
   matchArtifactRoute,
+  matchTeamRoute,
   navigate,
   onPopState,
 } from "../lib/router.js";
@@ -194,11 +195,12 @@ function readInitialQuery() {
   }
   const params = new URLSearchParams(window.location.search);
   const pathDoc = matchArtifactRoute(window.location.pathname);
+  const pathTeam = matchTeamRoute(window.location.pathname);
   return {
     folder: params.get("folder") ?? "",
     doc: pathDoc ?? params.get("doc") ?? "",
     layout: params.get("layout") ?? readStoredLayout(),
-    team: params.get("team") ?? "",
+    team: pathTeam ?? params.get("team") ?? "",
   };
 }
 
@@ -672,6 +674,7 @@ export function DashboardPage(props: DashboardPageProps) {
 
   function switchWorkspace(nextTeamSlug: string | null) {
     setWorkspaceMenuOpen(false);
+    nextUrlNavMode = "push";
     setActiveTeamSlug(nextTeamSlug);
     setSearch("");
     setSearchResults(null);
@@ -681,7 +684,7 @@ export function DashboardPage(props: DashboardPageProps) {
     setSelectedDetail(null);
     setDocUrlSynced(false);
     navigate(buildWorkspaceUrl({ teamSlug: nextTeamSlug }), {
-      replace: true,
+      replace: false,
       scrollToTop: false,
     });
     void loadWorkspace(nextTeamSlug, { skipTeams: true });
@@ -707,9 +710,11 @@ export function DashboardPage(props: DashboardPageProps) {
 
     const stopPopState = onPopState((loc) => {
       const docFromPath = matchArtifactRoute(loc.pathname);
+      const teamFromPath = matchTeamRoute(loc.pathname);
       const params = new URLSearchParams(loc.search);
       const docFromQuery = params.get("doc");
       const nextDocId = docFromPath ?? docFromQuery;
+      const nextTeamSlug = teamFromPath ?? params.get("team") ?? null;
 
       nextUrlNavMode = "replace";
       setDraftDoc(null);
@@ -731,6 +736,20 @@ export function DashboardPage(props: DashboardPageProps) {
       }
 
       setDocUrlSynced(false);
+      if (nextTeamSlug !== activeTeamSlug()) {
+        setActiveTeamSlug(nextTeamSlug);
+        setSearch("");
+        setSearchResults(null);
+        setSelection({ kind: "all" });
+        setSelectedId(null);
+        setSelectedDetail(null);
+        void loadWorkspace(nextTeamSlug, { skipTeams: true });
+        if (isMobile()) {
+          setMobilePane("list");
+        }
+        return;
+      }
+
       const folderParam = params.get("folder");
       if (folderParam) {
         const match = folders().find(
@@ -1000,17 +1019,18 @@ export function DashboardPage(props: DashboardPageProps) {
     }
   );
 
-  // Sync the browser URL to clean slash-based /a/:id paths when explicitly browsing docs
+  // Sync the browser URL to clean slash-based /a/:id or /t/:slug paths
   createEffect(
     () => ({
       docId: selectedId(),
       synced: docUrlSynced(),
       folderPath: selectedFolder()?.path ?? null,
+      teamSlug: activeTeamSlug(),
       mobile: isMobile(),
       pane: mobilePane(),
       isDraft: Boolean(draftDoc()),
     }),
-    ({ docId, synced, folderPath, mobile, pane, isDraft }) => {
+    ({ docId, synced, folderPath, teamSlug, mobile, pane, isDraft }) => {
       if (typeof window === "undefined") return;
       const showDocInUrl =
         !isDraft && synced && (mobile ? pane === "preview" : true);
@@ -1021,6 +1041,7 @@ export function DashboardPage(props: DashboardPageProps) {
       const nextUrl = buildWorkspaceUrl({
         docId: targetDocId,
         folderPath: targetDocId ? null : folderPath,
+        teamSlug: targetDocId ? null : teamSlug,
       });
       const mode = nextUrlNavMode;
       nextUrlNavMode = "replace";
@@ -1030,6 +1051,26 @@ export function DashboardPage(props: DashboardPageProps) {
           scrollToTop: false,
         });
       }
+    }
+  );
+
+  // If a team doc is opened directly via /a/:id (e.g. page refresh or shared link),
+  // automatically align the sidebar workspace to that doc's team.
+  createEffect(
+    () => ({
+      detailTeamId: selectedDetail()?.teamId ?? null,
+      teamList: teams(),
+      currentSlug: activeTeamSlug(),
+    }),
+    ({ detailTeamId, teamList, currentSlug }) => {
+      if (!detailTeamId || teamList.length === 0) return;
+      const targetTeam = teamList.find((t) => t.id === detailTeamId);
+      if (!targetTeam) return;
+      if (currentSlug === targetTeam.slug || currentSlug === targetTeam.id) {
+        return;
+      }
+      setActiveTeamSlug(targetTeam.slug);
+      void loadWorkspace(targetTeam.slug, { skipTeams: true });
     }
   );
 
@@ -1678,9 +1719,13 @@ export function DashboardPage(props: DashboardPageProps) {
       sashayHandle?.fit(DEFAULT_SPLIT);
     }
     if (typeof document !== "undefined") {
-      document.title = "Pushdoc";
+      document.title = activeTeam()?.name
+        ? `${activeTeam()!.name} — Pushdoc`
+        : "Pushdoc";
     }
-    navigate("/", { scrollToTop: false });
+    navigate(buildWorkspaceUrl({ teamSlug: activeTeamSlug() }), {
+      scrollToTop: false,
+    });
     queueMicrotask(() => {
       suppressLayoutUrl = false;
     });
