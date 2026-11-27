@@ -12,7 +12,7 @@ import {
   renderSanitizedMarkdown,
   type OutlineHeading,
 } from "../lib/markdown.js";
-import { MessageSquareIcon } from "./Icons.js";
+import { CloseIcon, MessageSquareIcon } from "./Icons.js";
 
 export interface CommentHighlightItem {
   id: string;
@@ -39,6 +39,7 @@ interface SelectionPillState {
   heading: string | null;
   top: number;
   left: number;
+  docked: boolean;
 }
 
 export function MarkdownRenderer(props: MarkdownRendererProps) {
@@ -166,6 +167,10 @@ export function MarkdownRenderer(props: MarkdownRendererProps) {
         return;
       }
 
+      const docked =
+        window.matchMedia("(pointer: coarse)").matches ||
+        window.innerWidth < 768;
+
       const host = wrapperRef.getBoundingClientRect();
       const midX = rect.left + rect.width / 2 - host.left;
       const clampedLeft = Math.max(
@@ -178,7 +183,7 @@ export function MarkdownRenderer(props: MarkdownRendererProps) {
         : Math.max(0, rect.top - host.top - 38);
 
       const heading = findNearestPrecedingHeading(range.startContainer, el);
-      setSelectionPill({ quote, heading, top, left: clampedLeft });
+      setSelectionPill({ quote, heading, top, left: clampedLeft, docked });
     };
 
     const onPointerOrKeyEnd = () => {
@@ -207,12 +212,14 @@ export function MarkdownRenderer(props: MarkdownRendererProps) {
     };
 
     document.addEventListener("mouseup", onPointerOrKeyEnd);
+    document.addEventListener("touchend", onPointerOrKeyEnd);
     document.addEventListener("keyup", onPointerOrKeyEnd);
     document.addEventListener("selectionchange", onSelectionChange);
 
       return () => {
         clearTimer();
         document.removeEventListener("mouseup", onPointerOrKeyEnd);
+        document.removeEventListener("touchend", onPointerOrKeyEnd);
         document.removeEventListener("keyup", onPointerOrKeyEnd);
         document.removeEventListener("selectionchange", onSelectionChange);
       };
@@ -259,29 +266,80 @@ export function MarkdownRenderer(props: MarkdownRendererProps) {
       />
 
       <Show when={props.onSelectQuote ? selectionPill() : null}>
-        {(pill) => (
-          <button
-            type="button"
-            class="art-selection-comment-pill"
-            style={{
-              top: `${pill().top}px`,
-              left: `${pill().left}px`,
-            }}
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={() => {
-              const current = pill();
-              setSelectionPill(null);
-              window.getSelection()?.removeAllRanges();
-              props.onSelectQuote?.({
-                quote: current.quote,
-                heading: current.heading,
-              });
-            }}
-          >
-            <MessageSquareIcon class="w-3.5 h-3.5 text-[var(--amber)]" />
-            <span>Comment</span>
-          </button>
-        )}
+        {(pill) =>
+          pill().docked ? (
+            <div
+              class="art-selection-comment-bar"
+              role="region"
+              aria-label="Comment on selected text"
+            >
+              <div class="min-w-0 flex-1 flex items-center gap-2">
+                <span
+                  class="w-1 h-4 rounded-full bg-[var(--amber)] shrink-0"
+                  aria-hidden="true"
+                />
+                <span class="text-[12px] text-[var(--text-secondary)] truncate">
+                  “{pill().quote}”
+                </span>
+              </div>
+              <div class="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  class="p-1.5 rounded-full text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--bg-subtle)] bg-transparent border-0 cursor-pointer"
+                  aria-label="Dismiss selection"
+                  onPointerDown={(e) => e.preventDefault()}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => {
+                    setSelectionPill(null);
+                    window.getSelection()?.removeAllRanges();
+                  }}
+                >
+                  <CloseIcon class="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  class="art-selection-comment-bar-btn"
+                  onPointerDown={(e) => e.preventDefault()}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => {
+                    const current = pill();
+                    setSelectionPill(null);
+                    window.getSelection()?.removeAllRanges();
+                    props.onSelectQuote?.({
+                      quote: current.quote,
+                      heading: current.heading,
+                    });
+                  }}
+                >
+                  <MessageSquareIcon class="w-3.5 h-3.5 text-[var(--amber)]" />
+                  <span>Comment</span>
+                </button>
+              </div>
+            </div>
+          ) : (
+            <button
+              type="button"
+              class="art-selection-comment-pill"
+              style={{
+                top: `${pill().top}px`,
+                left: `${pill().left}px`,
+              }}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => {
+                const current = pill();
+                setSelectionPill(null);
+                window.getSelection()?.removeAllRanges();
+                props.onSelectQuote?.({
+                  quote: current.quote,
+                  heading: current.heading,
+                });
+              }}
+            >
+              <MessageSquareIcon class="w-3.5 h-3.5 text-[var(--amber)]" />
+              <span>Comment</span>
+            </button>
+          )
+        }
       </Show>
     </div>
   );
