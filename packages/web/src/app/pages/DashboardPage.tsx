@@ -2348,7 +2348,6 @@ export function DashboardPage(props: DashboardPageProps) {
                         <div class="mt-1.5 flex items-center justify-between gap-2 text-[11px]">
                           <div class="min-w-0 flex-1 flex items-center gap-1.5 overflow-hidden">
                             <span class="shrink-0 font-mono text-[10px] px-1.5 py-0.5 rounded bg-[var(--bg-subtle)] text-[var(--text-muted)] border border-[var(--border)]/70">
-                              v{item.version ?? 1} ·{" "}
                               {formatSourceLabel(item.lastEditSource)}
                             </span>
                             <Show when={showFolderPath()}>
