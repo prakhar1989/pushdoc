@@ -1,0 +1,765 @@
+import { createServer, type IncomingMessage, type Server } from "node:http";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  afterAll,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
+import {
+  ApiError,
+  BOOLEAN_FLAGS,
+  formatVersionConflictMessage,
+  isVersionConflictError,
+  parseFlags,
+  parseOptionalStringFlag,
+  parsePositiveInt,
+  runCli,
+} from "./cli.js";
+
+interface RecordedRequest {
+  method: string;
+  url: string;
+  pathname: string;
+  searchParams: URLSearchParams;
+  authorization?: string;
+  body: unknown;
+}
+
+type RouteHandler = (req: RecordedRequest) => {
+  status: number;
+  body: unknown;
+};
+
+let server: Server;
+let baseUrl: string;
+let tmpDir: string;
+let sampleMdPath: string;
+let configDir: string;
+let recordedRequests: RecordedRequest[] = [];
+let currentHandler: RouteHandler = () => ({ status: 200, body: {} });
+
+const savedEnv: Record<string, string | undefined> = {};
+const ENV_KEYS = [
+  "PUSHDOC_URL",
+  "PUSHDOC_TOKEN",
+  "ARTIFACTS_URL",
+  "ARTIFACTS_TOKEN",
+  "XDG_CONFIG_HOME",
+] as const;
+
+async function readBody(req: IncomingMessage): Promise<unknown> {
+  const chunks: Buffer[] = [];
+  for await (const chunk of req) {
+    chunks.push(typeof chunk === "string" ? Buffer.from(chunk) : chunk);
+  }
+  const text = Buffer.concat(chunks).toString("utf8");
+  if (!text) return undefined;
+  try {
+    return JSON.parse(text);
+  } catch {
+    return text;
+  }
+}
+
+async function invokeCli(argv: string[]) {
+  const stdoutLines: string[] = [];
+  const stderrLines: string[] = [];
+  const logSpy = vi
+    .spyOn(console, "log")
+    .mockImplementation((...args: unknown[]) => {
+      stdoutLines.push(args.map((a) => String(a)).join(" "));
+    });
+  const errSpy = vi
+    .spyOn(console, "error")
+    .mockImplementation((...args: unknown[]) => {
+      stderrLines.push(args.map((a) => String(a)).join(" "));
+    });
+  try {
+    const exitCode = await runCli(argv);
+    return {
+      exitCode,
+      stdout: stdoutLines.join("\n"),
+      stderr: stderrLines.join("\n"),
+    };
+  } finally {
+    logSpy.mockRestore();
+    errSpy.mockRestore();
+  }
+}
+
+beforeAll(async () => {
+  for (const key of ENV_KEYS) {
+    savedEnv[key] = process.env[key];
+  }
+
+  tmpDir = await mkdtemp(join(tmpdir(), "pushdoc-cli-test-"));
+  configDir = join(tmpDir, "xdg");
+  sampleMdPath = join(tmpDir, "spec.md");
+  await writeFile(sampleMdPath, "# Architecture Spec\n\nInitial content.\n", "utf8");
+
+  server = createServer(async (req, res) => {
+    const urlObj = new URL(req.url || "/", "http://127.0.0.1");
+    const body = await readBody(req);
+    const recorded: RecordedRequest = {
+      method: req.method || "GET",
+      url: req.url || "/",
+      pathname: urlObj.pathname,
+      searchParams: urlObj.searchParams,
+      authorization: req.headers.authorization,
+      body,
+    };
+    recordedRequests.push(recorded);
+
+    const outcome = currentHandler(recorded);
+    res.writeHead(outcome.status, { "Content-Type": "application/json" });
+    res.end(JSON.stringify(outcome.body));
+  });
+
+  await new Promise<void>((resolveReady) => {
+    server.listen(0, "127.0.0.1", () => resolveReady());
+  });
+  const addr = server.address();
+  if (!addr || typeof addr === "string") {
+    throw new Error("Failed to bind local mock server");
+  }
+  baseUrl = `http://127.0.0.1:${addr.port}`;
+});
+
+beforeEach(() => {
+  recordedRequests = [];
+  currentHandler = () => ({ status: 200, body: {} });
+  process.env.PUSHDOC_URL = baseUrl;
+  process.env.PUSHDOC_TOKEN = "tok_test_123";
+  delete process.env.ARTIFACTS_URL;
+  delete process.env.ARTIFACTS_TOKEN;
+  process.env.XDG_CONFIG_HOME = configDir;
+});
+
+afterAll(async () => {
+  await new Promise<void>((resolveClose) => server.close(() => resolveClose()));
+  await rm(tmpDir, { recursive: true, force: true });
+  for (const key of ENV_KEYS) {
+    if (savedEnv[key] === undefined) {
+      delete process.env[key];
+    } else {
+      process.env[key] = savedEnv[key];
+    }
+  }
+});
+
+describe("CLI unit helpers", () => {
+  it("does not execute main or set exitCode on import", () => {
+    expect(process.exitCode).toBeUndefined();
+    expect(BOOLEAN_FLAGS.has("open")).toBe(true);
+    expect(BOOLEAN_FLAGS.has("resolved")).toBe(true);
+    expect(BOOLEAN_FLAGS.has("all")).toBe(true);
+    expect(BOOLEAN_FLAGS.has("resolve")).toBe(true);
+  });
+
+  it("parses boolean flags without consuming following positionals and handles --flag=value", () => {
+    const r1 = parseFlags(["--open", "art123"]);
+    expect(r1.flags.open).toBe(true);
+    expect(r1.positionals).toEqual(["art123"]);
+
+    const r2 = parseFlags(["--resolve", "art1", "cmt1", "Fixed"]);
+    expect(r2.flags.resolve).toBe(true);
+    expect(r2.positionals).toEqual(["art1", "cmt1", "Fixed"]);
+
+    const r3 = parseFlags(["--expected-version=3", "--message=hi there", "--open=false", "--json=1"]);
+    expect(r3.flags["expected-version"]).toBe("3");
+    expect(r3.flags.message).toBe("hi there");
+    expect(r3.flags.open).toBe(false);
+    expect(r3.flags.json).toBe(true);
+
+    expect(() => parseFlags(["--open=bogus"])).toThrow(/boolean flag/);
+
+    // Negative numbers remain flag values rather than leaking into positionals
+    const r4 = parseFlags(["--expected-version", "-1", "spec.md"]);
+    expect(r4.flags["expected-version"]).toBe("-1");
+    expect(r4.positionals).toEqual(["spec.md"]);
+
+    // `--` stops flag parsing so bodies starting with `--` work as positionals
+    const r5 = parseFlags(["art1", "--", "--not-a-flag"]);
+    expect(r5.positionals).toEqual(["art1", "--not-a-flag"]);
+    expect(r5.flags).toEqual({});
+  });
+
+  it("validates positive integers strictly", () => {
+    expect(parsePositiveInt("1", "--expected-version")).toBe(1);
+    expect(parsePositiveInt("42", "--expected-version")).toBe(42);
+    expect(parsePositiveInt(" 7 ", "<version>")).toBe(7);
+
+    for (const bad of [
+      "0",
+      "-1",
+      "1.5",
+      "01",
+      "abc",
+      "",
+      "   ",
+      "1e3",
+      "99999999999999999999",
+      true,
+      undefined,
+    ]) {
+      expect(() => parsePositiveInt(bad, "--expected-version")).toThrow(
+        /positive integer/
+      );
+    }
+  });
+
+  it("validates optional string flags strictly", () => {
+    expect(parseOptionalStringFlag(undefined, "--message", 500)).toBeUndefined();
+    expect(parseOptionalStringFlag("  hello  ", "--message", 500)).toBe("hello");
+    expect(() => parseOptionalStringFlag(true, "--message", 500)).toThrow(
+      /requires a value/
+    );
+    expect(() => parseOptionalStringFlag("   ", "--message", 500)).toThrow(
+      /cannot be empty/
+    );
+    expect(() => parseOptionalStringFlag("abcdef", "--message", 5)).toThrow(
+      /cannot exceed 5/
+    );
+  });
+
+  it("formats 409 VERSION_CONFLICT errors cleanly", () => {
+    const err = new ApiError(
+      409,
+      "Version conflict: expected v2, but current version is v3",
+      "VERSION_CONFLICT",
+      {
+        error: "Version conflict: expected v2, but current version is v3",
+        code: "VERSION_CONFLICT",
+        currentVersion: 3,
+        latestTitle: "Spec",
+        latestContent: "# Latest",
+        latestUpdatedAt: Date.now() - 30_000,
+        latestSource: "web",
+      }
+    );
+    expect(isVersionConflictError(err)).toBe(true);
+    const formatted = formatVersionConflictMessage(err, "art123");
+    expect(formatted).toContain("Version conflict");
+    expect(formatted).toContain("current: v3");
+    expect(formatted).toContain("source: web");
+    expect(formatted).toContain("pushdoc history art123");
+    expect(formatted).toContain("--expected-version 3");
+  });
+});
+
+describe("CLI integration commands", () => {
+  it("supports push create with --message and update with --expected-version & --message", async () => {
+    currentHandler = (req) => ({
+      status: req.method === "POST" ? 201 : 200,
+      body: {
+        id: "art123456789",
+        userId: "user_1",
+        title: "Spec",
+        type: "markdown",
+        visibility: "public",
+        folderId: null,
+        folderPath: null,
+        sizeBytes: 36,
+        version: req.method === "POST" ? 1 : 3,
+        lastEditSource: "cli",
+        openCommentCount: 0,
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+        url: "https://pushdoc.dev/a/art123456789",
+        isOwner: true,
+        authorName: "Dev",
+      },
+    });
+
+    const createRes = await invokeCli([
+      "push",
+      sampleMdPath,
+      "--title",
+      "Spec",
+      "--message",
+      "Initial draft",
+      "--json",
+    ]);
+    expect(createRes.exitCode).toBe(0);
+    expect(recordedRequests).toHaveLength(1);
+    expect(recordedRequests[0].method).toBe("POST");
+    expect(recordedRequests[0].pathname).toBe("/api/artifacts");
+    expect(recordedRequests[0].authorization).toBe("Bearer tok_test_123");
+    expect(recordedRequests[0].body).toMatchObject({
+      title: "Spec",
+      type: "markdown",
+      visibility: "public",
+      message: "Initial draft",
+    });
+    expect(JSON.parse(createRes.stdout).version).toBe(1);
+
+    const updateRes = await invokeCli([
+      "push",
+      sampleMdPath,
+      "--id",
+      "art123456789",
+      "--expected-version",
+      "2",
+      "--message",
+      "Refine API",
+    ]);
+    expect(updateRes.exitCode).toBe(0);
+    expect(updateRes.stdout.trim()).toBe("https://pushdoc.dev/a/art123456789");
+    expect(recordedRequests).toHaveLength(2);
+    expect(recordedRequests[1].method).toBe("PUT");
+    expect(recordedRequests[1].pathname).toBe("/api/artifacts/art123456789");
+    expect(recordedRequests[1].body).toMatchObject({
+      expectedVersion: 2,
+      message: "Refine API",
+      type: "markdown",
+    });
+  });
+
+  it("rejects invalid push flags locally with zero HTTP requests", async () => {
+    const cases: string[][] = [
+      ["push", sampleMdPath, "--expected-version", "2"],
+      ["push", sampleMdPath, "--id", "art1", "--expected-version", "0"],
+      ["push", sampleMdPath, "--id", "art1", "--expected-version", "-1"],
+      ["push", sampleMdPath, "--id", "art1", "--expected-version", "1.5"],
+      ["push", sampleMdPath, "--id", "art1", "--expected-version", "abc"],
+      ["push", sampleMdPath, "--id", "art1", "--expected-version"],
+      ["push", sampleMdPath, "--message", ""],
+      ["push", sampleMdPath, "--message"],
+    ];
+
+    for (const argv of cases) {
+      const res = await invokeCli(argv);
+      expect(res.exitCode, `Expected failure for ${argv.join(" ")}`).toBe(1);
+      expect(res.stdout).toBe("");
+      expect(res.stderr).toContain("Error:");
+    }
+    expect(recordedRequests).toHaveLength(0);
+  });
+
+  it("handles 409 VERSION_CONFLICT crisply in both human and --json modes", async () => {
+    const conflictPayload = {
+      error: "Version conflict: expected v2, but current version is v5",
+      code: "VERSION_CONFLICT",
+      currentVersion: 5,
+      latestTitle: "Architecture Spec",
+      latestContent: "# Remote v5 content",
+      latestUpdatedAt: Date.now() - 60_000,
+      latestSource: "web",
+    };
+    currentHandler = () => ({ status: 409, body: conflictPayload });
+
+    // Human mode
+    const humanRes = await invokeCli([
+      "push",
+      sampleMdPath,
+      "--id",
+      "art123",
+      "--expected-version",
+      "2",
+    ]);
+    expect(humanRes.exitCode).toBe(1);
+    expect(humanRes.stdout).toBe("");
+    expect(humanRes.stderr).toContain("Version conflict");
+    expect(humanRes.stderr).toContain("v5");
+    expect(humanRes.stderr).toContain("web");
+    expect(humanRes.stderr).toContain("pushdoc history art123");
+    expect(humanRes.stderr).toContain("--expected-version 5");
+
+    // JSON mode: clean stdout, structured JSON on stderr
+    const jsonRes = await invokeCli([
+      "push",
+      sampleMdPath,
+      "--id",
+      "art123",
+      "--expected-version",
+      "2",
+      "--json",
+    ]);
+    expect(jsonRes.exitCode).toBe(1);
+    expect(jsonRes.stdout).toBe("");
+    const parsedErr = JSON.parse(jsonRes.stderr) as Record<string, unknown>;
+    expect(parsedErr).toMatchObject({
+      status: 409,
+      code: "VERSION_CONFLICT",
+      currentVersion: 5,
+      latestSource: "web",
+      latestTitle: "Architecture Spec",
+      latestContent: "# Remote v5 content",
+    });
+  });
+
+  it("runs history command in text and --json modes", async () => {
+    const now = Date.now();
+    currentHandler = () => ({
+      status: 200,
+      body: {
+        currentVersion: 2,
+        revisions: [
+          {
+            id: "rev_2",
+            artifactId: "art123",
+            version: 2,
+            title: "Spec v2",
+            sizeBytes: 512,
+            authorId: "user_1",
+            authorName: "Dev",
+            source: "cli",
+            message: "Tighten SLA",
+            createdAt: now - 5_000,
+          },
+          {
+            id: "rev_1",
+            artifactId: "art123",
+            version: 1,
+            title: "Spec v1",
+            sizeBytes: 256,
+            authorId: "user_1",
+            authorName: "Dev",
+            source: "web",
+            message: null,
+            createdAt: now - 120_000,
+          },
+        ],
+      },
+    });
+
+    const textRes = await invokeCli(["history", "art123"]);
+    expect(textRes.exitCode).toBe(0);
+    expect(recordedRequests[0].method).toBe("GET");
+    expect(recordedRequests[0].pathname).toBe("/api/artifacts/art123/revisions");
+    expect(recordedRequests[0].authorization).toBe("Bearer tok_test_123");
+    expect(textRes.stdout).toContain("v2");
+    expect(textRes.stdout).toContain("[CLI]");
+    expect(textRes.stdout).toContain("Tighten SLA");
+    expect(textRes.stdout).toContain("(current)");
+    expect(textRes.stdout).toContain("v1");
+    expect(textRes.stdout).toContain("[WEB]");
+
+    const jsonRes = await invokeCli(["history", "art123", "--json"]);
+    expect(jsonRes.exitCode).toBe(0);
+    const parsed = JSON.parse(jsonRes.stdout);
+    expect(parsed.currentVersion).toBe(2);
+    expect(parsed.revisions).toHaveLength(2);
+
+    const missingId = await invokeCli(["history"]);
+    expect(missingId.exitCode).toBe(1);
+    expect(recordedRequests).toHaveLength(2);
+  });
+
+  it("runs restore command with and without --message and validates version", async () => {
+    currentHandler = () => ({
+      status: 200,
+      body: {
+        id: "art123",
+        userId: "user_1",
+        title: "Spec",
+        type: "markdown",
+        visibility: "public",
+        folderId: null,
+        folderPath: null,
+        sizeBytes: 256,
+        version: 4,
+        lastEditSource: "cli",
+        openCommentCount: 0,
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+        url: "https://pushdoc.dev/a/art123",
+        rawUrl: "https://view.pushdoc.dev/raw/art123",
+        isOwner: true,
+        authorName: "Dev",
+      },
+    });
+
+    const plainRes = await invokeCli(["restore", "art123", "2"]);
+    expect(plainRes.exitCode).toBe(0);
+    expect(recordedRequests[0].method).toBe("POST");
+    expect(recordedRequests[0].pathname).toBe("/api/artifacts/art123/revisions/2/restore");
+    expect(recordedRequests[0].body).toBeUndefined();
+    expect(plainRes.stdout).toContain("Restored art123 from v2 as v4");
+    expect(plainRes.stdout).toContain("https://pushdoc.dev/a/art123");
+
+    const msgRes = await invokeCli([
+      "restore",
+      "art123",
+      "2",
+      "--message",
+      "Rollback bad edit",
+      "--json",
+    ]);
+    expect(msgRes.exitCode).toBe(0);
+    expect(recordedRequests[1].body).toEqual({ message: "Rollback bad edit" });
+    expect(JSON.parse(msgRes.stdout).version).toBe(4);
+
+    for (const badVer of ["0", "-2", "1.5", "abc", "v2"]) {
+      const bad = await invokeCli(["restore", "art123", badVer]);
+      expect(bad.exitCode).toBe(1);
+    }
+    expect(recordedRequests).toHaveLength(2);
+  });
+
+  it("runs comments command with filter flags, flag ordering, and mutual exclusion checks", async () => {
+    const now = Date.now();
+    currentHandler = () => ({
+      status: 200,
+      body: {
+        openCount: 1,
+        resolvedCount: 1,
+        comments: [
+          {
+            id: "cmt_1",
+            artifactId: "art123",
+            parentId: null,
+            revisionVersion: 2,
+            authorId: "user_1",
+            authorName: "Dev",
+            source: "web",
+            anchorHeading: "Auth",
+            anchorQuote: "rate limit",
+            body: "Please clarify burst limit.",
+            status: "open",
+            resolvedBy: null,
+            resolvedAt: null,
+            createdAt: now - 10_000,
+            updatedAt: now - 10_000,
+            replies: [
+              {
+                id: "cmt_2",
+                artifactId: "art123",
+                parentId: "cmt_1",
+                revisionVersion: 2,
+                authorId: "user_1",
+                authorName: "Dev",
+                source: "mcp",
+                anchorHeading: null,
+                anchorQuote: null,
+                body: "Checking with infra.",
+                status: "open",
+                resolvedBy: null,
+                resolvedAt: null,
+                createdAt: now - 5_000,
+                updatedAt: now - 5_000,
+              },
+            ],
+          },
+        ],
+      },
+    });
+
+    const defRes = await invokeCli(["comments", "art123"]);
+    expect(defRes.exitCode).toBe(0);
+    expect(recordedRequests[0].pathname).toBe("/api/artifacts/art123/comments");
+    expect(recordedRequests[0].searchParams.get("status")).toBe("all");
+    expect(defRes.stdout).toContain("Comments (1 open, 1 resolved):");
+    expect(defRes.stdout).toContain("#Auth");
+    expect(defRes.stdout).toContain('"rate limit"');
+    expect(defRes.stdout).toContain("↳ cmt_2");
+
+    // Flag before <id>
+    const openRes = await invokeCli(["comments", "--open", "art123", "--json"]);
+    expect(openRes.exitCode).toBe(0);
+    expect(recordedRequests[1].searchParams.get("status")).toBe("open");
+    expect(JSON.parse(openRes.stdout).openCount).toBe(1);
+
+    const resolvedRes = await invokeCli(["comments", "art123", "--resolved"]);
+    expect(resolvedRes.exitCode).toBe(0);
+    expect(recordedRequests[2].searchParams.get("status")).toBe("resolved");
+
+    const allRes = await invokeCli(["comments", "art123", "--all"]);
+    expect(allRes.exitCode).toBe(0);
+    expect(recordedRequests[3].searchParams.get("status")).toBe("all");
+
+    // Mutually exclusive flags rejected with 0 requests
+    for (const bad of [
+      ["comments", "art123", "--open", "--resolved"],
+      ["comments", "art123", "--open", "--all"],
+      ["comments", "art123", "--resolved", "--all"],
+    ]) {
+      const r = await invokeCli(bad);
+      expect(r.exitCode).toBe(1);
+      expect(r.stderr).toContain("Cannot combine");
+    }
+    expect(recordedRequests).toHaveLength(4);
+  });
+
+  it("runs comment add, reply (with & without --resolve), resolve, and reopen", async () => {
+    const now = Date.now();
+    currentHandler = (req) => {
+      if (req.method === "POST") {
+        const body = req.body as Record<string, unknown>;
+        return {
+          status: 201,
+          body: {
+            id: body.parentId ? "cmt_reply_1" : "cmt_new_1",
+            artifactId: "art123",
+            parentId: (body.parentId as string) ?? null,
+            revisionVersion: 3,
+            authorId: "user_1",
+            authorName: "Dev",
+            source: "cli",
+            anchorHeading: (body.anchorHeading as string) ?? null,
+            anchorQuote: (body.anchorQuote as string) ?? null,
+            body: body.body,
+            status: "open",
+            resolvedBy: null,
+            resolvedAt: null,
+            createdAt: now,
+            updatedAt: now,
+          },
+        };
+      }
+      const body = req.body as { status: "open" | "resolved" };
+      return {
+        status: 200,
+        body: {
+          id: "cmt1",
+          artifactId: "art123",
+          parentId: null,
+          revisionVersion: 3,
+          authorId: "user_1",
+          authorName: "Dev",
+          source: "cli",
+          anchorHeading: null,
+          anchorQuote: null,
+          body: "Original comment",
+          status: body.status,
+          resolvedBy: body.status === "resolved" ? "user_1" : null,
+          resolvedAt: body.status === "resolved" ? now : null,
+          createdAt: now - 1000,
+          updatedAt: now,
+        },
+      };
+    };
+
+    // 1. comment add
+    const addRes = await invokeCli([
+      "comment",
+      "add",
+      "art123",
+      "Please clarify",
+      "--quote",
+      "rate limit",
+      "--heading",
+      "Auth",
+      "--json",
+    ]);
+    expect(addRes.exitCode).toBe(0);
+    expect(recordedRequests[0].method).toBe("POST");
+    expect(recordedRequests[0].pathname).toBe("/api/artifacts/art123/comments");
+    expect(recordedRequests[0].body).toEqual({
+      body: "Please clarify",
+      anchorQuote: "rate limit",
+      anchorHeading: "Auth",
+    });
+    expect(JSON.parse(addRes.stdout).id).toBe("cmt_new_1");
+
+    // Empty body or bare flags rejected with 0 extra requests
+    expect((await invokeCli(["comment", "add", "art123", ""])).exitCode).toBe(1);
+    expect(
+      (await invokeCli(["comment", "add", "art123", "ok", "--quote"])).exitCode
+    ).toBe(1);
+    expect(
+      (await invokeCli(["comment", "add", "art123", "ok", "--heading"])).exitCode
+    ).toBe(1);
+    expect(recordedRequests).toHaveLength(1);
+
+    // 2. comment reply without --resolve
+    const replyOnly = await invokeCli([
+      "comment",
+      "reply",
+      "art123",
+      "cmt1",
+      "Done",
+      "--json",
+    ]);
+    expect(replyOnly.exitCode).toBe(0);
+    expect(recordedRequests).toHaveLength(2);
+    expect(recordedRequests[1].method).toBe("POST");
+    expect(recordedRequests[1].body).toEqual({ body: "Done", parentId: "cmt1" });
+    expect(JSON.parse(replyOnly.stdout).id).toBe("cmt_reply_1");
+
+    // 3. comment reply WITH --resolve (2-step POST then PATCH)
+    const replyResolveJson = await invokeCli([
+      "comment",
+      "reply",
+      "--resolve",
+      "art123",
+      "cmt1",
+      "Fixed",
+      "--json",
+    ]);
+    expect(replyResolveJson.exitCode).toBe(0);
+    expect(recordedRequests).toHaveLength(4);
+    expect(recordedRequests[2].method).toBe("POST");
+    expect(recordedRequests[2].pathname).toBe("/api/artifacts/art123/comments");
+    expect(recordedRequests[2].body).toEqual({ body: "Fixed", parentId: "cmt1" });
+    expect(recordedRequests[3].method).toBe("PATCH");
+    expect(recordedRequests[3].pathname).toBe("/api/artifacts/art123/comments/cmt1");
+    expect(recordedRequests[3].body).toEqual({ status: "resolved" });
+    const parsedRR = JSON.parse(replyResolveJson.stdout);
+    expect(parsedRR.reply.id).toBe("cmt_reply_1");
+    expect(parsedRR.comment.status).toBe("resolved");
+
+    const replyResolveText = await invokeCli([
+      "comment",
+      "reply",
+      "art123",
+      "cmt1",
+      "Fixed text",
+      "--resolve",
+    ]);
+    expect(replyResolveText.exitCode).toBe(0);
+    expect(replyResolveText.stdout).toContain("and resolved thread");
+
+    // 4. comment resolve & reopen
+    const resCmd = await invokeCli(["comment", "resolve", "art123", "cmt1"]);
+    expect(resCmd.exitCode).toBe(0);
+    expect(resCmd.stdout).toContain("Resolved comment cmt1");
+    expect(recordedRequests[recordedRequests.length - 1].method).toBe("PATCH");
+    expect(recordedRequests[recordedRequests.length - 1].body).toEqual({
+      status: "resolved",
+    });
+
+    const reopenCmd = await invokeCli([
+      "comment",
+      "reopen",
+      "art123",
+      "cmt1",
+      "--json",
+    ]);
+    expect(reopenCmd.exitCode).toBe(0);
+    expect(JSON.parse(reopenCmd.stdout).status).toBe("open");
+    expect(recordedRequests[recordedRequests.length - 1].body).toEqual({
+      status: "open",
+    });
+
+    // 5. Unknown subcommand / missing args fail with 0 extra requests
+    const reqCountBefore = recordedRequests.length;
+    expect((await invokeCli(["comment", "nope"])).exitCode).toBe(1);
+    expect((await invokeCli(["comment", "resolve", "art123"])).exitCode).toBe(1);
+    expect(recordedRequests).toHaveLength(reqCountBefore);
+  });
+
+  it("documents all new commands and flags in --help", async () => {
+    const res = await invokeCli(["--help"]);
+    expect(res.exitCode).toBe(0);
+    for (const token of [
+      "--expected-version",
+      "--message",
+      "pushdoc history",
+      "pushdoc restore",
+      "pushdoc comments",
+      "pushdoc comment add",
+      "pushdoc comment reply",
+      "pushdoc comment resolve",
+      "pushdoc comment reopen",
+    ]) {
+      expect(res.stdout).toContain(token);
+    }
+  });
+});

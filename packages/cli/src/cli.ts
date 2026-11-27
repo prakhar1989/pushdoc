@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, extname, join, resolve } from "node:path";
@@ -9,6 +9,9 @@ import {
   formatRelativeTime,
   inferArtifactType,
   parseFolderPath,
+  type ArtifactComment,
+  type ArtifactDetail,
+  type ArtifactRevisionSummary,
   type ArtifactSummary,
   type ArtifactType,
   type ArtifactVisibility,
@@ -16,6 +19,7 @@ import {
   type DeviceStartResponse,
   type FolderSummary,
   type UserSummary,
+  type VersionConflictResponse,
 } from "@artifacts/shared";
 import {
   clearPendingLogin,
@@ -44,8 +48,23 @@ Usage:
     --type <html|markdown>                          Explicit type (auto-detected from extension)
     --visibility <public|private>                   Visibility (default: public)
     --id <existing-id>                              Update an existing doc in-place
+    --expected-version <n>                          Fail with 409 if remote version differs (requires --id)
+    --message <text>                                Revision note / commit message
     --json                                          Output JSON instead of plain URL
   pushdoc list [--folder <path>] [--unfiled] [--json]  List recent docs
+  pushdoc history <id> [--json]                     Show revision history for a doc
+  pushdoc restore <id> <version> [--message <text>] [--json]
+                                                    Restore a historical revision as a new version
+  pushdoc comments <id> [--open|--resolved|--all] [--json]
+                                                    List comments on a doc (owner-only)
+  pushdoc comment add <id> "<body>" [--quote "..."] [--heading "..."] [--json]
+                                                    Add a comment to a doc
+  pushdoc comment reply <artifact-id> <comment-id> "<body>" [--resolve] [--json]
+                                                    Reply to a comment thread (optionally resolve)
+  pushdoc comment resolve <artifact-id> <comment-id> [--json]
+                                                    Resolve a comment thread
+  pushdoc comment reopen <artifact-id> <comment-id> [--json]
+                                                    Reopen a resolved comment thread
   pushdoc move <id...> --folder <path> [--json]     Move doc(s) to a folder (auto-creates missing)
   pushdoc move <id...> --unfiled [--json]           Remove doc(s) from their folder
   pushdoc folders [--json]                          List projects & subfolders (max depth: 2)
@@ -61,16 +80,20 @@ Environment variables:
   PUSHDOC_TOKEN                                     Override Bearer API token`);
 }
 
-const BOOLEAN_FLAGS = new Set([
+export const BOOLEAN_FLAGS = new Set([
   "json",
   "help",
   "wait",
   "no-wait",
   "no-browser",
   "unfiled",
+  "open",
+  "resolved",
+  "all",
+  "resolve",
 ]);
 
-function parseFlags(args: string[]) {
+export function parseFlags(args: string[]) {
   const positionals: string[] = [];
   const flags: Record<string, string | boolean> = {};
 
@@ -83,7 +106,21 @@ function parseFlags(args: string[]) {
     if (arg.startsWith("--")) {
       const eq = arg.indexOf("=");
       if (eq !== -1) {
-        flags[arg.slice(2, eq)] = arg.slice(eq + 1);
+        const key = arg.slice(2, eq);
+        const rawVal = arg.slice(eq + 1);
+        if (BOOLEAN_FLAGS.has(key)) {
+          if (rawVal === "true" || rawVal === "1") {
+            flags[key] = true;
+          } else if (rawVal === "false" || rawVal === "0") {
+            flags[key] = false;
+          } else {
+            throw new Error(
+              `Flag --${key} is a boolean flag and does not accept "${rawVal}".`
+            );
+          }
+        } else {
+          flags[key] = rawVal;
+        }
       } else {
         const key = arg.slice(2);
         const next = args[i + 1];
@@ -103,6 +140,43 @@ function parseFlags(args: string[]) {
     }
   }
   return { positionals, flags };
+}
+
+export function parsePositiveInt(
+  raw: string | boolean | undefined,
+  label: string
+): number {
+  if (typeof raw !== "string") {
+    throw new Error(`${label} must be a positive integer.`);
+  }
+  const trimmed = raw.trim();
+  if (!/^[1-9]\d*$/.test(trimmed)) {
+    throw new Error(`${label} must be a positive integer.`);
+  }
+  const n = Number(trimmed);
+  if (!Number.isSafeInteger(n) || n < 1) {
+    throw new Error(`${label} must be a positive integer.`);
+  }
+  return n;
+}
+
+export function parseOptionalStringFlag(
+  raw: string | boolean | undefined,
+  flagName: string,
+  maxLength?: number
+): string | undefined {
+  if (raw === undefined) return undefined;
+  if (typeof raw !== "string") {
+    throw new Error(`${flagName} requires a value.`);
+  }
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    throw new Error(`${flagName} cannot be empty.`);
+  }
+  if (maxLength !== undefined && trimmed.length > maxLength) {
+    throw new Error(`${flagName} cannot exceed ${maxLength} characters.`);
+  }
+  return trimmed;
 }
 
 function tryOpenBrowser(url: string) {
@@ -139,6 +213,67 @@ async function readStdin(): Promise<string> {
   return Buffer.concat(chunks).toString("utf8");
 }
 
+export class ApiError extends Error {
+  readonly status: number;
+  readonly code?: string;
+  readonly data?: Record<string, unknown>;
+
+  constructor(
+    status: number,
+    message: string,
+    code?: string,
+    data?: Record<string, unknown>
+  ) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+    this.code = code;
+    this.data = data;
+  }
+}
+
+export function isVersionConflictError(err: unknown): err is ApiError {
+  return (
+    err instanceof ApiError &&
+    err.status === 409 &&
+    err.code === "VERSION_CONFLICT"
+  );
+}
+
+export function formatVersionConflictMessage(
+  err: ApiError,
+  artifactId?: string
+): string {
+  const data = err.data as Partial<VersionConflictResponse> | undefined;
+  const currentVersion =
+    typeof data?.currentVersion === "number" ? data.currentVersion : undefined;
+  const latestSource =
+    typeof data?.latestSource === "string" ? data.latestSource : undefined;
+  const latestUpdatedAt =
+    typeof data?.latestUpdatedAt === "number"
+      ? data.latestUpdatedAt
+      : undefined;
+
+  const lines: string[] = [err.message];
+  const details: string[] = [];
+  if (currentVersion !== undefined) details.push(`current: v${currentVersion}`);
+  if (latestSource) details.push(`source: ${latestSource}`);
+  if (latestUpdatedAt !== undefined) {
+    details.push(`updated ${formatRelativeTime(latestUpdatedAt)}`);
+  }
+  if (details.length > 0) {
+    lines.push(`Remote doc state: ${details.join(" · ")}`);
+  }
+
+  const target = artifactId || "<id>";
+  const retry =
+    currentVersion !== undefined
+      ? `Re-run with --expected-version ${currentVersion} after reconciling changes, or omit --expected-version to overwrite.`
+      : "Reconcile remote changes and retry.";
+  lines.push(`Run \`pushdoc history ${target}\` to inspect versions. ${retry}`);
+  return lines.join("\n");
+}
+
 async function apiRequest<T>(
   baseUrl: string,
   path: string,
@@ -155,11 +290,20 @@ async function apiRequest<T>(
     body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
   });
 
-  const data = (await res.json().catch(() => ({}))) as { error?: string } & T;
+  const raw = await res.json().catch(() => null);
+  const record =
+    raw && typeof raw === "object" && !Array.isArray(raw)
+      ? (raw as Record<string, unknown>)
+      : undefined;
+
   if (!res.ok) {
-    throw new Error(data.error || `HTTP ${res.status}: ${res.statusText}`);
+    const message =
+      (typeof record?.error === "string" && record.error) ||
+      `HTTP ${res.status}: ${res.statusText}`;
+    const code = typeof record?.code === "string" ? record.code : undefined;
+    throw new ApiError(res.status, message, code, record);
   }
-  return data;
+  return (raw ?? {}) as T;
 }
 
 async function requireSession(urlOverride?: string) {
@@ -366,8 +510,27 @@ async function cmdPush(
 ) {
   const fileArg = positionals[0];
   if (!fileArg) {
-    throw new Error("Usage: pushdoc push <file|-> [--title ...] [--type html|markdown]");
+    throw new Error(
+      "Usage: pushdoc push <file|-> [--title ...] [--type html|markdown] [--id <id>] [--expected-version <n>] [--message <text>]"
+    );
   }
+
+  if (flags.id === true || (typeof flags.id === "string" && !flags.id.trim())) {
+    throw new Error("--id requires an artifact ID.");
+  }
+  const existingId = typeof flags.id === "string" ? flags.id.trim() : "";
+
+  const expectedVersion =
+    flags["expected-version"] !== undefined
+      ? parsePositiveInt(flags["expected-version"], "--expected-version")
+      : undefined;
+  if (expectedVersion !== undefined && !existingId) {
+    throw new Error(
+      "--expected-version can only be used when updating an existing doc with --id <id>."
+    );
+  }
+
+  const message = parseOptionalStringFlag(flags.message, "--message", 500);
 
   const { url, token } = await requireSession(
     typeof flags.url === "string" ? flags.url : undefined
@@ -419,8 +582,6 @@ async function cmdPush(
     }
   }
 
-  const existingId = typeof flags.id === "string" ? flags.id.trim() : "";
-
   const artifact = existingId
     ? await apiRequest<ArtifactSummary>(
         url,
@@ -435,6 +596,8 @@ async function cmdPush(
               typeof flags.visibility === "string" ? visibility : undefined,
             folderPath,
             content,
+            ...(expectedVersion !== undefined ? { expectedVersion } : {}),
+            ...(message !== undefined ? { message } : {}),
           },
         }
       )
@@ -446,6 +609,7 @@ async function cmdPush(
           type,
           visibility,
           ...(folderPath ? { folderPath } : {}),
+          ...(message !== undefined ? { message } : {}),
           content,
         },
       });
@@ -487,9 +651,14 @@ async function cmdList(flags: Record<string, string | boolean>) {
   for (const a of res.artifacts) {
     const badge = a.type === "html" ? "HTML" : "MD  ";
     const vis = a.visibility === "public" ? "unlisted" : "private ";
+    const ver = a.version !== undefined ? `  v${a.version}` : "";
+    const openComments =
+      a.openCommentCount && a.openCommentCount > 0
+        ? `  (${a.openCommentCount} open)`
+        : "";
     const folder = a.folderPath ? `  [${a.folderPath}]` : "";
     console.log(
-      `${a.id}  [${badge}]  ${vis}  ${formatBytes(a.sizeBytes).padStart(8)}  ${formatRelativeTime(a.updatedAt).padEnd(8)}  ${a.title}${folder}`
+      `${a.id}  [${badge}]  ${vis}${ver}  ${formatBytes(a.sizeBytes).padStart(8)}  ${formatRelativeTime(a.updatedAt).padEnd(8)}  ${a.title}${folder}${openComments}`
     );
     console.log(`              ${a.url}`);
   }
@@ -763,6 +932,335 @@ async function cmdFolder(
   );
 }
 
+async function cmdHistory(
+  positionals: string[],
+  flags: Record<string, string | boolean>
+) {
+  const id = positionals[0]?.trim();
+  if (!id) {
+    throw new Error("Usage: pushdoc history <id> [--json]");
+  }
+  const { url, token } = await requireSession(
+    typeof flags.url === "string" ? flags.url : undefined
+  );
+  const res = await apiRequest<{
+    revisions: ArtifactRevisionSummary[];
+    currentVersion: number;
+  }>(url, `/api/artifacts/${encodeURIComponent(id)}/revisions`, { token });
+
+  if (flags.json) {
+    console.log(JSON.stringify(res, null, 2));
+    return;
+  }
+
+  if (res.revisions.length === 0) {
+    console.log("No revisions found.");
+    return;
+  }
+
+  for (const rev of res.revisions) {
+    const ver = `v${rev.version}`.padEnd(5);
+    const src = rev.source.toUpperCase().padEnd(3);
+    const size = formatBytes(rev.sizeBytes).padStart(8);
+    const age = formatRelativeTime(rev.createdAt).padEnd(8);
+    const current = rev.version === res.currentVersion ? " (current)" : "";
+    const msg = rev.message ? `  — ${rev.message}` : "";
+    console.log(
+      `${ver} [${src}]  ${size}  ${age}  ${rev.title}${msg}${current}`
+    );
+  }
+}
+
+async function cmdRestore(
+  positionals: string[],
+  flags: Record<string, string | boolean>
+) {
+  const id = positionals[0]?.trim();
+  const rawVersion = positionals[1];
+  if (!id || !rawVersion) {
+    throw new Error(
+      'Usage: pushdoc restore <id> <version> [--message "..."] [--json]'
+    );
+  }
+  const version = parsePositiveInt(rawVersion, "<version>");
+  const message = parseOptionalStringFlag(flags.message, "--message", 500);
+
+  const { url, token } = await requireSession(
+    typeof flags.url === "string" ? flags.url : undefined
+  );
+  const detail = await apiRequest<ArtifactDetail>(
+    url,
+    `/api/artifacts/${encodeURIComponent(id)}/revisions/${version}/restore`,
+    {
+      method: "POST",
+      token,
+      body: message !== undefined ? { message } : undefined,
+    }
+  );
+
+  if (flags.json) {
+    console.log(JSON.stringify(detail, null, 2));
+    return;
+  }
+
+  const newVer = detail.version !== undefined ? ` as v${detail.version}` : "";
+  console.log(`Restored ${detail.id} from v${version}${newVer}`);
+  console.log(detail.url);
+}
+
+async function cmdComments(
+  positionals: string[],
+  flags: Record<string, string | boolean>
+) {
+  const id = positionals[0]?.trim();
+  if (!id) {
+    throw new Error(
+      "Usage: pushdoc comments <id> [--open|--resolved|--all] [--json]"
+    );
+  }
+
+  const selectedFilters: Array<"open" | "resolved" | "all"> = [];
+  if (flags.open === true) selectedFilters.push("open");
+  if (flags.resolved === true) selectedFilters.push("resolved");
+  if (flags.all === true) selectedFilters.push("all");
+  if (selectedFilters.length > 1) {
+    throw new Error(
+      `Cannot combine ${selectedFilters.map((f) => `--${f}`).join(" and ")}. Specify at most one of --open, --resolved, or --all.`
+    );
+  }
+  const status = selectedFilters[0] ?? "all";
+
+  const { url, token } = await requireSession(
+    typeof flags.url === "string" ? flags.url : undefined
+  );
+  const res = await apiRequest<{
+    comments: ArtifactComment[];
+    openCount: number;
+    resolvedCount: number;
+  }>(url, `/api/artifacts/${encodeURIComponent(id)}/comments?status=${status}`, {
+    token,
+  });
+
+  if (flags.json) {
+    console.log(JSON.stringify(res, null, 2));
+    return;
+  }
+
+  if (res.comments.length === 0) {
+    const label = status === "all" ? "" : `${status} `;
+    console.log(
+      `No ${label}comments. (${res.openCount} open, ${res.resolvedCount} resolved)`
+    );
+    return;
+  }
+
+  console.log(
+    `Comments (${res.openCount} open, ${res.resolvedCount} resolved):`
+  );
+  for (const c of res.comments) {
+    const badge = c.status === "open" ? "[OPEN]    " : "[RESOLVED]";
+    const who = c.authorName || "Owner";
+    const anchorParts = [
+      c.anchorHeading ? `#${c.anchorHeading}` : null,
+      c.anchorQuote ? `"${c.anchorQuote}"` : null,
+    ].filter(Boolean);
+    console.log(
+      `${c.id}  ${badge}  v${c.revisionVersion}  [${c.source.toUpperCase()}]  ${who}  ${formatRelativeTime(c.createdAt)}`
+    );
+    if (anchorParts.length > 0) {
+      console.log(`  Anchor: ${anchorParts.join(" · ")}`);
+    }
+    console.log(`  ${c.body}`);
+    for (const r of c.replies ?? []) {
+      const rWho = r.authorName || "Owner";
+      console.log(
+        `    ↳ ${r.id}  [${r.source.toUpperCase()}]  ${rWho}  ${formatRelativeTime(r.createdAt)}: ${r.body}`
+      );
+    }
+  }
+}
+
+async function cmdCommentAdd(
+  positionals: string[],
+  flags: Record<string, string | boolean>
+) {
+  const id = positionals[0]?.trim();
+  const rawBody = positionals[1];
+  if (!id || rawBody === undefined) {
+    throw new Error(
+      'Usage: pushdoc comment add <id> "<body>" [--quote "..."] [--heading "..."] [--json]'
+    );
+  }
+  const body = rawBody.trim();
+  if (!body) {
+    throw new Error("Comment body cannot be empty.");
+  }
+  if (body.length > 10000) {
+    throw new Error("Comment body cannot exceed 10000 characters.");
+  }
+  const anchorQuote = parseOptionalStringFlag(flags.quote, "--quote", 1000);
+  const anchorHeading = parseOptionalStringFlag(flags.heading, "--heading", 200);
+
+  const { url, token } = await requireSession(
+    typeof flags.url === "string" ? flags.url : undefined
+  );
+  const comment = await apiRequest<ArtifactComment>(
+    url,
+    `/api/artifacts/${encodeURIComponent(id)}/comments`,
+    {
+      method: "POST",
+      token,
+      body: {
+        body,
+        ...(anchorQuote !== undefined ? { anchorQuote } : {}),
+        ...(anchorHeading !== undefined ? { anchorHeading } : {}),
+      },
+    }
+  );
+
+  if (flags.json) {
+    console.log(JSON.stringify(comment, null, 2));
+    return;
+  }
+  console.log(`Added comment ${comment.id} on ${id} (v${comment.revisionVersion})`);
+}
+
+async function cmdCommentReply(
+  positionals: string[],
+  flags: Record<string, string | boolean>
+) {
+  const artifactId = positionals[0]?.trim();
+  const commentId = positionals[1]?.trim();
+  const rawBody = positionals[2];
+  if (!artifactId || !commentId || rawBody === undefined) {
+    throw new Error(
+      'Usage: pushdoc comment reply <artifact-id> <comment-id> "<body>" [--resolve] [--json]'
+    );
+  }
+  const body = rawBody.trim();
+  if (!body) {
+    throw new Error("Reply body cannot be empty.");
+  }
+  if (body.length > 10000) {
+    throw new Error("Reply body cannot exceed 10000 characters.");
+  }
+
+  const { url, token } = await requireSession(
+    typeof flags.url === "string" ? flags.url : undefined
+  );
+  const reply = await apiRequest<ArtifactComment>(
+    url,
+    `/api/artifacts/${encodeURIComponent(artifactId)}/comments`,
+    {
+      method: "POST",
+      token,
+      body: { body, parentId: commentId },
+    }
+  );
+
+  if (flags.resolve === true) {
+    let resolvedComment: ArtifactComment;
+    try {
+      resolvedComment = await apiRequest<ArtifactComment>(
+        url,
+        `/api/artifacts/${encodeURIComponent(artifactId)}/comments/${encodeURIComponent(commentId)}`,
+        {
+          method: "PATCH",
+          token,
+          body: { status: "resolved" },
+        }
+      );
+    } catch (err) {
+      if (err instanceof ApiError) {
+        throw new ApiError(
+          err.status,
+          `Reply ${reply.id} posted, but failed to resolve comment ${commentId}: ${err.message}`,
+          err.code,
+          { ...(err.data ?? {}), reply }
+        );
+      }
+      throw err;
+    }
+
+    if (flags.json) {
+      console.log(
+        JSON.stringify({ reply, comment: resolvedComment }, null, 2)
+      );
+      return;
+    }
+    console.log(`Replied to ${commentId} (${reply.id}) and resolved thread`);
+    return;
+  }
+
+  if (flags.json) {
+    console.log(JSON.stringify(reply, null, 2));
+    return;
+  }
+  console.log(`Replied to ${commentId} (${reply.id})`);
+}
+
+async function cmdCommentSetStatus(
+  positionals: string[],
+  flags: Record<string, string | boolean>,
+  status: "resolved" | "open"
+) {
+  const artifactId = positionals[0]?.trim();
+  const commentId = positionals[1]?.trim();
+  const verb = status === "resolved" ? "resolve" : "reopen";
+  if (!artifactId || !commentId) {
+    throw new Error(
+      `Usage: pushdoc comment ${verb} <artifact-id> <comment-id> [--json]`
+    );
+  }
+
+  const { url, token } = await requireSession(
+    typeof flags.url === "string" ? flags.url : undefined
+  );
+  const updated = await apiRequest<ArtifactComment>(
+    url,
+    `/api/artifacts/${encodeURIComponent(artifactId)}/comments/${encodeURIComponent(commentId)}`,
+    {
+      method: "PATCH",
+      token,
+      body: { status },
+    }
+  );
+
+  if (flags.json) {
+    console.log(JSON.stringify(updated, null, 2));
+    return;
+  }
+  console.log(
+    `${status === "resolved" ? "Resolved" : "Reopened"} comment ${updated.id} on ${artifactId}`
+  );
+}
+
+async function cmdComment(
+  positionals: string[],
+  flags: Record<string, string | boolean>
+) {
+  const [sub, ...rest] = positionals;
+  if (sub === "add") {
+    await cmdCommentAdd(rest, flags);
+    return;
+  }
+  if (sub === "reply") {
+    await cmdCommentReply(rest, flags);
+    return;
+  }
+  if (sub === "resolve") {
+    await cmdCommentSetStatus(rest, flags, "resolved");
+    return;
+  }
+  if (sub === "reopen") {
+    await cmdCommentSetStatus(rest, flags, "open");
+    return;
+  }
+  throw new Error(
+    `Unknown comment subcommand: ${sub ?? "(none)"}. Use add, reply, resolve, or reopen.`
+  );
+}
+
 async function cmdInstallSkill(flags: Record<string, string | boolean>) {
   const thisDir = dirname(fileURLToPath(import.meta.url));
   const candidates = [
@@ -812,8 +1310,8 @@ async function cmdInstallSkill(flags: Record<string, string | boolean>) {
   }
 }
 
-async function main() {
-  const [, , cmd, ...rest] = process.argv;
+export async function main(argv: string[] = process.argv.slice(2)) {
+  const [cmd, ...rest] = argv;
   if (!cmd || cmd === "-h" || cmd === "--help" || cmd === "help") {
     printHelp();
     return;
@@ -839,6 +1337,18 @@ async function main() {
     case "ls":
       await cmdList(flags);
       break;
+    case "history":
+      await cmdHistory(positionals, flags);
+      break;
+    case "restore":
+      await cmdRestore(positionals, flags);
+      break;
+    case "comments":
+      await cmdComments(positionals, flags);
+      break;
+    case "comment":
+      await cmdComment(positionals, flags);
+      break;
     case "move":
     case "mv":
       await cmdMove(positionals, flags);
@@ -861,8 +1371,84 @@ async function main() {
   }
 }
 
-main().catch((err: unknown) => {
-  const message = err instanceof Error ? err.message : String(err);
-  console.error(`Error: ${message}`);
-  process.exitCode = err instanceof PendingError ? EXIT_PENDING : 1;
-});
+function detectJsonMode(argv: string[]): boolean {
+  let jsonMode = false;
+  for (const arg of argv) {
+    if (arg === "--") break;
+    if (arg === "--json" || arg === "--json=true" || arg === "--json=1") {
+      jsonMode = true;
+    } else if (arg === "--json=false" || arg === "--json=0") {
+      jsonMode = false;
+    }
+  }
+  return jsonMode;
+}
+
+function detectPushIdHint(argv: string[]): string | undefined {
+  if (argv[0] !== "push") return undefined;
+  try {
+    const { flags } = parseFlags(argv.slice(1));
+    return typeof flags.id === "string" && flags.id.trim()
+      ? flags.id.trim()
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export async function runCli(
+  argv: string[] = process.argv.slice(2)
+): Promise<number> {
+  const jsonMode = detectJsonMode(argv);
+  const artifactIdHint = detectPushIdHint(argv);
+
+  try {
+    await main(argv);
+    return 0;
+  } catch (err: unknown) {
+    const exitCode = err instanceof PendingError ? EXIT_PENDING : 1;
+    if (jsonMode) {
+      if (err instanceof ApiError) {
+        const payload = {
+          ...(err.data ?? {}),
+          error: err.message,
+          status: err.status,
+          ...(err.code ? { code: err.code } : {}),
+        };
+        console.error(JSON.stringify(payload, null, 2));
+      } else {
+        console.error(
+          JSON.stringify(
+            { error: err instanceof Error ? err.message : String(err) },
+            null,
+            2
+          )
+        );
+      }
+    } else if (isVersionConflictError(err)) {
+      console.error(`Error: ${formatVersionConflictMessage(err, artifactIdHint)}`);
+    } else {
+      const message = err instanceof Error ? err.message : String(err);
+      console.error(`Error: ${message}`);
+    }
+    return exitCode;
+  }
+}
+
+function isDirectRun(): boolean {
+  const entry = process.argv[1];
+  if (!entry) return false;
+  try {
+    const selfPath = realpathSync(fileURLToPath(import.meta.url));
+    const entryPath = realpathSync(resolve(entry));
+    return selfPath === entryPath;
+  } catch {
+    return fileURLToPath(import.meta.url) === resolve(entry);
+  }
+}
+
+if (isDirectRun()) {
+  runCli().then((code) => {
+    if (code !== 0) process.exitCode = code;
+  });
+}

@@ -18,10 +18,12 @@ import {
   type ArtifactType,
   type ArtifactVisibility,
   type FolderSummary,
+  type VersionConflictResponse,
 } from "@artifacts/shared";
 import { inferArtifactType } from "@artifacts/shared/utils";
-import { api } from "../lib/api.js";
+import { api, getVersionConflict } from "../lib/api.js";
 import { notify } from "../lib/toast.js";
+import { ConflictBanner } from "./ConflictBanner.js";
 import { CloseIcon } from "./Icons.js";
 
 export interface ArtifactFormDialogProps {
@@ -76,16 +78,24 @@ function ArtifactFormBody(props: {
   onSaved: (artifact: ArtifactSummary) => void;
   onOpenVisualEditor?: () => void;
 }) {
-  const initial = props.editing;
-  const [title, setTitle] = createSignal(initial?.title ?? "");
-  const [type, setType] = createSignal<ArtifactType>(initial?.type ?? "markdown");
+  const [title, setTitle] = createSignal(() => props.editing?.title ?? "");
+  const [type, setType] = createSignal<ArtifactType>(
+    () => props.editing?.type ?? "markdown"
+  );
   const [visibility, setVisibility] = createSignal<ArtifactVisibility>(
-    initial?.visibility ?? "public"
+    () => props.editing?.visibility ?? "public"
   );
-  const [folderId, setFolderId] = createSignal<string>(
-    initial ? (initial.folderId ?? "") : (props.defaultFolderId ?? "")
+  const [folderId, setFolderId] = createSignal<string>(() =>
+    props.editing ? (props.editing.folderId ?? "") : (props.defaultFolderId ?? "")
   );
-  const [content, setContent] = createSignal(initial?.content ?? "");
+  const [content, setContent] = createSignal(() => props.editing?.content ?? "");
+  const [expectedVersion, setExpectedVersion] = createSignal<number | undefined>(
+    () => props.editing?.version
+  );
+  const [message, setMessage] = createSignal("");
+  const [conflict, setConflict] = createSignal<VersionConflictResponse | null>(
+    null
+  );
   const [saving, setSaving] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
 
@@ -113,8 +123,7 @@ function ArtifactFormBody(props: {
     }
   }
 
-  async function handleSubmit(e: SubmitEvent) {
-    e.preventDefault();
+  async function submitSave(overrideExpectedVersion?: number) {
     setError(null);
     const cleanTitle = title().trim();
     const rawContent = content();
@@ -128,6 +137,8 @@ function ArtifactFormBody(props: {
     }
 
     const nextFolderId = folderId() ? folderId() : null;
+    const cleanMessage = message().trim() || undefined;
+    const targetExpected = overrideExpectedVersion ?? expectedVersion();
 
     setSaving(true);
     try {
@@ -138,6 +149,10 @@ function ArtifactFormBody(props: {
             visibility: visibility(),
             folderId: nextFolderId,
             content: rawContent,
+            ...(targetExpected !== undefined
+              ? { expectedVersion: targetExpected }
+              : {}),
+            ...(cleanMessage ? { message: cleanMessage } : {}),
           })
         : await api.createArtifact({
             title: cleanTitle,
@@ -145,14 +160,44 @@ function ArtifactFormBody(props: {
             visibility: visibility(),
             folderId: nextFolderId,
             content: rawContent,
+            ...(cleanMessage ? { message: cleanMessage } : {}),
           });
+      setConflict(null);
       notify(props.editing ? "Artifact updated" : "Artifact published");
       props.onSaved(saved);
     } catch (err) {
+      const versionConflict = getVersionConflict(err);
+      if (versionConflict) {
+        setConflict(versionConflict);
+        setError(null);
+        return;
+      }
       setError(err instanceof Error ? err.message : "Failed to save artifact");
     } finally {
       setSaving(false);
     }
+  }
+
+  async function handleSubmit(e: SubmitEvent) {
+    e.preventDefault();
+    await submitSave();
+  }
+
+  function handleReloadLatest() {
+    const c = conflict();
+    if (!c) return;
+    setTitle(c.latestTitle);
+    setContent(c.latestContent);
+    setExpectedVersion(c.currentVersion);
+    setConflict(null);
+    setError(null);
+    notify(`Loaded latest version (v${c.currentVersion})`);
+  }
+
+  async function handleForceSave() {
+    const c = conflict();
+    if (!c) return;
+    await submitSave(c.currentVersion);
   }
 
   return (
@@ -298,6 +343,42 @@ function ArtifactFormBody(props: {
         />
       </div>
 
+      <Show when={props.editing}>
+        <div class="space-y-1.5">
+          <label
+            for="artifact-message"
+            class="block text-xs font-medium text-[var(--text-secondary)]"
+          >
+            Revision note <span class="text-[var(--text-muted)]">(optional)</span>
+          </label>
+          <input
+            id="artifact-message"
+            type="text"
+            class="art-input"
+            maxlength={500}
+            placeholder="Describe what changed in this revision"
+            value={message()}
+            onInput={(e) => setMessage(e.currentTarget.value)}
+          />
+        </div>
+      </Show>
+
+      <Show when={conflict()}>
+        {(c) => (
+          <div class="rounded-lg overflow-hidden border border-[var(--amber)]/40">
+            <ConflictBanner
+              conflict={c()}
+              expectedVersion={expectedVersion() ?? c().currentVersion}
+              draftTitle={title()}
+              draftContent={content()}
+              resolving={saving()}
+              onReloadLatest={() => handleReloadLatest()}
+              onForceSave={() => handleForceSave()}
+            />
+          </div>
+        )}
+      </Show>
+
       <Show when={error()}>
         {(msg) => (
           <p class="text-xs text-[var(--danger)] bg-[var(--danger-soft)] px-3 py-2 rounded-lg">
@@ -313,7 +394,7 @@ function ArtifactFormBody(props: {
         <button
           type="submit"
           class="art-btn art-btn-primary flex-1 sm:flex-initial"
-          disabled={saving()}
+          disabled={saving() || Boolean(conflict())}
         >
           {saving()
             ? "Saving..."

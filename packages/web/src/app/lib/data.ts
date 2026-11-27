@@ -189,6 +189,30 @@ export function invalidateArtifact(id: string): void {
   detailCache.delete(id);
 }
 
+/** Patch cached summary + detail fields (e.g. version, lastEditSource, openCommentCount) without refetching. */
+export function patchCachedArtifact(
+  id: string,
+  patch: Partial<ArtifactSummary>
+): void {
+  if (listCache) {
+    listCache = listCache.map((a) => (a.id === id ? { ...a, ...patch } : a));
+  }
+  const entry = detailCache.get(id);
+  if (entry) {
+    detailCache.set(id, {
+      data: { ...entry.data, ...patch },
+      fetchedAt: entry.fetchedAt,
+    });
+  }
+}
+
+/** Write a fresh ArtifactDetail (e.g. returned from restoreRevision) into both detail & list caches. */
+export function setCachedArtifact(detail: ArtifactDetail): void {
+  detailCache.set(detail.id, { data: detail, fetchedAt: Date.now() });
+  const { content: _c, rawUrl: _r, comments: _cm, ...summary } = detail;
+  upsertListItem(summary);
+}
+
 /** Warm both data and code for opening an artifact from a list. */
 export function prefetchArtifactNavigation(item: Pick<ArtifactSummary, "id" | "type">): void {
   prefetchArtifact(item.id);

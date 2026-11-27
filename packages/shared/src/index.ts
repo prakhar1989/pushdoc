@@ -3,6 +3,8 @@ import { z } from "zod";
 
 export const ARTIFACT_ID_LENGTH = 12;
 export const FOLDER_ID_LENGTH = 12;
+export const REVISION_ID_LENGTH = 12;
+export const COMMENT_ID_LENGTH = 12;
 export const MAX_FOLDER_DEPTH = 2;
 export const MAX_ARTIFACT_BYTES = 5 * 1024 * 1024; // 5 MiB
 
@@ -20,6 +22,8 @@ const ALPHABET =
 
 const makeId = customAlphabet(ALPHABET, ARTIFACT_ID_LENGTH);
 const makeFolderId = customAlphabet(ALPHABET, FOLDER_ID_LENGTH);
+const makeRevisionId = customAlphabet(ALPHABET, REVISION_ID_LENGTH);
+const makeCommentId = customAlphabet(ALPHABET, COMMENT_ID_LENGTH);
 
 export function generateArtifactId(): string {
   return makeId();
@@ -27,6 +31,14 @@ export function generateArtifactId(): string {
 
 export function generateFolderId(): string {
   return makeFolderId();
+}
+
+export function generateRevisionId(): string {
+  return makeRevisionId();
+}
+
+export function generateCommentId(): string {
+  return makeCommentId();
 }
 
 export function normalizeFolderSlug(raw: string): string {
@@ -93,6 +105,12 @@ export type ArtifactType = z.infer<typeof ArtifactTypeSchema>;
 export const ArtifactVisibilitySchema = z.enum(["public", "private"]);
 export type ArtifactVisibility = z.infer<typeof ArtifactVisibilitySchema>;
 
+export const EditSourceSchema = z.enum(["web", "cli", "mcp"]);
+export type EditSource = z.infer<typeof EditSourceSchema>;
+
+export const CommentStatusSchema = z.enum(["open", "resolved"]);
+export type CommentStatus = z.infer<typeof CommentStatusSchema>;
+
 export const FolderColorSchema = z
   .string()
   .trim()
@@ -124,6 +142,7 @@ export const CreateArtifactSchema = z.object({
   content: z.string().min(1, "Content cannot be empty"),
   folderId: z.string().trim().min(1).nullable().optional(),
   folderPath: z.string().trim().max(160).nullable().optional(),
+  message: z.string().trim().max(500).nullable().optional(),
 });
 export type CreateArtifactInput = z.infer<typeof CreateArtifactSchema>;
 
@@ -135,6 +154,8 @@ export const UpdateArtifactSchema = z
     content: z.string().min(1).optional(),
     folderId: z.string().trim().min(1).nullable().optional(),
     folderPath: z.string().trim().max(160).nullable().optional(),
+    expectedVersion: z.number().int().min(1).optional(),
+    message: z.string().trim().max(500).nullable().optional(),
   })
   .refine(
     (data) =>
@@ -147,6 +168,34 @@ export const UpdateArtifactSchema = z
     { message: "At least one field must be provided" }
   );
 export type UpdateArtifactInput = z.infer<typeof UpdateArtifactSchema>;
+
+export const RestoreRevisionSchema = z.object({
+  message: z.string().trim().max(500).nullable().optional(),
+});
+export type RestoreRevisionInput = z.infer<typeof RestoreRevisionSchema>;
+
+export const CreateCommentSchema = z.object({
+  body: z.string().trim().min(1, "Comment cannot be empty").max(10000),
+  parentId: z.string().trim().min(1).nullable().optional(),
+  anchorHeading: z.string().trim().max(200).nullable().optional(),
+  anchorQuote: z.string().trim().max(1000).nullable().optional(),
+});
+export type CreateCommentInput = z.infer<typeof CreateCommentSchema>;
+
+export const UpdateCommentSchema = z
+  .object({
+    body: z
+      .string()
+      .trim()
+      .min(1, "Comment cannot be empty")
+      .max(10000)
+      .optional(),
+    status: CommentStatusSchema.optional(),
+  })
+  .refine((data) => data.body !== undefined || data.status !== undefined, {
+    message: "At least one field must be provided",
+  });
+export type UpdateCommentInput = z.infer<typeof UpdateCommentSchema>;
 
 export const CreateApiTokenSchema = z.object({
   name: z.string().trim().min(1, "Token name is required").max(80),
@@ -199,11 +248,63 @@ export interface ArtifactSummary {
   isOwner?: boolean;
   authorName?: string | null;
   snippet?: string | null;
+  version?: number;
+  lastEditSource?: EditSource;
+  openCommentCount?: number;
 }
 
 export interface ArtifactDetail extends ArtifactSummary {
   content?: string;
   rawUrl?: string;
+  comments?: ArtifactComment[];
+}
+
+export interface ArtifactRevisionSummary {
+  id: string;
+  artifactId: string;
+  version: number;
+  title: string;
+  sizeBytes: number;
+  authorId: string | null;
+  authorName: string | null;
+  source: EditSource;
+  message: string | null;
+  createdAt: number;
+}
+
+export interface ArtifactRevisionDetail extends ArtifactRevisionSummary {
+  type: ArtifactType;
+  content?: string;
+  rawUrl?: string;
+}
+
+export interface ArtifactComment {
+  id: string;
+  artifactId: string;
+  parentId: string | null;
+  revisionVersion: number;
+  authorId: string | null;
+  authorName: string | null;
+  source: EditSource;
+  anchorHeading: string | null;
+  anchorQuote: string | null;
+  body: string;
+  status: CommentStatus;
+  resolvedBy: string | null;
+  resolvedAt: number | null;
+  createdAt: number;
+  updatedAt: number;
+  replies?: ArtifactComment[];
+}
+
+export interface VersionConflictResponse {
+  error: string;
+  code: "VERSION_CONFLICT";
+  currentVersion: number;
+  latestTitle: string;
+  latestContent: string;
+  latestUpdatedAt: number;
+  latestSource: EditSource;
 }
 
 export interface ApiTokenSummary {

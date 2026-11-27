@@ -28,18 +28,32 @@ import {
   SegmentedControlItem,
 } from "@ui-sdk/solid/segmented-control";
 import { Switch, SwitchThumb } from "@ui-sdk/solid/switch";
-import {
-  formatBytes,
-  formatRelativeTime,
-  type ArtifactDetail,
-  type ArtifactSummary,
-  type ArtifactVisibility,
-  type FolderSummary,
-  type UserSummary,
+import type {
+  ArtifactComment,
+  ArtifactDetail,
+  ArtifactRevisionDetail,
+  ArtifactRevisionSummary,
+  ArtifactSummary,
+  ArtifactVisibility,
+  EditSource,
+  FolderSummary,
+  UserSummary,
+  VersionConflictResponse,
 } from "@artifacts/shared";
+import { formatBytes, formatRelativeTime } from "@artifacts/shared/utils";
 import { AgentOnboardingCard } from "../components/AgentOnboardingCard.js";
 import { ArtifactFormDialog } from "../components/ArtifactFormDialog.js";
+import {
+  ArtifactSideDrawer,
+  type DrawerTab,
+} from "../components/ArtifactSideDrawer.js";
+import {
+  CommentsPanel,
+  type SelectedCommentAnchor,
+} from "../components/CommentsPanel.js";
+import { ConflictBanner } from "../components/ConflictBanner.js";
 import { FolderDialog } from "../components/FolderDialog.js";
+import { HistoryPanel } from "../components/HistoryPanel.js";
 import {
   ArrowLeftIcon,
   CheckIcon,
@@ -53,6 +67,7 @@ import {
   FolderIcon,
   FolderPlusIcon,
   GlobeIcon,
+  HistoryIcon,
   InboxIcon,
   KeyIcon,
   KeyboardIcon,
@@ -61,6 +76,7 @@ import {
   LockIcon,
   LogOutIcon,
   LogoIcon,
+  MessageSquareIcon,
   MoonIcon,
   MoreHorizontalIcon,
   PlusIcon,
@@ -76,17 +92,25 @@ import {
   OutlinePopover,
 } from "../components/MarkdownOutline.js";
 import type { NotionMarkdownEditorHandle } from "../components/NotionMarkdownEditor.js";
+import { RevisionBanner } from "../components/RevisionBanner.js";
 import { SashayFrame } from "../components/Sashay.js";
 import { TokensDialog } from "../components/TokensDialog.js";
-import { api } from "../lib/api.js";
+import {
+  api,
+  formatSourceLabel,
+  getVersionConflict,
+  type CommentStatusFilter,
+} from "../lib/api.js";
 import {
   invalidateArtifact,
   loadArtifact,
   loadArtifactList,
+  patchCachedArtifact,
   peekArtifact,
   preloadNotionMarkdownEditor,
   removeListItem,
   setArtifactListCache,
+  setCachedArtifact,
   upsertListItem,
 } from "../lib/data.js";
 import type { OutlineHeading } from "../lib/markdown.js";
@@ -219,14 +243,6 @@ export function DashboardPage(props: DashboardPageProps) {
   const [outlineHeadings, setOutlineHeadings] = createSignal<OutlineHeading[]>([]);
   const [previewScrollEl, setPreviewScrollEl] = createSignal<HTMLElement | null>(null);
 
-  createEffect(
-    () => selectedId(),
-    () => {
-      setOutlineHeadings([]);
-      setDesktopShareOpen(false);
-    }
-  );
-
   const [artifacts, setArtifacts] = createSignal<ArtifactSummary[]>([]);
   const [folders, setFolders] = createSignal<FolderSummary[]>([]);
   const [loading, setLoading] = createSignal(true);
@@ -268,10 +284,53 @@ export function DashboardPage(props: DashboardPageProps) {
   const [folderDialogParentId, setFolderDialogParentId] = createSignal<string | null>(null);
   const [tokensOpen, setTokensOpen] = createSignal(false);
 
+  // Drawer, revision history, comments, and 409 conflict state
+  const [drawerOpen, setDrawerOpen] = createSignal(false);
+  const [drawerTab, setDrawerTab] = createSignal<DrawerTab>("comments");
+
+  const [revisions, setRevisions] = createSignal<ArtifactRevisionSummary[]>([]);
+  const [loadingRevisions, setLoadingRevisions] = createSignal(false);
+  const [revisionsError, setRevisionsError] = createSignal<string | null>(null);
+  const [previewRevision, setPreviewRevision] =
+    createSignal<ArtifactRevisionDetail | null>(null);
+  const [loadingRevisionVersion, setLoadingRevisionVersion] = createSignal<
+    number | null
+  >(null);
+  const [restoringRevision, setRestoringRevision] = createSignal(false);
+
+  const [comments, setComments] = createSignal<ArtifactComment[]>([]);
+  const [commentOpenCount, setCommentOpenCount] = createSignal(0);
+  const [commentResolvedCount, setCommentResolvedCount] = createSignal(0);
+  const [commentFilter, setCommentFilter] =
+    createSignal<CommentStatusFilter>("open");
+  const [loadingComments, setLoadingComments] = createSignal(false);
+  const [commentsError, setCommentsError] = createSignal<string | null>(null);
+  const [pendingAnchor, setPendingAnchor] =
+    createSignal<SelectedCommentAnchor | null>(null);
+  const [activeCommentId, setActiveCommentId] = createSignal<string | null>(
+    null
+  );
+
+  const [conflict, setConflict] = createSignal<VersionConflictResponse | null>(
+    null
+  );
+  const [conflictExpectedVersion, setConflictExpectedVersion] =
+    createSignal<number>(1);
+  const [conflictLocalDraft, setConflictLocalDraft] = createSignal<{
+    title: string;
+    content: string;
+  } | null>(null);
+  const [resolvingConflict, setResolvingConflict] = createSignal(false);
+
   let sashayHandle: SashayHandle | null = null;
   let editorHandle: NotionMarkdownEditorHandle | null = null;
   let searchInputEl: HTMLInputElement | undefined;
   let detailRequestSeq = 0;
+  let revisionsRequestSeq = 0;
+  let revisionDetailRequestSeq = 0;
+  let commentsRequestSeq = 0;
+  let loadedRevisionsForId: string | null = null;
+  let loadedCommentsForId: string | null = null;
   let suppressLayoutUrl = false;
   let skipNextDetailFetchId: string | null = null;
   let pendingInitialViewMode: "preview" | "edit" | null = null;
@@ -430,6 +489,50 @@ export function DashboardPage(props: DashboardPageProps) {
   const isFullWidth = createMemo(() => isFullWidthCode(layoutCode()));
   const isTwoPane = createMemo(() => isReaderTwoPaneCode(layoutCode()));
 
+  const isViewingHistory = createMemo(() => previewRevision() !== null);
+  const currentVersion = createMemo(
+    () => selectedDetail()?.version ?? selectedSummary()?.version ?? 1
+  );
+  const currentEditSource = createMemo<EditSource>(
+    () =>
+      selectedDetail()?.lastEditSource ??
+      selectedSummary()?.lastEditSource ??
+      "web"
+  );
+  const currentOpenCommentCount = createMemo(
+    () =>
+      selectedDetail()?.openCommentCount ??
+      selectedSummary()?.openCommentCount ??
+      commentOpenCount()
+  );
+  const filteredComments = createMemo(() => {
+    const f = commentFilter();
+    const list = comments();
+    if (f === "open") return list.filter((c) => c.status === "open");
+    if (f === "resolved") return list.filter((c) => c.status === "resolved");
+    return list;
+  });
+  const openMarkdownHighlights = createMemo(() => {
+    if (isViewingHistory()) return [];
+    return comments()
+      .filter((c) => c.status === "open" && Boolean(c.anchorQuote))
+      .map((c) => ({ id: c.id, quote: c.anchorQuote! }));
+  });
+  const editorTitle = createMemo(() => {
+    const draft = conflict() ? conflictLocalDraft() : null;
+    return draft ? draft.title : (selectedDetail()?.title ?? "");
+  });
+  const editorContent = createMemo(() => {
+    const draft = conflict() ? conflictLocalDraft() : null;
+    return draft
+      ? draft.content
+      : (selectedDetail()?.content ?? sourceCode() ?? "");
+  });
+  // Suppress DesktopOutlineRail whenever the right-side drawer is open
+  const showDesktopOutlineRail = createMemo(
+    () => !isMobile() && isFullWidth() && !drawerOpen()
+  );
+
   const sashayPanes = createMemo<PaneOptions[]>(() => [
     {
       id: "folders",
@@ -522,6 +625,9 @@ export function DashboardPage(props: DashboardPageProps) {
       setDraftDoc(null);
       setMobileShareOpen(false);
       setDesktopShareOpen(false);
+      if (isMobile()) {
+        setDrawerOpen(false);
+      }
 
       if (nextDocId) {
         setDocUrlSynced(true);
@@ -671,6 +777,36 @@ export function DashboardPage(props: DashboardPageProps) {
     };
   });
 
+  // Relocated selectedId reset effect (placed after all createSignal declarations — fixes M1 TDZ bug)
+  createEffect(
+    () => selectedId(),
+    () => {
+      setOutlineHeadings([]);
+      setDesktopShareOpen(false);
+      revisionDetailRequestSeq += 1;
+      revisionsRequestSeq += 1;
+      commentsRequestSeq += 1;
+      setPreviewRevision(null);
+      setLoadingRevisionVersion(null);
+      setLoadingRevisions(false);
+      setLoadingComments(false);
+      setLoadingSource(false);
+      setRestoringRevision(false);
+      setConflict(null);
+      setConflictLocalDraft(null);
+      setPendingAnchor(null);
+      setActiveCommentId(null);
+      loadedRevisionsForId = null;
+      loadedCommentsForId = null;
+      setRevisions([]);
+      setRevisionsError(null);
+      setComments([]);
+      setCommentsError(null);
+      setCommentOpenCount(0);
+      setCommentResolvedCount(0);
+    }
+  );
+
   // Load full artifact detail whenever selectedId changes
   createEffect(
     () => selectedId(),
@@ -707,6 +843,32 @@ export function DashboardPage(props: DashboardPageProps) {
           if (detail.content !== undefined) {
             setSourceCode(detail.content);
           }
+          setArtifacts((prev) => {
+            let changed = false;
+            const next = prev.map((a) => {
+              if (a.id !== detail.id) return a;
+              if (
+                a.version !== detail.version ||
+                a.lastEditSource !== detail.lastEditSource ||
+                a.openCommentCount !== detail.openCommentCount ||
+                a.updatedAt !== detail.updatedAt ||
+                a.title !== detail.title
+              ) {
+                changed = true;
+                return {
+                  ...a,
+                  title: detail.title,
+                  updatedAt: detail.updatedAt,
+                  version: detail.version,
+                  lastEditSource: detail.lastEditSource,
+                  openCommentCount: detail.openCommentCount,
+                };
+              }
+              return a;
+            });
+            if (changed) setArtifactListCache(next);
+            return changed ? next : prev;
+          });
         })
         .catch(() => {
           if (seq !== detailRequestSeq) return;
@@ -718,6 +880,32 @@ export function DashboardPage(props: DashboardPageProps) {
         .finally(() => {
           if (seq === detailRequestSeq) setLoadingDetail(false);
         });
+    }
+  );
+
+  // Lazy fetch comments (for drawer or open Markdown quote highlights) and revision history
+  createEffect(
+    () => ({
+      id: selectedId(),
+      isDraft: Boolean(draftDoc()),
+      open: drawerOpen(),
+      tab: drawerTab(),
+      type: selectedDetail()?.type ?? selectedSummary()?.type ?? null,
+      openCount: currentOpenCommentCount(),
+    }),
+    ({ id, isDraft, open, tab, type, openCount }) => {
+      if (!id || isDraft) return;
+      if (
+        (open || (type === "markdown" && openCount > 0)) &&
+        loadedCommentsForId !== id
+      ) {
+        loadedCommentsForId = id;
+        void refreshComments(id);
+      }
+      if (open && tab === "history" && loadedRevisionsForId !== id) {
+        loadedRevisionsForId = id;
+        void refreshRevisions(id);
+      }
     }
   );
 
@@ -775,8 +963,317 @@ export function DashboardPage(props: DashboardPageProps) {
     }
   }
 
+  function syncOpenCommentCount(id: string, openCount: number) {
+    setSelectedDetail((prev) =>
+      prev && prev.id === id ? { ...prev, openCommentCount: openCount } : prev
+    );
+    setArtifacts((prev) => {
+      let changed = false;
+      const next = prev.map((a) => {
+        if (a.id !== id || a.openCommentCount === openCount) return a;
+        changed = true;
+        return { ...a, openCommentCount: openCount };
+      });
+      if (changed) setArtifactListCache(next);
+      return changed ? next : prev;
+    });
+    setSearchResults((prev) => {
+      if (!prev) return prev;
+      let changed = false;
+      const items = prev.items.map((a) => {
+        if (a.id !== id || a.openCommentCount === openCount) return a;
+        changed = true;
+        return { ...a, openCommentCount: openCount };
+      });
+      return changed ? { ...prev, items } : prev;
+    });
+    patchCachedArtifact(id, { openCommentCount: openCount });
+  }
+
+  async function refreshRevisions(id: string) {
+    if (selectedId() !== id) return;
+    const seq = ++revisionsRequestSeq;
+    setLoadingRevisions(true);
+    setRevisionsError(null);
+    try {
+      const res = await api.listRevisions(id);
+      if (seq !== revisionsRequestSeq || selectedId() !== id) return;
+      setRevisions(res.revisions);
+    } catch (err) {
+      if (seq !== revisionsRequestSeq || selectedId() !== id) return;
+      setRevisionsError(
+        err instanceof Error ? err.message : "Failed to load revision history"
+      );
+    } finally {
+      if (seq === revisionsRequestSeq && selectedId() === id) {
+        setLoadingRevisions(false);
+      }
+    }
+  }
+
+  async function refreshComments(id: string) {
+    if (selectedId() !== id) return;
+    const seq = ++commentsRequestSeq;
+    setLoadingComments(true);
+    setCommentsError(null);
+    try {
+      const res = await api.listComments(id, "all");
+      if (seq !== commentsRequestSeq || selectedId() !== id) return;
+      setComments(res.comments);
+      setCommentOpenCount(res.openCount);
+      setCommentResolvedCount(res.resolvedCount);
+      syncOpenCommentCount(id, res.openCount);
+    } catch (err) {
+      if (seq !== commentsRequestSeq || selectedId() !== id) return;
+      setCommentsError(
+        err instanceof Error ? err.message : "Failed to load comments"
+      );
+    } finally {
+      if (seq === commentsRequestSeq && selectedId() === id) {
+        setLoadingComments(false);
+      }
+    }
+  }
+
+  function openDrawer(tab: DrawerTab) {
+    setMobileShareOpen(false);
+    setDesktopShareOpen(false);
+    setDrawerTab(tab);
+    setDrawerOpen(true);
+  }
+
+  function toggleDrawerTab(tab: DrawerTab) {
+    if (drawerOpen() && drawerTab() === tab) {
+      setDrawerOpen(false);
+    } else {
+      openDrawer(tab);
+    }
+  }
+
+  async function fetchLatestSource(id: string) {
+    if (loadingSource()) return;
+    setLoadingSource(true);
+    try {
+      const withContent = await api.getArtifact(id, { includeContent: true });
+      if (selectedId() === id) {
+        setSourceCode(withContent.content ?? "");
+      }
+    } catch {
+      if (selectedId() === id) {
+        notify("Unable to load source code");
+      }
+    } finally {
+      if (selectedId() === id) {
+        setLoadingSource(false);
+      }
+    }
+  }
+
+  function exitRevisionPreview(options?: { skipSourceFetch?: boolean }) {
+    revisionDetailRequestSeq += 1;
+    setPreviewRevision(null);
+    setLoadingRevisionVersion(null);
+    const current = selectedDetail();
+    if (
+      !options?.skipSourceFetch &&
+      viewMode() === "source" &&
+      current &&
+      sourceCode() === null &&
+      !loadingSource()
+    ) {
+      void fetchLatestSource(current.id);
+    }
+  }
+
+  async function handleSelectRevision(version: number | null) {
+    const current = selectedDetail();
+    if (!current) return;
+    if (version === null || version === (current.version ?? 1)) {
+      exitRevisionPreview();
+      return;
+    }
+
+    if (viewMode() === "edit") {
+      if (!conflict()) {
+        await editorHandle?.flushSave();
+      }
+      if (conflict()) return;
+      setViewMode("preview");
+    }
+
+    if (isMobile()) {
+      setDrawerOpen(false);
+    }
+
+    const seq = ++revisionDetailRequestSeq;
+    setLoadingRevisionVersion(version);
+    try {
+      const rev = await api.getRevision(current.id, version, {
+        includeContent: viewMode() === "source",
+      });
+      if (seq !== revisionDetailRequestSeq || selectedId() !== current.id) {
+        return;
+      }
+      setPreviewRevision(rev);
+    } catch (err) {
+      if (seq !== revisionDetailRequestSeq) return;
+      notify(err instanceof Error ? err.message : "Failed to load revision");
+    } finally {
+      if (seq === revisionDetailRequestSeq) {
+        setLoadingRevisionVersion(null);
+      }
+    }
+  }
+
+  async function handleRestoreRevision() {
+    const current = selectedDetail();
+    const rev = previewRevision();
+    if (!current || !rev || restoringRevision()) return;
+
+    const prevRevContent = rev.content;
+    setRestoringRevision(true);
+    try {
+      const restored = await api.restoreRevision(current.id, rev.version);
+      setCachedArtifact(restored);
+      setArtifacts((prev) => {
+        const { content: _c, rawUrl: _r, comments: _cm, ...summary } = restored;
+        const next = prev.map((a) => (a.id === restored.id ? summary : a));
+        setArtifactListCache(next);
+        return next;
+      });
+      if (selectedId() === current.id) {
+        setSelectedDetail(restored);
+        const nextSource =
+          restored.content ??
+          (prevRevContent !== undefined ? prevRevContent : null);
+        setSourceCode(nextSource);
+        exitRevisionPreview({ skipSourceFetch: true });
+        setConflict(null);
+        setConflictLocalDraft(null);
+        loadedRevisionsForId = restored.id;
+        void refreshRevisions(restored.id);
+        if (viewMode() === "source" && nextSource === null) {
+          void fetchLatestSource(restored.id);
+        }
+      }
+      notify(`Restored v${rev.version} as v${restored.version ?? 1}`);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "Failed to restore revision");
+    } finally {
+      setRestoringRevision(false);
+    }
+  }
+
+  function handleSelectQuote(anchor: SelectedCommentAnchor) {
+    if (isViewingHistory()) return;
+    setPendingAnchor(anchor);
+    setActiveCommentId(null);
+    openDrawer("comments");
+  }
+
+  function handleHighlightClick(commentId: string) {
+    setActiveCommentId(commentId);
+    if (commentFilter() === "resolved") {
+      setCommentFilter("open");
+    }
+    openDrawer("comments");
+  }
+
+  function handleCommentQuoteClick(comment: ArtifactComment) {
+    setActiveCommentId(comment.id);
+    if (isMobile()) {
+      setDrawerOpen(false);
+    }
+    const mark = document.querySelector<HTMLElement>(
+      `mark.art-comment-anchor[data-comment-id="${CSS.escape(comment.id)}"]`
+    );
+    mark?.scrollIntoView({ behavior: "smooth", block: "center" });
+  }
+
+  async function handleAddComment(input: {
+    body: string;
+    anchorQuote?: string | null;
+    anchorHeading?: string | null;
+  }) {
+    const current = selectedDetail();
+    if (!current) return;
+    try {
+      const created = await api.createComment(current.id, {
+        body: input.body,
+        anchorQuote: input.anchorQuote ?? undefined,
+        anchorHeading: input.anchorHeading ?? undefined,
+      });
+      invalidateArtifact(current.id);
+      if (selectedId() === current.id) {
+        setPendingAnchor(null);
+        setActiveCommentId(created.id);
+        if (commentFilter() === "resolved") {
+          setCommentFilter("open");
+        }
+        await refreshComments(current.id);
+      }
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "Failed to post comment");
+      throw err;
+    }
+  }
+
+  async function handleReplyComment(
+    parentId: string,
+    body: string,
+    options?: { resolve?: boolean }
+  ) {
+    const current = selectedDetail();
+    if (!current) return;
+    try {
+      await api.createComment(current.id, { parentId, body });
+      if (options?.resolve) {
+        await api.updateComment(current.id, parentId, { status: "resolved" });
+      }
+      invalidateArtifact(current.id);
+      if (selectedId() === current.id) {
+        await refreshComments(current.id);
+      }
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "Failed to post reply");
+      throw err;
+    }
+  }
+
+  async function handleToggleResolveComment(comment: ArtifactComment) {
+    const current = selectedDetail();
+    if (!current) return;
+    const nextStatus = comment.status === "resolved" ? "open" : "resolved";
+    try {
+      await api.updateComment(current.id, comment.id, { status: nextStatus });
+      invalidateArtifact(current.id);
+      if (selectedId() === current.id) {
+        await refreshComments(current.id);
+      }
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "Failed to update comment");
+    }
+  }
+
+  async function handleDeleteComment(commentId: string) {
+    const current = selectedDetail();
+    if (!current) return;
+    try {
+      await api.deleteComment(current.id, commentId);
+      invalidateArtifact(current.id);
+      if (selectedId() === current.id) {
+        if (activeCommentId() === commentId) {
+          setActiveCommentId(null);
+        }
+        await refreshComments(current.id);
+      }
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "Failed to delete comment");
+    }
+  }
+
   function selectArtifact(item: ArtifactSummary) {
-    if (viewMode() === "edit" && selectedId() !== item.id) {
+    if (viewMode() === "edit" && selectedId() !== item.id && !conflict()) {
       void editorHandle?.flushSave();
     }
     if (
@@ -793,6 +1290,7 @@ export function DashboardPage(props: DashboardPageProps) {
     setMobileShareOpen(false);
     setDesktopShareOpen(false);
     if (isMobile()) {
+      setDrawerOpen(false);
       setMobilePane("preview");
     } else {
       sashayHandle?.reveal("preview");
@@ -800,12 +1298,17 @@ export function DashboardPage(props: DashboardPageProps) {
   }
 
   async function startNewDraftDoc() {
-    if (viewMode() === "edit") {
+    if (viewMode() === "edit" && !conflict()) {
       await editorHandle?.flushSave();
+      if (conflict()) return;
     }
     const f = selectedFolder();
     setMobileShareOpen(false);
     setDesktopShareOpen(false);
+    setDrawerOpen(false);
+    exitRevisionPreview({ skipSourceFetch: true });
+    setConflict(null);
+    setConflictLocalDraft(null);
     setDraftDoc({
       visibility: "public",
       folderId: f?.id ?? null,
@@ -838,6 +1341,12 @@ export function DashboardPage(props: DashboardPageProps) {
     upsertListItem(created);
     setArtifacts((prev) => [created, ...prev]);
     skipNextDetailFetchId = created.id;
+    loadedRevisionsForId = null;
+    loadedCommentsForId = null;
+    setRevisions([]);
+    setComments([]);
+    setCommentOpenCount(0);
+    setCommentResolvedCount(0);
     setSelectedDetail(detail);
     setSourceCode(payload.content);
     setDocUrlSynced(true);
@@ -850,19 +1359,151 @@ export function DashboardPage(props: DashboardPageProps) {
   async function handleInlineMarkdownSave(payload: { title: string; content: string }) {
     const current = selectedDetail();
     if (!current) return;
-    const updated = await api.updateArtifact(current.id, {
-      title: payload.title,
-      content: payload.content,
+    try {
+      const updated = await api.updateArtifact(current.id, {
+        title: payload.title,
+        content: payload.content,
+        ...(current.version !== undefined
+          ? { expectedVersion: current.version }
+          : {}),
+      });
+      invalidateArtifact(updated.id);
+      upsertListItem(updated);
+      setArtifacts((prev) =>
+        prev.map((a) => (a.id === updated.id ? updated : a))
+      );
+      if (selectedId() === current.id) {
+        setConflict(null);
+        setConflictLocalDraft(null);
+        setSelectedDetail((prev) =>
+          prev && prev.id === updated.id
+            ? { ...prev, ...updated, content: payload.content }
+            : prev
+        );
+        setSourceCode(payload.content);
+        if (
+          loadedRevisionsForId === updated.id ||
+          (drawerOpen() && drawerTab() === "history")
+        ) {
+          loadedRevisionsForId = updated.id;
+          void refreshRevisions(updated.id);
+        }
+      }
+    } catch (err) {
+      const versionConflict = getVersionConflict(err);
+      if (versionConflict && selectedId() === current.id) {
+        setConflict(versionConflict);
+        setConflictExpectedVersion(current.version ?? 1);
+        setConflictLocalDraft({
+          title: payload.title,
+          content: payload.content,
+        });
+      }
+      throw err;
+    }
+  }
+
+  function handleConflictReloadLatest() {
+    const current = selectedDetail();
+    const c = conflict();
+    if (!current || !c) return;
+    const updatedDetail: ArtifactDetail = {
+      ...current,
+      title: c.latestTitle,
+      content: c.latestContent,
+      version: c.currentVersion,
+      updatedAt: c.latestUpdatedAt,
+      lastEditSource: c.latestSource,
+    };
+    setSelectedDetail(updatedDetail);
+    setSourceCode(c.latestContent);
+    setArtifacts((prev) => {
+      const next = prev.map((a) =>
+        a.id === current.id
+          ? {
+              ...a,
+              title: c.latestTitle,
+              version: c.currentVersion,
+              updatedAt: c.latestUpdatedAt,
+              lastEditSource: c.latestSource,
+            }
+          : a
+      );
+      setArtifactListCache(next);
+      return next;
     });
-    invalidateArtifact(updated.id);
-    upsertListItem(updated);
-    setArtifacts((prev) => prev.map((a) => (a.id === updated.id ? updated : a)));
-    setSelectedDetail((prev) =>
-      prev && prev.id === updated.id
-        ? { ...prev, ...updated, content: payload.content }
-        : prev
-    );
-    setSourceCode(payload.content);
+    patchCachedArtifact(current.id, {
+      title: c.latestTitle,
+      version: c.currentVersion,
+      updatedAt: c.latestUpdatedAt,
+      lastEditSource: c.latestSource,
+    });
+    invalidateArtifact(current.id);
+    setConflict(null);
+    setConflictLocalDraft(null);
+    editorHandle?.resetContent(c.latestTitle, c.latestContent);
+    if (loadedRevisionsForId === current.id) {
+      void refreshRevisions(current.id);
+    }
+    notify(`Loaded latest version (v${c.currentVersion})`);
+  }
+
+  async function handleConflictForceSave() {
+    const current = selectedDetail();
+    const c = conflict();
+    const liveDraft = editorHandle?.getDraft() ?? conflictLocalDraft();
+    if (!current || !c || !liveDraft || resolvingConflict()) return;
+
+    const cleanTitle = liveDraft.title.trim() || current.title;
+    const cleanContent = liveDraft.content;
+    setResolvingConflict(true);
+    try {
+      const updated = await api.updateArtifact(current.id, {
+        title: cleanTitle,
+        content: cleanContent,
+        expectedVersion: c.currentVersion,
+      });
+      invalidateArtifact(updated.id);
+      upsertListItem(updated);
+      setArtifacts((prev) => {
+        const next = prev.map((a) => (a.id === updated.id ? updated : a));
+        setArtifactListCache(next);
+        return next;
+      });
+      if (selectedId() === current.id) {
+        setSelectedDetail((prev) =>
+          prev && prev.id === updated.id
+            ? { ...prev, ...updated, content: cleanContent }
+            : prev
+        );
+        setSourceCode(cleanContent);
+        setConflict(null);
+        setConflictLocalDraft(null);
+        editorHandle?.resetContent(updated.title, cleanContent);
+        if (
+          loadedRevisionsForId === updated.id ||
+          (drawerOpen() && drawerTab() === "history")
+        ) {
+          loadedRevisionsForId = updated.id;
+          void refreshRevisions(updated.id);
+        }
+      }
+      notify(`Saved as v${updated.version ?? c.currentVersion + 1}`);
+    } catch (err) {
+      const nextConflict = getVersionConflict(err);
+      if (nextConflict) {
+        if (selectedId() === current.id) {
+          setConflict(nextConflict);
+          setConflictExpectedVersion(c.currentVersion);
+          setConflictLocalDraft({ title: cleanTitle, content: cleanContent });
+        }
+        notify(`Another update landed (v${nextConflict.currentVersion})`);
+      } else {
+        notify(err instanceof Error ? err.message : "Failed to save draft");
+      }
+    } finally {
+      setResolvingConflict(false);
+    }
   }
 
   function applySplit(fractions: number[]) {
@@ -909,7 +1550,7 @@ export function DashboardPage(props: DashboardPageProps) {
   }
 
   function resetToHome() {
-    if (viewMode() === "edit") {
+    if (viewMode() === "edit" && !conflict()) {
       void editorHandle?.flushSave();
     }
     suppressLayoutUrl = true;
@@ -924,6 +1565,10 @@ export function DashboardPage(props: DashboardPageProps) {
     setLayoutCode("");
     setMobileShareOpen(false);
     setDesktopShareOpen(false);
+    setDrawerOpen(false);
+    exitRevisionPreview({ skipSourceFetch: true });
+    setConflict(null);
+    setConflictLocalDraft(null);
     if (isMobile()) {
       setMobilePane("list");
     } else {
@@ -968,22 +1613,36 @@ export function DashboardPage(props: DashboardPageProps) {
   async function handleViewModeChange(next: "preview" | "edit" | "source") {
     const current = selectedDetail();
     if (next === "edit" && current && current.type !== "markdown") return;
-    if (viewMode() === "edit" && next !== "edit") {
+    if (next === "edit" && previewRevision()) {
+      exitRevisionPreview({ skipSourceFetch: true });
+    }
+    if (viewMode() === "edit" && next !== "edit" && !conflict()) {
       await editorHandle?.flushSave();
+      if (conflict()) return;
     }
     setViewMode(next);
-    if ((next === "source" || next === "edit") && current && sourceCode() === null) {
-      setLoadingSource(true);
+    const rev = previewRevision();
+    if (next === "source" && current && rev && rev.content === undefined) {
+      const seq = ++revisionDetailRequestSeq;
+      setLoadingRevisionVersion(rev.version);
       try {
-        const withContent = await api.getArtifact(current.id, {
+        const withContent = await api.getRevision(current.id, rev.version, {
           includeContent: true,
         });
-        setSourceCode(withContent.content ?? "");
+        if (seq === revisionDetailRequestSeq && selectedId() === current.id) {
+          setPreviewRevision(withContent);
+        }
       } catch {
-        notify("Unable to load source code");
+        notify("Unable to load revision source");
       } finally {
-        setLoadingSource(false);
+        if (seq === revisionDetailRequestSeq) {
+          setLoadingRevisionVersion(null);
+        }
       }
+      return;
+    }
+    if ((next === "source" || next === "edit") && current && sourceCode() === null) {
+      await fetchLatestSource(current.id);
     }
   }
 
@@ -1687,13 +2346,30 @@ export function DashboardPage(props: DashboardPageProps) {
                         </Show>
 
                         <div class="mt-1.5 flex items-center justify-between gap-2 text-[11px]">
-                          <div class="min-w-0 flex-1 font-mono text-[var(--text-muted)] truncate">
+                          <div class="min-w-0 flex-1 flex items-center gap-1.5 overflow-hidden">
+                            <span class="shrink-0 font-mono text-[10px] px-1.5 py-0.5 rounded bg-[var(--bg-subtle)] text-[var(--text-muted)] border border-[var(--border)]/70">
+                              v{item.version ?? 1} ·{" "}
+                              {formatSourceLabel(item.lastEditSource)}
+                            </span>
                             <Show when={showFolderPath()}>
-                              <span class="truncate">{item.folderPath}</span>
+                              <span class="font-mono text-[var(--text-muted)] truncate">
+                                {item.folderPath}
+                              </span>
                             </Show>
                           </div>
 
                           <div class="flex items-center gap-1 shrink-0">
+                            <Show when={(item.openCommentCount ?? 0) > 0}>
+                              <span
+                                class="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full font-mono text-[10px] font-semibold bg-[var(--amber-soft)] text-[var(--amber)] shrink-0"
+                                title={`${item.openCommentCount} open ${item.openCommentCount === 1 ? "comment" : "comments"}`}
+                                aria-label={`${item.openCommentCount} open comments`}
+                              >
+                                <MessageSquareIcon class="w-2.5 h-2.5" />
+                                <span>{item.openCommentCount}</span>
+                              </span>
+                            </Show>
+
                             <button
                               type="button"
                               class="inline-flex md:hidden md:group-hover:inline-flex md:focus-visible:inline-flex p-0.5 rounded hover:bg-[var(--bg-subtle)] text-[var(--text-secondary)] bg-transparent border-0 cursor-pointer"
@@ -1868,131 +2544,175 @@ export function DashboardPage(props: DashboardPageProps) {
             </div>
           }
         >
-          {(detail) => (
-            <Show
-              when={viewMode() === "source"}
-              fallback={
-                <Show
-                  when={viewMode() === "edit" && detail().type === "markdown"}
-                  fallback={
-                    <Show
-                      when={detail().type === "html"}
-                      fallback={
-                        <div
-                          class={[
-                            "w-full mx-auto px-5 md:px-10 py-6 md:py-9 min-w-0",
-                            !isMobile() && isFullWidth() && outlineHeadings().length >= 2
-                              ? "max-w-[66rem] flex items-start justify-center gap-12"
-                              : "max-w-[48rem]",
-                          ]}
-                        >
+          {(detail) => {
+            const rev = () => previewRevision();
+            const displayType = () => rev()?.type ?? detail().type;
+            const displayTitle = () => rev()?.title ?? detail().title;
+            const displayContent = () =>
+              rev() ? (rev()!.content ?? "") : (detail().content ?? "");
+            const displayRawUrl = () =>
+              rev() ? rev()!.rawUrl : detail().rawUrl;
+            const displaySource = () =>
+              rev() ? (rev()!.content ?? null) : sourceCode();
+
+            return (
+              <Show
+                when={viewMode() === "source"}
+                fallback={
+                  <Show
+                    when={
+                      viewMode() === "edit" &&
+                      !rev() &&
+                      detail().type === "markdown"
+                    }
+                    fallback={
+                      <Show
+                        when={displayType() === "html"}
+                        fallback={
                           <div
-                            class={
-                              !isMobile() && isFullWidth() && outlineHeadings().length >= 2
-                                ? "flex-1 max-w-[48rem] min-w-0"
-                                : "min-w-0"
-                            }
+                            class={[
+                              "w-full mx-auto px-5 md:px-10 py-6 md:py-9 min-w-0",
+                              showDesktopOutlineRail() &&
+                              outlineHeadings().length >= 2
+                                ? "max-w-[66rem] flex items-start justify-center gap-12"
+                                : "max-w-[48rem]",
+                            ]}
                           >
-                            <Loading
-                              fallback={
-                                <div class="space-y-3 py-4">
-                                  <div class="h-6 w-2/3 rounded bg-[var(--bg-subtle)] animate-pulse" />
-                                  <div class="h-4 w-full rounded bg-[var(--bg-subtle)] animate-pulse" />
-                                  <div class="h-4 w-4/5 rounded bg-[var(--bg-subtle)] animate-pulse" />
-                                </div>
+                            <div
+                              class={
+                                showDesktopOutlineRail() &&
+                                outlineHeadings().length >= 2
+                                  ? "flex-1 max-w-[48rem] min-w-0"
+                                  : "min-w-0"
                               }
                             >
-                              <MarkdownRenderer
-                                content={detail().content ?? ""}
-                                onOutlineChange={setOutlineHeadings}
-                              />
-                            </Loading>
-                          </div>
+                              <Loading
+                                fallback={
+                                  <div class="space-y-3 py-4">
+                                    <div class="h-6 w-2/3 rounded bg-[var(--bg-subtle)] animate-pulse" />
+                                    <div class="h-4 w-full rounded bg-[var(--bg-subtle)] animate-pulse" />
+                                    <div class="h-4 w-4/5 rounded bg-[var(--bg-subtle)] animate-pulse" />
+                                  </div>
+                                }
+                              >
+                                <MarkdownRenderer
+                                  content={displayContent()}
+                                  onOutlineChange={setOutlineHeadings}
+                                  commentHighlights={
+                                    !rev()
+                                      ? openMarkdownHighlights()
+                                      : undefined
+                                  }
+                                  activeCommentId={activeCommentId()}
+                                  onHighlightClick={(id) =>
+                                    handleHighlightClick(id)
+                                  }
+                                  onSelectQuote={
+                                    !rev()
+                                      ? (anchor) => handleSelectQuote(anchor)
+                                      : undefined
+                                  }
+                                />
+                              </Loading>
+                            </div>
 
-                          <Show when={!isMobile() && isFullWidth()}>
-                            <DesktopOutlineRail
-                              headings={outlineHeadings()}
-                              scrollContainer={previewScrollEl}
-                              stickyClass="sticky top-6 max-h-[calc(100vh-8rem)] overflow-y-auto art-thin-scroll pr-1"
+                            <Show when={showDesktopOutlineRail()}>
+                              <DesktopOutlineRail
+                                headings={outlineHeadings()}
+                                scrollContainer={previewScrollEl}
+                                stickyClass="sticky top-6 max-h-[calc(100vh-8rem)] overflow-y-auto art-thin-scroll pr-1"
+                              />
+                            </Show>
+                          </div>
+                        }
+                      >
+                        <div class="flex-1 flex justify-center bg-[var(--bg-subtle)] p-0 md:p-4 min-h-full">
+                          <div
+                            class={[
+                              "w-full bg-white transition-all duration-200 overflow-hidden md:border md:border-[var(--border)] md:rounded-lg md:shadow-[var(--shadow-sm)]",
+                              {
+                                "max-w-[768px] shadow-[var(--shadow-md)]":
+                                  !isMobile() && htmlViewport() === "tablet",
+                                "max-w-[390px] rounded-2xl shadow-[var(--shadow-md)]":
+                                  !isMobile() && htmlViewport() === "mobile",
+                              },
+                            ]}
+                          >
+                            <iframe
+                              title={displayTitle()}
+                              src={displayRawUrl() || undefined}
+                              sandbox="allow-scripts allow-forms allow-popups"
+                              referrerpolicy="no-referrer"
+                              class="w-full h-full min-h-[520px] border-0 block"
                             />
-                          </Show>
+                          </div>
                         </div>
-                      }
-                    >
-                      <div class="flex-1 flex justify-center bg-[var(--bg-subtle)] p-0 md:p-4 min-h-full">
-                        <div
-                          class={[
-                            "w-full bg-white transition-all duration-200 overflow-hidden md:border md:border-[var(--border)] md:rounded-lg md:shadow-[var(--shadow-sm)]",
-                            {
-                              "max-w-[768px] shadow-[var(--shadow-md)]":
-                                !isMobile() && htmlViewport() === "tablet",
-                              "max-w-[390px] rounded-2xl shadow-[var(--shadow-md)]":
-                                !isMobile() && htmlViewport() === "mobile",
-                            },
-                          ]}
-                        >
-                          <iframe
-                            title={detail().title}
-                            src={detail().rawUrl}
-                            sandbox="allow-scripts allow-forms allow-popups"
-                            referrerpolicy="no-referrer"
-                            class="w-full h-full min-h-[520px] border-0 block"
-                          />
-                        </div>
-                      </div>
-                    </Show>
-                  }
-                >
-                  <div class="max-w-[48rem] w-full mx-auto px-5 md:px-10 py-6 md:py-9 min-w-0">
-                    <Loading
-                      fallback={
-                        <div class="space-y-3 py-4">
-                          <div class="h-8 w-1/2 rounded bg-[var(--bg-subtle)] animate-pulse" />
-                          <div class="h-4 w-full rounded bg-[var(--bg-subtle)] animate-pulse" />
-                          <div class="h-4 w-4/5 rounded bg-[var(--bg-subtle)] animate-pulse" />
-                        </div>
-                      }
-                    >
-                      <NotionMarkdownEditor
-                        docId={detail().id}
-                        title={detail().title}
-                        content={detail().content ?? sourceCode() ?? ""}
-                        autoFocus={true}
-                        onHandle={(h) => {
-                          editorHandle = h;
-                        }}
-                        onSave={(payload) => handleInlineMarkdownSave(payload)}
-                      />
-                    </Loading>
-                  </div>
-                </Show>
-              }
-            >
-              <div class="p-4 md:p-6 max-w-[64rem] w-full mx-auto min-w-0">
-                <Show
-                  when={!loadingSource() && sourceCode() !== null}
-                  fallback={
-                    <div class="text-xs text-[var(--text-muted)] py-10 text-center">
-                      Loading source...
+                      </Show>
+                    }
+                  >
+                    <div class="max-w-[48rem] w-full mx-auto px-5 md:px-10 py-6 md:py-9 min-w-0">
+                      <Loading
+                        fallback={
+                          <div class="space-y-3 py-4">
+                            <div class="h-8 w-1/2 rounded bg-[var(--bg-subtle)] animate-pulse" />
+                            <div class="h-4 w-full rounded bg-[var(--bg-subtle)] animate-pulse" />
+                            <div class="h-4 w-4/5 rounded bg-[var(--bg-subtle)] animate-pulse" />
+                          </div>
+                        }
+                      >
+                        <NotionMarkdownEditor
+                          docId={detail().id}
+                          title={editorTitle()}
+                          content={editorContent()}
+                          autoFocus={true}
+                          paused={Boolean(conflict())}
+                          onHandle={(h) => {
+                            editorHandle = h;
+                          }}
+                          onDraftChange={(draft) => {
+                            if (conflict()) {
+                              setConflictLocalDraft(draft);
+                            }
+                          }}
+                          onSave={(payload) =>
+                            handleInlineMarkdownSave(payload)
+                          }
+                        />
+                      </Loading>
                     </div>
-                  }
-                >
-                  <Loading
+                  </Show>
+                }
+              >
+                <div class="p-4 md:p-6 max-w-[64rem] w-full mx-auto min-w-0">
+                  <Show
+                    when={
+                      !loadingSource() &&
+                      loadingRevisionVersion() === null &&
+                      displaySource() !== null
+                    }
                     fallback={
                       <div class="text-xs text-[var(--text-muted)] py-10 text-center">
-                        Highlighting source...
+                        Loading source...
                       </div>
                     }
                   >
-                    <SourceViewer
-                      code={sourceCode() ?? ""}
-                      lang={detail().type === "html" ? "html" : "markdown"}
-                    />
-                  </Loading>
-                </Show>
-              </div>
-            </Show>
-          )}
+                    <Loading
+                      fallback={
+                        <div class="text-xs text-[var(--text-muted)] py-10 text-center">
+                          Highlighting source...
+                        </div>
+                      }
+                    >
+                      <SourceViewer
+                        code={displaySource() ?? ""}
+                        lang={displayType() === "html" ? "html" : "markdown"}
+                      />
+                    </Loading>
+                  </Show>
+                </div>
+              </Show>
+            );
+          }}
         </Show>
       </div>
     );
@@ -2800,37 +3520,54 @@ export function DashboardPage(props: DashboardPageProps) {
                       {(summary) => (
                         <>
                           <div class="shrink-0 h-11 px-4 border-b border-[var(--border)] bg-[var(--surface)] flex items-center justify-between gap-2">
-                            <SegmentedControl
-                              class="art-segmented"
-                              value={viewMode()}
-                              onValueChange={(val) => {
-                                if (val === "preview" || val === "edit" || val === "source") {
-                                  void handleViewModeChange(val);
-                                }
-                              }}
-                            >
-                              <SegmentedControlIndicator class="art-segmented-indicator" />
-                              <SegmentedControlItem
-                                value="preview"
-                                class="art-segmented-item px-2.5 text-[11px]"
+                            <div class="flex items-center gap-2 min-w-0">
+                              <SegmentedControl
+                                class="art-segmented shrink-0"
+                                value={viewMode()}
+                                onValueChange={(val) => {
+                                  if (val === "preview" || val === "edit" || val === "source") {
+                                    void handleViewModeChange(val);
+                                  }
+                                }}
                               >
-                                Preview
-                              </SegmentedControlItem>
-                              <Show when={summary().type === "markdown"}>
+                                <SegmentedControlIndicator class="art-segmented-indicator" />
                                 <SegmentedControlItem
-                                  value="edit"
+                                  value="preview"
                                   class="art-segmented-item px-2.5 text-[11px]"
                                 >
-                                  Edit
+                                  Preview
                                 </SegmentedControlItem>
-                              </Show>
-                              <SegmentedControlItem
-                                value="source"
-                                class="art-segmented-item px-2.5 text-[11px]"
+                                <Show when={summary().type === "markdown"}>
+                                  <SegmentedControlItem
+                                    value="edit"
+                                    class="art-segmented-item px-2.5 text-[11px]"
+                                  >
+                                    Edit
+                                  </SegmentedControlItem>
+                                </Show>
+                                <SegmentedControlItem
+                                  value="source"
+                                  class="art-segmented-item px-2.5 text-[11px]"
+                                >
+                                  Source
+                                </SegmentedControlItem>
+                              </SegmentedControl>
+
+                              <button
+                                type="button"
+                                class="hidden md:inline-flex items-center gap-1 art-tag art-tag-version hover:border-[var(--border-strong)] cursor-pointer truncate max-w-[14rem]"
+                                title="View revision history"
+                                onClick={() => openDrawer("history")}
                               >
-                                Source
-                              </SegmentedControlItem>
-                            </SegmentedControl>
+                                <span>
+                                  v{currentVersion()} ·{" "}
+                                  {formatSourceLabel(currentEditSource())}
+                                </span>
+                                <span class="hidden xl:inline text-[var(--text-muted)] truncate">
+                                  · {formatRelativeTime(summary().updatedAt)}
+                                </span>
+                              </button>
+                            </div>
 
                             <div class="flex items-center gap-1.5 shrink-0">
                               <Show
@@ -2839,7 +3576,7 @@ export function DashboardPage(props: DashboardPageProps) {
                                   viewMode() === "preview"
                                 }
                               >
-                                <div class={isFullWidth() ? "lg:hidden" : ""}>
+                                <div class={showDesktopOutlineRail() ? "lg:hidden" : ""}>
                                   <OutlinePopover
                                     headings={outlineHeadings()}
                                     scrollContainer={previewScrollEl}
@@ -2853,7 +3590,7 @@ export function DashboardPage(props: DashboardPageProps) {
                                   viewMode() === "preview"
                                 }
                               >
-                                <div class="hidden xl:block">
+                                <div class={isFullWidth() ? "hidden lg:block" : "hidden 2xl:block"}>
                                   <SegmentedControl
                                     class="art-segmented"
                                     value={htmlViewport()}
@@ -2889,6 +3626,51 @@ export function DashboardPage(props: DashboardPageProps) {
                                   </SegmentedControl>
                                 </div>
                               </Show>
+
+                              <button
+                                type="button"
+                                class={[
+                                  "art-btn art-btn-sm h-7 px-2 text-[11.5px] shrink-0",
+                                  {
+                                    "art-btn-active":
+                                      drawerOpen() && drawerTab() === "comments",
+                                  },
+                                ]}
+                                aria-pressed={
+                                  drawerOpen() && drawerTab() === "comments"
+                                    ? "true"
+                                    : "false"
+                                }
+                                onClick={() => toggleDrawerTab("comments")}
+                              >
+                                <MessageSquareIcon class="w-3.5 h-3.5" />
+                                <span>Comments</span>
+                                <Show when={currentOpenCommentCount() > 0}>
+                                  <span class="art-tag art-tag-comment">
+                                    {currentOpenCommentCount()}
+                                  </span>
+                                </Show>
+                              </button>
+
+                              <button
+                                type="button"
+                                class={[
+                                  "art-btn art-btn-sm h-7 px-2 text-[11.5px] shrink-0",
+                                  {
+                                    "art-btn-active":
+                                      drawerOpen() && drawerTab() === "history",
+                                  },
+                                ]}
+                                aria-pressed={
+                                  drawerOpen() && drawerTab() === "history"
+                                    ? "true"
+                                    : "false"
+                                }
+                                onClick={() => toggleDrawerTab("history")}
+                              >
+                                <HistoryIcon class="w-3.5 h-3.5" />
+                                <span>History</span>
+                              </button>
 
                               <button
                                 type="button"
@@ -2952,7 +3734,107 @@ export function DashboardPage(props: DashboardPageProps) {
                             </div>
                           </div>
 
-                          {renderPreviewContent()}
+                          <div class="flex-1 min-h-0 flex overflow-hidden">
+                            <div class="flex-1 min-w-0 flex flex-col min-h-0">
+                              <Show when={previewRevision()}>
+                                {(rev) => (
+                                  <RevisionBanner
+                                    revision={rev()}
+                                    currentVersion={currentVersion()}
+                                    restoring={restoringRevision()}
+                                    onBackToLatest={() => exitRevisionPreview()}
+                                    onRestore={() => handleRestoreRevision()}
+                                  />
+                                )}
+                              </Show>
+
+                              <Show when={conflict() && conflictLocalDraft()}>
+                                <ConflictBanner
+                                  conflict={conflict()!}
+                                  expectedVersion={conflictExpectedVersion()}
+                                  draftTitle={conflictLocalDraft()!.title}
+                                  draftContent={conflictLocalDraft()!.content}
+                                  resolving={resolvingConflict()}
+                                  onReloadLatest={() =>
+                                    handleConflictReloadLatest()
+                                  }
+                                  onForceSave={() => handleConflictForceSave()}
+                                />
+                              </Show>
+
+                              {renderPreviewContent()}
+                            </div>
+
+                            <Show when={selectedDetail()}>
+                              {(detail) => (
+                                <ArtifactSideDrawer
+                                  open={drawerOpen()}
+                                  activeTab={drawerTab()}
+                                  openCommentCount={currentOpenCommentCount()}
+                                  revisionCount={revisions().length}
+                                  onTabChange={(tab) => setDrawerTab(tab)}
+                                  onClose={() => setDrawerOpen(false)}
+                                  commentsContent={
+                                    <CommentsPanel
+                                      artifactId={detail().id}
+                                      artifactType={detail().type}
+                                      currentVersion={currentVersion()}
+                                      comments={filteredComments()}
+                                      openCount={commentOpenCount()}
+                                      resolvedCount={commentResolvedCount()}
+                                      filter={commentFilter()}
+                                      loading={loadingComments()}
+                                      error={commentsError()}
+                                      pendingAnchor={pendingAnchor()}
+                                      activeCommentId={activeCommentId()}
+                                      onFilterChange={(next) =>
+                                        setCommentFilter(next)
+                                      }
+                                      onClearPendingAnchor={() =>
+                                        setPendingAnchor(null)
+                                      }
+                                      onAddComment={(input) =>
+                                        handleAddComment(input)
+                                      }
+                                      onReply={(parentId, body, opts) =>
+                                        handleReplyComment(parentId, body, opts)
+                                      }
+                                      onToggleResolve={(comment) =>
+                                        handleToggleResolveComment(comment)
+                                      }
+                                      onDeleteComment={(commentId) =>
+                                        handleDeleteComment(commentId)
+                                      }
+                                      onQuoteClick={(comment) =>
+                                        handleCommentQuoteClick(comment)
+                                      }
+                                      onRetry={() =>
+                                        void refreshComments(detail().id)
+                                      }
+                                    />
+                                  }
+                                  historyContent={
+                                    <HistoryPanel
+                                      revisions={revisions()}
+                                      currentVersion={currentVersion()}
+                                      viewingVersion={
+                                        previewRevision()?.version ?? null
+                                      }
+                                      loading={loadingRevisions()}
+                                      loadingVersion={loadingRevisionVersion()}
+                                      error={revisionsError()}
+                                      onSelectVersion={(v) =>
+                                        void handleSelectRevision(v)
+                                      }
+                                      onRetry={() =>
+                                        void refreshRevisions(detail().id)
+                                      }
+                                    />
+                                  }
+                                />
+                              )}
+                            </Show>
+                          </div>
                         </>
                       )}
                     </Show>
@@ -3018,35 +3900,74 @@ export function DashboardPage(props: DashboardPageProps) {
                 >
                   {(summary) => (
                     <div class="flex-1 min-h-0 flex flex-col bg-[var(--surface)] relative">
-                      {/* Single Slim Mobile Reader Bar: ← Back + (Done if editing/source) + Copy + Info */}
-                      <div class="shrink-0 h-11 px-2.5 border-b border-[var(--border)] bg-[var(--surface)] flex items-center justify-between gap-2">
+                      {/* Single Slim Mobile Reader Bar: ← Back + (Done if editing/source) + Comments + History + Copy + Info */}
+                      <div class="shrink-0 h-11 px-2 border-b border-[var(--border)] bg-[var(--surface)] flex items-center justify-between gap-1.5">
                         <button
                           type="button"
-                          class="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text)] bg-transparent border-0 px-1.5 py-1.5 rounded-md cursor-pointer min-w-0"
+                          class="inline-flex items-center gap-1 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text)] bg-transparent border-0 px-1 py-1.5 rounded-md cursor-pointer min-w-0"
                           onClick={() => {
-                            if (viewMode() === "edit") {
+                            if (viewMode() === "edit" && !conflict()) {
                               void editorHandle?.flushSave();
                             }
                             setMobileShareOpen(false);
+                            setDrawerOpen(false);
                             setMobilePane("list");
                           }}
                         >
                           <ArrowLeftIcon class="w-4 h-4 shrink-0" />
-                          <span class="truncate max-w-[10rem]">
+                          <span class="truncate max-w-[6.5rem]">
                             {activeListTitle()}
                           </span>
                         </button>
 
-                        <div class="flex items-center gap-1.5 shrink-0">
+                        <div class="flex items-center gap-1 shrink-0">
                           <Show when={viewMode() !== "preview"}>
                             <button
                               type="button"
-                              class="art-btn art-btn-sm h-8 px-2.5 text-xs shrink-0"
+                              class="art-btn art-btn-sm h-8 px-2 text-xs shrink-0"
                               onClick={() => void handleViewModeChange("preview")}
                             >
                               {viewMode() === "edit" ? "Done" : "Preview"}
                             </button>
                           </Show>
+
+                          <button
+                            type="button"
+                            class={[
+                              "art-btn art-btn-sm h-8 px-2 text-xs shrink-0",
+                              {
+                                "art-btn-active":
+                                  drawerOpen() && drawerTab() === "comments",
+                              },
+                            ]}
+                            aria-label="Comments"
+                            onClick={() => toggleDrawerTab("comments")}
+                          >
+                            <MessageSquareIcon class="w-3.5 h-3.5" />
+                            <Show when={currentOpenCommentCount() > 0}>
+                              <span class="art-tag art-tag-comment">
+                                {currentOpenCommentCount()}
+                              </span>
+                            </Show>
+                          </button>
+
+                          <button
+                            type="button"
+                            class={[
+                              "art-btn art-btn-sm h-8 px-2 text-xs shrink-0",
+                              {
+                                "art-btn-active":
+                                  drawerOpen() && drawerTab() === "history",
+                              },
+                            ]}
+                            aria-label="Revision history"
+                            onClick={() => toggleDrawerTab("history")}
+                          >
+                            <HistoryIcon class="w-3.5 h-3.5" />
+                            <span class="font-mono text-[11px]">
+                              v{currentVersion()}
+                            </span>
+                          </button>
 
                           <button
                             type="button"
@@ -3076,7 +3997,10 @@ export function DashboardPage(props: DashboardPageProps) {
                             ]}
                             aria-label="Share and folder options"
                             aria-expanded={mobileShareOpen() ? "true" : "false"}
-                            onClick={() => setMobileShareOpen((v) => !v)}
+                            onClick={() => {
+                              setDrawerOpen(false);
+                              setMobileShareOpen((v) => !v);
+                            }}
                           >
                             <FolderIcon class="w-3.5 h-3.5" />
                             <span>Info</span>
@@ -3084,13 +4008,39 @@ export function DashboardPage(props: DashboardPageProps) {
                         </div>
                       </div>
 
+                      <Show when={previewRevision()}>
+                        {(rev) => (
+                          <RevisionBanner
+                            revision={rev()}
+                            currentVersion={currentVersion()}
+                            restoring={restoringRevision()}
+                            onBackToLatest={() => exitRevisionPreview()}
+                            onRestore={() => handleRestoreRevision()}
+                          />
+                        )}
+                      </Show>
+
+                      <Show when={conflict() && conflictLocalDraft()}>
+                        <ConflictBanner
+                          conflict={conflict()!}
+                          expectedVersion={conflictExpectedVersion()}
+                          draftTitle={conflictLocalDraft()!.title}
+                          draftContent={conflictLocalDraft()!.content}
+                          resolving={resolvingConflict()}
+                          onReloadLatest={() => handleConflictReloadLatest()}
+                          onForceSave={() => handleConflictForceSave()}
+                        />
+                      </Show>
+
                       {/* Full-Width 390px Reading / Editing Canvas */}
                       {renderPreviewContent()}
 
                       <Show
                         when={
                           summary().type === "markdown" &&
-                          viewMode() === "preview"
+                          viewMode() === "preview" &&
+                          !drawerOpen() &&
+                          !mobileShareOpen()
                         }
                       >
                         <MobileOutlineSheet
@@ -3102,6 +4052,73 @@ export function DashboardPage(props: DashboardPageProps) {
                       {/* Slide-Up Document Info & Actions Sheet */}
                       <Show when={mobileShareOpen()}>
                         {renderMobileInfoSheet(summary())}
+                      </Show>
+
+                      {/* Mobile Bottom Sheet for Comments & Revision History */}
+                      <Show when={selectedDetail()}>
+                        {(detail) => (
+                          <ArtifactSideDrawer
+                            open={drawerOpen()}
+                            activeTab={drawerTab()}
+                            openCommentCount={currentOpenCommentCount()}
+                            revisionCount={revisions().length}
+                            onTabChange={(tab) => setDrawerTab(tab)}
+                            onClose={() => setDrawerOpen(false)}
+                            commentsContent={
+                              <CommentsPanel
+                                artifactId={detail().id}
+                                artifactType={detail().type}
+                                currentVersion={currentVersion()}
+                                comments={filteredComments()}
+                                openCount={commentOpenCount()}
+                                resolvedCount={commentResolvedCount()}
+                                filter={commentFilter()}
+                                loading={loadingComments()}
+                                error={commentsError()}
+                                pendingAnchor={pendingAnchor()}
+                                activeCommentId={activeCommentId()}
+                                onFilterChange={(next) => setCommentFilter(next)}
+                                onClearPendingAnchor={() =>
+                                  setPendingAnchor(null)
+                                }
+                                onAddComment={(input) =>
+                                  handleAddComment(input)
+                                }
+                                onReply={(parentId, body, opts) =>
+                                  handleReplyComment(parentId, body, opts)
+                                }
+                                onToggleResolve={(comment) =>
+                                  handleToggleResolveComment(comment)
+                                }
+                                onDeleteComment={(commentId) =>
+                                  handleDeleteComment(commentId)
+                                }
+                                onQuoteClick={(comment) =>
+                                  handleCommentQuoteClick(comment)
+                                }
+                                onRetry={() => void refreshComments(detail().id)}
+                              />
+                            }
+                            historyContent={
+                              <HistoryPanel
+                                revisions={revisions()}
+                                currentVersion={currentVersion()}
+                                viewingVersion={
+                                  previewRevision()?.version ?? null
+                                }
+                                loading={loadingRevisions()}
+                                loadingVersion={loadingRevisionVersion()}
+                                error={revisionsError()}
+                                onSelectVersion={(v) =>
+                                  void handleSelectRevision(v)
+                                }
+                                onRetry={() =>
+                                  void refreshRevisions(detail().id)
+                                }
+                              />
+                            }
+                          />
+                        )}
                       </Show>
                     </div>
                   )}
@@ -3134,8 +4151,21 @@ export function DashboardPage(props: DashboardPageProps) {
             }
             return [saved, ...prev];
           });
+          const wasAlreadySelected = selectedId() === saved.id;
           setDocUrlSynced(true);
           setSelectedId(saved.id);
+          if (wasAlreadySelected) {
+            exitRevisionPreview();
+            setConflict(null);
+            setConflictLocalDraft(null);
+            if (
+              loadedRevisionsForId === saved.id ||
+              (drawerOpen() && drawerTab() === "history")
+            ) {
+              loadedRevisionsForId = saved.id;
+              void refreshRevisions(saved.id);
+            }
+          }
           if (isMobile()) {
             setMobilePane("preview");
           } else {
@@ -3143,6 +4173,7 @@ export function DashboardPage(props: DashboardPageProps) {
           }
           if (selectedDetail()?.id === saved.id) {
             void loadArtifact(saved.id).then((d) => {
+              if (selectedId() !== saved.id) return;
               setSelectedDetail(d);
               if (d.content !== undefined) setSourceCode(d.content);
             });

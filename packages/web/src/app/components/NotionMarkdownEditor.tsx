@@ -16,6 +16,7 @@ import {
   type SlashCommandItem,
 } from "../lib/markdown-editor-extensions.js";
 import { isMacPlatform } from "../lib/shortcuts.js";
+import { ApiError } from "../lib/api.js";
 import {
   CheckIcon,
   ChevronDownIcon,
@@ -29,6 +30,8 @@ import {
 export interface NotionMarkdownEditorHandle {
   flushSave: () => Promise<void>;
   focus: () => void;
+  resetContent: (title: string, content: string) => void;
+  getDraft: () => { title: string; content: string };
 }
 
 export interface NotionMarkdownEditorProps {
@@ -38,12 +41,21 @@ export interface NotionMarkdownEditorProps {
   isDraft?: boolean;
   autoFocus?: boolean;
   placeholder?: string;
+  /** Halts debounced autosave and Cmd/Ctrl+S saves while a 409 conflict banner is active. */
+  paused?: boolean;
   onSave: (payload: { title: string; content: string }) => Promise<void>;
   onDirtyChange?: (dirty: boolean) => void;
+  onDraftChange?: (draft: { title: string; content: string }) => void;
   onHandle?: (handle: NotionMarkdownEditorHandle | null) => void;
 }
 
-type SaveStatus = "saved" | "dirty" | "saving" | "error" | "draft-empty";
+type SaveStatus =
+  | "saved"
+  | "dirty"
+  | "saving"
+  | "error"
+  | "conflict"
+  | "draft-empty";
 
 interface SlashMenuState {
   open: boolean;
@@ -89,6 +101,17 @@ function countWords(text: string): number {
   const cleaned = text.trim();
   if (!cleaned) return 0;
   return cleaned.split(/\s+/).length;
+}
+
+function isVersionConflictError(err: unknown): boolean {
+  if (err instanceof ApiError) {
+    return err.status === 409 && err.code === "VERSION_CONFLICT";
+  }
+  if (err && typeof err === "object") {
+    const rec = err as { status?: unknown; code?: unknown };
+    return rec.status === 409 && rec.code === "VERSION_CONFLICT";
+  }
+  return false;
 }
 
 function getBlockLabel(editor: Editor): string {
@@ -409,6 +432,11 @@ export function NotionMarkdownEditor(props: NotionMarkdownEditorProps) {
   async function performSaveNow(): Promise<void> {
     clearSaveTimer();
 
+    if (props.paused) {
+      pendingResave = false;
+      return;
+    }
+
     if (activeSavePromise) {
       pendingResave = true;
       await activeSavePromise;
@@ -434,6 +462,7 @@ export function NotionMarkdownEditor(props: NotionMarkdownEditorProps) {
     setSaveError(null);
 
     const run = (async () => {
+      let hadConflict = false;
       try {
         await props.onSave({ title: cleanTitle, content: cleanMd });
         lastSavedTitle = cleanTitle;
@@ -444,13 +473,23 @@ export function NotionMarkdownEditor(props: NotionMarkdownEditorProps) {
         setSaveStatus(stillDirty ? "dirty" : "saved");
         props.onDirtyChange?.(stillDirty);
       } catch (err) {
-        setSaveStatus("error");
-        setSaveError(err instanceof Error ? err.message : "Failed to save");
+        if (isVersionConflictError(err)) {
+          hadConflict = true;
+          clearSaveTimer();
+          pendingResave = false;
+          setSaveStatus("conflict");
+          setSaveError("Version conflict — autosave paused");
+          props.onDirtyChange?.(true);
+        } else {
+          setSaveStatus("error");
+          setSaveError(err instanceof Error ? err.message : "Failed to save");
+          props.onDirtyChange?.(true);
+        }
       } finally {
         activeSavePromise = null;
         if (pendingResave) {
           pendingResave = false;
-          if (isContentDirty()) {
+          if (!hadConflict && !props.paused && isContentDirty()) {
             void performSaveNow();
           }
         }
@@ -461,15 +500,28 @@ export function NotionMarkdownEditor(props: NotionMarkdownEditorProps) {
     await run;
   }
 
-  function scheduleAutosave() {
+  function scheduleAutosave(overrideTitle?: string) {
     if (suppressDirty) return;
-    const cleanTitle = titleDraft().trim();
+    const rawTitle = overrideTitle ?? titleDraft();
+    const cleanTitle = rawTitle.trim();
     const cleanMd = currentMarkdown();
+    props.onDraftChange?.({ title: rawTitle, content: cleanMd });
 
     if (!cleanTitle || !cleanMd.trim()) {
       clearSaveTimer();
-      setSaveStatus("draft-empty");
+      if (!props.paused) {
+        setSaveStatus("draft-empty");
+      }
       props.onDirtyChange?.(false);
+      return;
+    }
+
+    if (props.paused) {
+      clearSaveTimer();
+      pendingResave = false;
+      setSaveStatus("conflict");
+      setSaveError("Version conflict — autosave paused");
+      props.onDirtyChange?.(true);
       return;
     }
 
@@ -487,8 +539,52 @@ export function NotionMarkdownEditor(props: NotionMarkdownEditorProps) {
     clearSaveTimer();
     saveTimer = setTimeout(() => {
       saveTimer = null;
-      void performSaveNow();
+      if (!props.paused) {
+        void performSaveNow();
+      }
     }, AUTOSAVE_DEBOUNCE_MS);
+  }
+
+  function resetContent(nextTitle: string, nextContent: string) {
+    clearSaveTimer();
+    pendingResave = false;
+    suppressDirty = true;
+
+    setTitleDraft(nextTitle);
+
+    if (editor) {
+      const incomingNormalized = normalizeMarkdownOutput(nextContent);
+      const needsEditorReplace = incomingNormalized !== currentMarkdown();
+      if (needsEditorReplace) {
+        editor.commands.setContent(nextContent, {
+          contentType: "markdown",
+          emitUpdate: false,
+        });
+        closeSlashMenu();
+        setBlockMenuOpen(false);
+        setHoveredBlock(null);
+        setBubble((prev) => ({ ...prev, open: false }));
+        setTableBar((prev) => ({ ...prev, open: false }));
+      }
+      lastSavedTitle = nextTitle;
+      lastSavedContent = normalizeMarkdownOutput(editor.getMarkdown());
+      setWordCount(countWords(editor.getText()));
+    } else {
+      lastSavedTitle = nextTitle;
+      lastSavedContent = normalizeMarkdownOutput(nextContent);
+      setWordCount(countWords(nextContent));
+    }
+
+    const isEmptyDraft =
+      Boolean(props.isDraft) && !nextTitle.trim() && !nextContent.trim();
+    setSaveStatus(isEmptyDraft ? "draft-empty" : "saved");
+    setSaveError(null);
+    props.onDirtyChange?.(false);
+
+    queueMicrotask(() => {
+      suppressDirty = false;
+      autoSizeTitle(titleInputRef);
+    });
   }
 
   function handleSurfaceMouseMove(e: MouseEvent) {
@@ -783,13 +879,20 @@ export function NotionMarkdownEditor(props: NotionMarkdownEditorProps) {
     const handle: NotionMarkdownEditorHandle = {
       flushSave: () => performSaveNow(),
       focus: () => ed.commands.focus(),
+      resetContent,
+      getDraft: () => ({
+        title: titleDraft().trim(),
+        content: currentMarkdown(),
+      }),
     };
     props.onHandle?.(handle);
 
     const onGlobalKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === "s") {
         e.preventDefault();
-        void performSaveNow();
+        if (!props.paused) {
+          void performSaveNow();
+        }
       }
     };
 
@@ -837,6 +940,7 @@ export function NotionMarkdownEditor(props: NotionMarkdownEditorProps) {
       }
 
       clearSaveTimer();
+      pendingResave = false;
       suppressDirty = true;
       loadedDocId = id;
       setTitleDraft(title);
@@ -856,6 +960,25 @@ export function NotionMarkdownEditor(props: NotionMarkdownEditorProps) {
       });
     },
     { defer: true }
+  );
+
+  // Sync conflict-paused state cleanly without spurious re-runs (runs on mount too when paused=true)
+  const isPaused = createMemo(() => Boolean(props.paused));
+  createEffect(
+    () => isPaused(),
+    (paused, prevPaused) => {
+      if (paused) {
+        clearSaveTimer();
+        pendingResave = false;
+        setSaveStatus("conflict");
+        setSaveError("Version conflict — autosave paused");
+      } else if (prevPaused === true) {
+        const dirty = isContentDirty();
+        setSaveStatus(dirty ? "dirty" : "saved");
+        setSaveError(null);
+        props.onDirtyChange?.(dirty);
+      }
+    }
   );
 
   // Keep active slash item scrolled into view
@@ -881,6 +1004,7 @@ export function NotionMarkdownEditor(props: NotionMarkdownEditorProps) {
                 "is-dirty": saveStatus() === "dirty",
                 "is-saving": saveStatus() === "saving",
                 "is-error": saveStatus() === "error",
+                "is-conflict": saveStatus() === "conflict",
                 "is-draft": saveStatus() === "draft-empty",
               },
             ]}
@@ -893,15 +1017,17 @@ export function NotionMarkdownEditor(props: NotionMarkdownEditorProps) {
                   ? "Saving…"
                   : saveStatus() === "dirty"
                     ? "Unsaved changes"
-                    : saveStatus() === "error"
-                      ? saveError() || "Save failed"
-                      : props.isDraft
-                        ? "New draft — start writing to publish"
-                        : "Add title & content to save"}
+                    : saveStatus() === "conflict"
+                      ? "Version conflict · autosave paused"
+                      : saveStatus() === "error"
+                        ? saveError() || "Save failed"
+                        : props.isDraft
+                          ? "New draft — start writing to publish"
+                          : "Add title & content to save"}
             </span>
           </span>
 
-          <Show when={saveStatus() === "error"}>
+          <Show when={saveStatus() === "error" && !props.paused}>
             <button
               type="button"
               class="text-xs font-medium text-[var(--accent)] hover:underline bg-transparent border-0 p-0 cursor-pointer"
@@ -932,7 +1058,12 @@ export function NotionMarkdownEditor(props: NotionMarkdownEditorProps) {
             <span>Insert</span>
           </button>
 
-          <Show when={saveStatus() === "dirty" || saveStatus() === "error"}>
+          <Show
+            when={
+              (saveStatus() === "dirty" || saveStatus() === "error") &&
+              !props.paused
+            }
+          >
             <button
               type="button"
               class="art-btn art-btn-primary art-btn-sm h-7 px-2.5 text-xs"
@@ -964,8 +1095,9 @@ export function NotionMarkdownEditor(props: NotionMarkdownEditorProps) {
               placeholder="Untitled document"
               value={titleDraft()}
               onInput={(e) => {
-                setTitleDraft(e.currentTarget.value);
-                scheduleAutosave();
+                const nextTitle = e.currentTarget.value;
+                setTitleDraft(nextTitle);
+                scheduleAutosave(nextTitle);
               }}
               onKeyDown={(e) => {
                 if (e.key === "Enter") {
@@ -992,9 +1124,10 @@ export function NotionMarkdownEditor(props: NotionMarkdownEditorProps) {
             aria-label="Document title"
             value={titleDraft()}
             onInput={(e) => {
-              setTitleDraft(e.currentTarget.value);
+              const nextTitle = e.currentTarget.value;
+              setTitleDraft(nextTitle);
               autoSizeTitle(e.currentTarget);
-              scheduleAutosave();
+              scheduleAutosave(nextTitle);
             }}
             onKeyDown={(e) => {
               if (e.key === "Enter") {

@@ -89,13 +89,27 @@ async function importHmacKey(secret: string): Promise<CryptoKey> {
   );
 }
 
+function isValidSandboxVersion(version: number): boolean {
+  return Number.isSafeInteger(version) && version >= 1;
+}
+
 export async function signSandboxToken(
   artifactId: string,
   expiresAtSec: number,
-  secret: string
+  secret: string,
+  version?: number
 ): Promise<string> {
+  if (!Number.isFinite(expiresAtSec)) {
+    throw new RangeError("Sandbox token expiration must be a finite number");
+  }
+  if (version !== undefined && !isValidSandboxVersion(version)) {
+    throw new RangeError("Sandbox token version must be a positive integer");
+  }
   const key = await importHmacKey(secret);
-  const payload = `${artifactId}:${expiresAtSec}`;
+  const payload =
+    version === undefined
+      ? `${artifactId}:${expiresAtSec}`
+      : `${artifactId}:v${version}:${expiresAtSec}`;
   const sig = await crypto.subtle.sign("HMAC", key, encoder.encode(payload));
   return toBase64Url(new Uint8Array(sig));
 }
@@ -105,19 +119,20 @@ export async function verifySandboxToken(
   expiresAtSec: number,
   signature: string,
   secret: string,
-  nowSec = Math.floor(Date.now() / 1000)
+  nowSec = Math.floor(Date.now() / 1000),
+  version?: number
 ): Promise<boolean> {
-  if (!Number.isFinite(expiresAtSec) || expiresAtSec < nowSec) {
+  if (!signature || !Number.isFinite(expiresAtSec) || expiresAtSec < nowSec) {
     return false;
   }
-  const expected = await signSandboxToken(artifactId, expiresAtSec, secret);
-  if (expected.length !== signature.length) {
+  if (version !== undefined && !isValidSandboxVersion(version)) {
     return false;
   }
-  // Constant-time string comparison
-  let diff = 0;
-  for (let i = 0; i < expected.length; i++) {
-    diff |= expected.charCodeAt(i) ^ signature.charCodeAt(i);
-  }
-  return diff === 0;
+  const expected = await signSandboxToken(
+    artifactId,
+    expiresAtSec,
+    secret,
+    version
+  );
+  return constantTimeEqual(expected, signature);
 }

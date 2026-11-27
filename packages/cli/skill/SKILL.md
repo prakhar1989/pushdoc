@@ -1,6 +1,6 @@
 ---
 name: pushdoc
-description: Publish, organize into folders (max depth 2), and share interactive HTML prototypes or Markdown documents (with Mermaid diagrams) as unlisted or private URLs using the Pushdoc CLI.
+description: Publish, version, review via owner-only comments, organize into folders (max depth 2), and share interactive HTML prototypes or Markdown documents (with Mermaid diagrams) as unlisted or private URLs using the Pushdoc CLI.
 ---
 
 # Pushdoc Publishing & Organization Skill
@@ -10,7 +10,8 @@ Use the `pushdoc` CLI to publish self-contained **HTML** prototypes or **Markdow
 ## When to Use
 - The user asks to share, publish, or host a Markdown document, report, RFC, or architecture diagram.
 - The user asks to share an interactive HTML prototype, visualization, dashboard, or mini-app.
-- The user asks to update a previously published doc in-place.
+- The user asks to update a previously published doc in-place (with version tracking and conflict protection).
+- The user asks to inspect or restore revision history, or read/reply to/resolve owner-only review comments.
 - The user asks to organize, sort, rename, or move Pushdoc artifacts into project folders.
 
 ## Publishing Workflow
@@ -33,8 +34,11 @@ Use the `pushdoc` CLI to publish self-contained **HTML** prototypes or **Markdow
    - If `pushdoc` isn't on `PATH`, run `~/.local/bin/pushdoc`.
 4. **Iterate in-place** using `--id` so the URL stays stable:
    ```bash
-   pushdoc push ./report.md --id x9K2mP7qR4vN
+   pushdoc push ./report.md --id x9K2mP7qR4vN --expected-version 2 --message "Tighten rollout plan"
    ```
+   - Every content, title, or type edit creates a new immutable version (`v2`, `v3`, ...).
+   - Pass `--expected-version <N>` to prevent overwriting concurrent edits (from web, MCP, or CLI). On HTTP `409 VERSION_CONFLICT`, inspect the latest version before merging and retrying — never blindly overwrite.
+   - Pass `--message "..."` to record a short change summary in revision history.
 5. **Return the URL** directly to the user.
 
 ## Organizing Docs with Folders (`n = 2`)
@@ -62,6 +66,31 @@ Pushdoc organizes artifacts into up to **2 levels** (`project` or `project/subfo
   pushdoc folder rename myproject/specs rfcs
   pushdoc folder delete myproject/old-folder
   ```
+
+## Revision History & Restore
+
+Revision history is **strictly owner-only** (visible only to you and your CLI/MCP agents, never exposed on `public` links):
+
+```bash
+pushdoc history <id> [--json]                  # List revisions (version, source, message, time)
+pushdoc restore <id> <version> [--message "..."] [--json]
+                                               # Restore an older version as a new v(N+1) revision
+```
+
+- `restore` is non-destructive: it publishes the historical snapshot as a new `v(N+1)` revision without rewriting or deleting prior versions.
+
+## Owner-Only Comment Review Loop
+
+```bash
+pushdoc comments <id> [--open|--resolved|--all] [--json]
+pushdoc comment add <id> "<body>" [--quote "<excerpt>"] [--heading "<section>"] [--json]
+pushdoc comment reply <artifact-id> <comment-id> "<body>" [--resolve] [--json]
+pushdoc comment resolve <artifact-id> <comment-id> [--json]
+pushdoc comment reopen <artifact-id> <comment-id> [--json]
+```
+
+- **Recommended review loop:** Run `pushdoc comments <id> --open` to inspect feedback → update the doc with `pushdoc push ./file.md --id <id> --expected-version <N> --message "..."` → close each addressed thread with `pushdoc comment reply <id> <comment-id> "Fixed in v(N+1)" --resolve`.
+- **Privacy:** Comments and revision history are strictly owner-only — visible only to you and your CLI/MCP agents, and never exposed on `public` (unlisted) links.
 
 ## First-Time Install & Login
 

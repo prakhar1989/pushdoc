@@ -1,0 +1,1994 @@
+import {
+  MAX_ARTIFACT_BYTES,
+  generateArtifactId,
+  generateCommentId,
+  generateRevisionId,
+  utf8ByteLength,
+  type ArtifactComment,
+  type ArtifactDetail,
+  type ArtifactRevisionDetail,
+  type ArtifactRevisionSummary,
+  type ArtifactSummary,
+  type ArtifactType,
+  type ArtifactVisibility,
+  type CommentStatus,
+  type CreateArtifactInput,
+  type CreateCommentInput,
+  type EditSource,
+  type UpdateArtifactInput,
+  type UpdateCommentInput,
+  type UserSummary,
+  type VersionConflictResponse,
+} from "@artifacts/shared";
+import {
+  canAccessArtifact,
+  getArtifactAccessDenial,
+  type ArtifactAction,
+} from "./access.js";
+import { signSandboxToken } from "./crypto.js";
+import { getSigningSecret, type Env } from "./env.js";
+import {
+  resolveFolderById,
+  resolveFolderByPath,
+  resolveOrCreateFolderPath,
+} from "./routes/folders.js";
+import {
+  SNIPPET_MARK_END,
+  SNIPPET_MARK_START,
+  buildFtsQuery,
+  deleteArtifactSearchIndex,
+  ensureUserSearchIndex,
+  normalizeSearchSnippet,
+  upsertArtifactSearchIndex,
+} from "./search.js";
+
+export type ServiceErrorCode =
+  | "VALIDATION_ERROR"
+  | "AUTH_REQUIRED"
+  | "FORBIDDEN"
+  | "NOT_FOUND"
+  | "PAYLOAD_TOO_LARGE"
+  | "VERSION_CONFLICT"
+  | "INVALID_FOLDER_PATH";
+
+export class ServiceError extends Error {
+  readonly status: 400 | 401 | 403 | 404 | 409 | 413;
+  readonly code: ServiceErrorCode;
+  readonly data?: Record<string, unknown>;
+
+  constructor(
+    status: 400 | 401 | 403 | 404 | 409 | 413,
+    code: ServiceErrorCode,
+    message: string,
+    data?: Record<string, unknown>
+  ) {
+    super(message);
+    this.name = "ServiceError";
+    this.status = status;
+    this.code = code;
+    this.data = data;
+  }
+}
+
+interface ArtifactRow {
+  id: string;
+  user_id: string;
+  title: string;
+  type: ArtifactType;
+  visibility: ArtifactVisibility;
+  folder_id: string | null;
+  folder_path?: string | null;
+  r2_key: string;
+  size_bytes: number;
+  version?: number;
+  last_edit_source?: EditSource;
+  created_at: number;
+  updated_at: number;
+  author_name?: string | null;
+  match_snippet?: string | null;
+  open_comment_count?: number | null;
+}
+
+interface RevisionRow {
+  id: string;
+  artifact_id: string;
+  version: number;
+  title: string;
+  r2_key: string;
+  size_bytes: number;
+  author_id: string | null;
+  author_name?: string | null;
+  source: EditSource;
+  message: string | null;
+  created_at: number;
+}
+
+interface CommentRow {
+  id: string;
+  artifact_id: string;
+  parent_id: string | null;
+  revision_version: number;
+  author_id: string | null;
+  author_name?: string | null;
+  source: EditSource;
+  anchor_heading: string | null;
+  anchor_quote: string | null;
+  body: string;
+  status: CommentStatus;
+  resolved_by: string | null;
+  resolved_at: number | null;
+  created_at: number;
+  updated_at: number;
+}
+
+const FOLDER_JOIN_SQL = `
+  LEFT JOIN folders f ON f.id = a.folder_id
+  LEFT JOIN folders pf ON pf.id = f.parent_id
+`;
+
+const FOLDER_PATH_EXPR = `
+  CASE
+    WHEN f.id IS NULL THEN NULL
+    WHEN pf.slug IS NOT NULL THEN pf.slug || '/' || f.slug
+    ELSE f.slug
+  END AS folder_path
+`;
+
+const OPEN_COMMENT_COUNT_EXPR = `
+  (SELECT COUNT(*)
+   FROM artifact_comments ac
+   WHERE ac.artifact_id = a.id
+     AND ac.parent_id IS NULL
+     AND ac.status = 'open') AS open_comment_count
+`;
+
+export function extForType(type: ArtifactType): "html" | "md" {
+  return type === "html" ? "html" : "md";
+}
+
+export function versionedR2KeyFor(
+  userId: string,
+  artifactId: string,
+  version: number,
+  type: ArtifactType
+): string {
+  return `${userId}/${artifactId}/v${version}.${extForType(type)}`;
+}
+
+export function contentTypeFor(type: ArtifactType): string {
+  return type === "html"
+    ? "text/html; charset=utf-8"
+    : "text/markdown; charset=utf-8";
+}
+
+export function inferArtifactTypeFromR2Key(
+  r2Key: string,
+  fallback: ArtifactType = "markdown"
+): ArtifactType {
+  const lower = r2Key.toLowerCase();
+  if (lower.endsWith(".html") || lower.endsWith(".htm")) {
+    return "html";
+  }
+  if (lower.endsWith(".md") || lower.endsWith(".markdown")) {
+    return "markdown";
+  }
+  return fallback;
+}
+
+export async function buildRawUrl(
+  env: Env,
+  sandboxOrigin: string,
+  artifactId: string,
+  options: { visibility: ArtifactVisibility; version?: number }
+): Promise<string> {
+  if (options.version !== undefined) {
+    const exp = Math.floor(Date.now() / 1000) + 120;
+    const sig = await signSandboxToken(
+      artifactId,
+      exp,
+      getSigningSecret(env),
+      options.version
+    );
+    return `${sandboxOrigin}/raw/${artifactId}?v=${options.version}&exp=${exp}&sig=${encodeURIComponent(sig)}`;
+  }
+
+  if (options.visibility === "private") {
+    const exp = Math.floor(Date.now() / 1000) + 120;
+    const sig = await signSandboxToken(artifactId, exp, getSigningSecret(env));
+    return `${sandboxOrigin}/raw/${artifactId}?exp=${exp}&sig=${encodeURIComponent(sig)}`;
+  }
+
+  return `${sandboxOrigin}/raw/${artifactId}`;
+}
+
+function assertArtifactAccess(
+  actor: UserSummary | null,
+  artifact: { user_id: string; visibility: ArtifactVisibility },
+  action: ArtifactAction
+): void {
+  const denial = getArtifactAccessDenial(actor, artifact, action);
+  if (!denial) return;
+  if (denial.status === 401) {
+    throw new ServiceError(401, "AUTH_REQUIRED", denial.body.error);
+  }
+  throw new ServiceError(403, "FORBIDDEN", denial.body.error);
+}
+
+function serializeArtifactSummary(
+  row: ArtifactRow,
+  appOrigin: string,
+  currentUserId?: string | null
+): ArtifactSummary {
+  const isOwner = Boolean(currentUserId && row.user_id === currentUserId);
+  const snippet = normalizeSearchSnippet(row.match_snippet);
+  const summary: ArtifactSummary = {
+    id: row.id,
+    userId: row.user_id,
+    title: row.title,
+    type: row.type,
+    visibility: row.visibility,
+    folderId: row.folder_id ?? null,
+    folderPath: row.folder_path ?? null,
+    sizeBytes: Number(row.size_bytes),
+    createdAt: Number(row.created_at),
+    updatedAt: Number(row.updated_at),
+    url: `${appOrigin}/a/${row.id}`,
+    isOwner,
+    authorName: row.author_name ?? null,
+    ...(snippet ? { snippet } : {}),
+  };
+
+  if (isOwner) {
+    summary.version = Number(row.version ?? 1);
+    summary.lastEditSource = (row.last_edit_source ?? "web") as EditSource;
+    if (
+      row.open_comment_count !== undefined &&
+      row.open_comment_count !== null
+    ) {
+      summary.openCommentCount = Number(row.open_comment_count);
+    }
+  }
+
+  return summary;
+}
+
+function serializeRevisionSummary(row: RevisionRow): ArtifactRevisionSummary {
+  return {
+    id: row.id,
+    artifactId: row.artifact_id,
+    version: Number(row.version),
+    title: row.title,
+    sizeBytes: Number(row.size_bytes),
+    authorId: row.author_id ?? null,
+    authorName: row.author_name ?? null,
+    source: row.source,
+    message: row.message ?? null,
+    createdAt: Number(row.created_at),
+  };
+}
+
+function serializeComment(
+  row: CommentRow,
+  replies?: ArtifactComment[]
+): ArtifactComment {
+  return {
+    id: row.id,
+    artifactId: row.artifact_id,
+    parentId: row.parent_id ?? null,
+    revisionVersion: Number(row.revision_version ?? 1),
+    authorId: row.author_id ?? null,
+    authorName: row.author_name ?? null,
+    source: row.source,
+    anchorHeading: row.anchor_heading ?? null,
+    anchorQuote: row.anchor_quote ?? null,
+    body: row.body,
+    status: row.status,
+    resolvedBy: row.resolved_by ?? null,
+    resolvedAt:
+      row.resolved_at !== null && row.resolved_at !== undefined
+        ? Number(row.resolved_at)
+        : null,
+    createdAt: Number(row.created_at),
+    updatedAt: Number(row.updated_at),
+    ...(replies !== undefined ? { replies } : {}),
+  };
+}
+
+function synthesizeLegacyV1(artifact: ArtifactRow): RevisionRow {
+  return {
+    id: `rev_legacy_${artifact.id}_v1`,
+    artifact_id: artifact.id,
+    version: 1,
+    title: artifact.title,
+    r2_key: artifact.r2_key,
+    size_bytes: Number(artifact.size_bytes),
+    author_id: artifact.user_id,
+    author_name: artifact.author_name ?? null,
+    source: (artifact.last_edit_source ?? "web") as EditSource,
+    message: null,
+    created_at: Number(artifact.updated_at),
+  };
+}
+
+async function resolveRevisionRow(
+  db: D1Database,
+  artifact: ArtifactRow,
+  version: number
+): Promise<RevisionRow | null> {
+  const revRow = await db
+    .prepare(
+      `SELECT r.id, r.artifact_id, r.version, r.title, r.r2_key, r.size_bytes,
+              r.author_id, u.name AS author_name, r.source, r.message, r.created_at
+       FROM artifact_revisions r
+       LEFT JOIN user u ON u.id = r.author_id
+       WHERE r.artifact_id = ? AND r.version = ?`
+    )
+    .bind(artifact.id, version)
+    .first<RevisionRow>();
+
+  if (revRow) {
+    return revRow;
+  }
+
+  // Pre-migration legacy artifact fallback: ONLY when version === 1, artifact.version === 1,
+  // and zero revision rows exist for this artifact.
+  if (version === 1 && Number(artifact.version ?? 1) === 1) {
+    const revCount = await db
+      .prepare(
+        `SELECT COUNT(*) AS cnt FROM artifact_revisions WHERE artifact_id = ?`
+      )
+      .bind(artifact.id)
+      .first<{ cnt: number }>();
+
+    if (Number(revCount?.cnt ?? 0) === 0) {
+      return synthesizeLegacyV1(artifact);
+    }
+  }
+
+  return null;
+}
+
+async function getOpenCommentCount(
+  db: D1Database,
+  artifactId: string
+): Promise<number> {
+  const row = await db
+    .prepare(
+      `SELECT COUNT(*) AS cnt
+       FROM artifact_comments
+       WHERE artifact_id = ? AND parent_id IS NULL AND status = 'open'`
+    )
+    .bind(artifactId)
+    .first<{ cnt: number }>();
+  return Number(row?.cnt ?? 0);
+}
+
+const STALE_ORPHAN_BLOB_MS = 30_000;
+
+async function buildVersionConflictError(
+  env: Env,
+  latest: ArtifactRow,
+  expectedVersion: number,
+  customErrorMessage?: string
+): Promise<ServiceError> {
+  let latestContent = "";
+  try {
+    const obj = await env.BUCKET.get(latest.r2_key);
+    if (obj) {
+      latestContent = await obj.text();
+    }
+  } catch {
+    latestContent = "";
+  }
+
+  const currentVersion = Number(latest.version ?? 1);
+  const latestSource = (latest.last_edit_source ?? "web") as EditSource;
+  const errorMsg =
+    customErrorMessage ??
+    `Version conflict: expected v${expectedVersion}, but current version is v${currentVersion}`;
+
+  const payload: VersionConflictResponse = {
+    error: errorMsg,
+    code: "VERSION_CONFLICT",
+    currentVersion,
+    latestTitle: latest.title,
+    latestContent,
+    latestUpdatedAt: Number(latest.updated_at),
+    latestSource,
+  };
+
+  return new ServiceError(
+    409,
+    "VERSION_CONFLICT",
+    errorMsg,
+    payload as unknown as Record<string, unknown>
+  );
+}
+
+async function cleanupR2IfUnreferenced(
+  env: Env,
+  artifactId: string,
+  r2Key: string
+): Promise<void> {
+  try {
+    const revRef = await env.DB.prepare(
+      `SELECT 1 AS ok FROM artifact_revisions WHERE artifact_id = ? AND r2_key = ? LIMIT 1`
+    )
+      .bind(artifactId, r2Key)
+      .first<{ ok: number }>();
+    if (revRef) return;
+
+    const artRef = await env.DB.prepare(
+      `SELECT 1 AS ok FROM artifacts WHERE id = ? AND r2_key = ? LIMIT 1`
+    )
+      .bind(artifactId, r2Key)
+      .first<{ ok: number }>();
+    if (artRef) return;
+  } catch {
+    // Fail closed: never delete an R2 blob if D1 cannot affirmatively confirm zero references.
+    return;
+  }
+
+  await env.BUCKET.delete(r2Key).catch(() => undefined);
+}
+
+async function putImmutableRevisionBlob(
+  env: Env,
+  options: {
+    artifactId: string;
+    r2Key: string;
+    content: string;
+    contentType: string;
+    currentVersion: number;
+    expectedVersion: number;
+  }
+): Promise<void> {
+  const {
+    artifactId,
+    r2Key,
+    content,
+    contentType,
+    currentVersion,
+    expectedVersion,
+  } = options;
+
+  const putObj = await env.BUCKET.put(r2Key, content, {
+    onlyIf: { etagDoesNotMatch: "*" },
+    httpMetadata: { contentType },
+  });
+  if (putObj !== null) {
+    return;
+  }
+
+  // An object already exists at r2Key and was NOT overwritten.
+  const latest = await env.DB.prepare(`SELECT * FROM artifacts WHERE id = ?`)
+    .bind(artifactId)
+    .first<ArtifactRow>();
+  if (!latest) {
+    throw new ServiceError(404, "NOT_FOUND", "Artifact not found");
+  }
+  if (Number(latest.version ?? 1) !== currentVersion) {
+    throw await buildVersionConflictError(env, latest, expectedVersion);
+  }
+
+  const revRef = await env.DB.prepare(
+    `SELECT 1 AS ok FROM artifact_revisions WHERE artifact_id = ? AND r2_key = ? LIMIT 1`
+  )
+    .bind(artifactId, r2Key)
+    .first<{ ok: number }>();
+  if (revRef) {
+    throw await buildVersionConflictError(env, latest, expectedVersion);
+  }
+
+  const artRef = await env.DB.prepare(
+    `SELECT 1 AS ok FROM artifacts WHERE id = ? AND r2_key = ? LIMIT 1`
+  )
+    .bind(artifactId, r2Key)
+    .first<{ ok: number }>();
+  if (artRef) {
+    throw await buildVersionConflictError(env, latest, expectedVersion);
+  }
+
+  const throwConcurrentConflict = async (): Promise<never> => {
+    const refreshed = await env.DB.prepare(
+      `SELECT * FROM artifacts WHERE id = ?`
+    )
+      .bind(artifactId)
+      .first<ArtifactRow>();
+    if (!refreshed) {
+      throw new ServiceError(404, "NOT_FOUND", "Artifact not found");
+    }
+    throw await buildVersionConflictError(
+      env,
+      refreshed,
+      expectedVersion,
+      Number(refreshed.version ?? 1) === currentVersion
+        ? `Concurrent update already in progress for v${currentVersion + 1}`
+        : undefined
+    );
+  };
+
+  // latest.version === currentVersion and r2Key is not yet referenced in D1:
+  // Either another concurrent writer is actively in-flight between BUCKET.put and DB.batch,
+  // or a previous crashed process left a stale unreferenced orphan blob.
+  const existingHead = await env.BUCKET.head(r2Key);
+  if (existingHead === null) {
+    const retryPut = await env.BUCKET.put(r2Key, content, {
+      onlyIf: { etagDoesNotMatch: "*" },
+      httpMetadata: { contentType },
+    });
+    if (retryPut !== null) {
+      return;
+    }
+    return await throwConcurrentConflict();
+  }
+
+  const ageMs =
+    existingHead.uploaded instanceof Date
+      ? Date.now() - existingHead.uploaded.getTime()
+      : 0;
+
+  if (ageMs < STALE_ORPHAN_BLOB_MS) {
+    return await throwConcurrentConflict();
+  }
+
+  // Confirmed stale unreferenced orphan from a prior crashed worker:
+  // atomically replace only if etag still matches what we inspected.
+  const replaced = await env.BUCKET.put(r2Key, content, {
+    onlyIf: { etagMatches: existingHead.etag },
+    httpMetadata: { contentType },
+  });
+  if (replaced === null) {
+    return await throwConcurrentConflict();
+  }
+}
+
+export type CommentStatusFilter = "open" | "resolved" | "all";
+
+async function fetchArtifactComments(
+  db: D1Database,
+  artifactId: string,
+  statusFilter: CommentStatusFilter = "all"
+): Promise<{
+  comments: ArtifactComment[];
+  openCount: number;
+  resolvedCount: number;
+}> {
+  const result = await db
+    .prepare(
+      `SELECT c.id, c.artifact_id, c.parent_id, c.revision_version, c.author_id,
+              u.name AS author_name, c.source, c.anchor_heading, c.anchor_quote,
+              c.body, c.status, c.resolved_by, c.resolved_at, c.created_at, c.updated_at
+       FROM artifact_comments c
+       LEFT JOIN user u ON u.id = c.author_id
+       WHERE c.artifact_id = ?
+       ORDER BY c.created_at ASC`
+    )
+    .bind(artifactId)
+    .all<CommentRow>();
+
+  const topLevel: CommentRow[] = [];
+  const repliesByParent = new Map<string, ArtifactComment[]>();
+
+  for (const row of result.results ?? []) {
+    if (row.parent_id === null) {
+      topLevel.push(row);
+    } else {
+      const list = repliesByParent.get(row.parent_id) ?? [];
+      list.push(serializeComment(row));
+      repliesByParent.set(row.parent_id, list);
+    }
+  }
+
+  let openCount = 0;
+  let resolvedCount = 0;
+  for (const row of topLevel) {
+    if (row.status === "open") {
+      openCount++;
+    } else if (row.status === "resolved") {
+      resolvedCount++;
+    }
+  }
+
+  const filtered =
+    statusFilter === "all"
+      ? topLevel
+      : topLevel.filter((row) => row.status === statusFilter);
+
+  filtered.sort((a, b) => Number(b.created_at) - Number(a.created_at));
+
+  const comments = filtered.map((row) =>
+    serializeComment(row, repliesByParent.get(row.id) ?? [])
+  );
+
+  return { comments, openCount, resolvedCount };
+}
+
+export interface ListArtifactsOptions {
+  q?: string;
+  type?: ArtifactType;
+  visibility?: ArtifactVisibility;
+  folderId?: string;
+  folderPath?: string;
+  unfiled?: boolean;
+  limit?: number;
+}
+
+export async function listArtifactsService(
+  env: Env,
+  appOrigin: string,
+  actor: UserSummary,
+  options: ListArtifactsOptions = {}
+): Promise<ArtifactSummary[]> {
+  const q = options.q?.trim();
+  const rawLimit =
+    typeof options.limit === "number" && Number.isFinite(options.limit)
+      ? Math.trunc(options.limit)
+      : 200;
+  const limit = Math.min(Math.max(rawLimit, 1), 500);
+
+  const conditions: string[] = ["a.user_id = ?"];
+  const params: (string | number)[] = [actor.id];
+
+  if (options.type === "html" || options.type === "markdown") {
+    conditions.push("a.type = ?");
+    params.push(options.type);
+  }
+  if (options.visibility === "public" || options.visibility === "private") {
+    conditions.push("a.visibility = ?");
+    params.push(options.visibility);
+  }
+
+  if (options.unfiled) {
+    conditions.push("a.folder_id IS NULL");
+  } else if (options.folderId) {
+    const resolved = await resolveFolderById(
+      env.DB,
+      actor.id,
+      options.folderId
+    );
+    if (!resolved) {
+      return [];
+    }
+    if (resolved.depth === 1) {
+      conditions.push(
+        "(a.folder_id = ? OR a.folder_id IN (SELECT id FROM folders WHERE parent_id = ? AND user_id = ?))"
+      );
+      params.push(resolved.id, resolved.id, actor.id);
+    } else {
+      conditions.push("a.folder_id = ?");
+      params.push(resolved.id);
+    }
+  } else if (options.folderPath) {
+    let resolved: Awaited<ReturnType<typeof resolveFolderByPath>>;
+    try {
+      resolved = await resolveFolderByPath(
+        env.DB,
+        actor.id,
+        options.folderPath
+      );
+    } catch (err) {
+      throw new ServiceError(
+        400,
+        "INVALID_FOLDER_PATH",
+        err instanceof Error ? err.message : "Invalid folder path"
+      );
+    }
+    if (!resolved) {
+      return [];
+    }
+    if (resolved.depth === 1) {
+      conditions.push(
+        "(a.folder_id = ? OR a.folder_id IN (SELECT id FROM folders WHERE parent_id = ? AND user_id = ?))"
+      );
+      params.push(resolved.id, resolved.id, actor.id);
+    } else {
+      conditions.push("a.folder_id = ?");
+      params.push(resolved.id);
+    }
+  }
+
+  if (q) {
+    await ensureUserSearchIndex(env.DB, env.BUCKET, actor.id).catch(
+      () => undefined
+    );
+    const ftsQuery = buildFtsQuery(q);
+    const likePattern = `%${q.toLowerCase()}%`;
+
+    if (ftsQuery) {
+      const ftsConditions = [
+        ...conditions,
+        `(fts_hits.artifact_id IS NOT NULL
+          OR LOWER(a.title) LIKE ?
+          OR LOWER(a.id) LIKE ?
+          OR LOWER(COALESCE(CASE WHEN f.id IS NULL THEN '' WHEN pf.slug IS NOT NULL THEN pf.slug || '/' || f.slug ELSE f.slug END, '')) LIKE ?)`,
+      ];
+      const ftsParams: (string | number)[] = [
+        SNIPPET_MARK_START,
+        SNIPPET_MARK_END,
+        actor.id,
+        ftsQuery,
+        ...params,
+        likePattern,
+        likePattern,
+        likePattern,
+        limit,
+      ];
+
+      const result = await env.DB.prepare(
+        `WITH fts_hits AS (
+           SELECT
+             artifact_id,
+             bm25(artifacts_fts, 0.0, 0.0, 5.0, 1.0) AS rank,
+             snippet(artifacts_fts, 3, ?, ?, '…', 22) AS match_snippet
+           FROM artifacts_fts
+           WHERE user_id = ? AND artifacts_fts MATCH ?
+         )
+         SELECT a.*, u.name AS author_name, ${FOLDER_PATH_EXPR},
+                ${OPEN_COMMENT_COUNT_EXPR},
+                fts_hits.match_snippet
+         FROM artifacts a
+         LEFT JOIN user u ON u.id = a.user_id
+         ${FOLDER_JOIN_SQL}
+         LEFT JOIN fts_hits ON fts_hits.artifact_id = a.id
+         WHERE ${ftsConditions.join(" AND ")}
+         ORDER BY
+           CASE WHEN fts_hits.rank IS NOT NULL THEN 0 ELSE 1 END ASC,
+           COALESCE(fts_hits.rank, 0) ASC,
+           a.updated_at DESC
+         LIMIT ?`
+      )
+        .bind(...ftsParams)
+        .all<ArtifactRow>();
+
+      return (result.results ?? []).map((row) =>
+        serializeArtifactSummary(row, appOrigin, actor.id)
+      );
+    }
+
+    conditions.push(
+      `(LOWER(a.title) LIKE ? OR LOWER(a.id) LIKE ? OR LOWER(COALESCE(CASE WHEN f.id IS NULL THEN '' WHEN pf.slug IS NOT NULL THEN pf.slug || '/' || f.slug ELSE f.slug END, '')) LIKE ?)`
+    );
+    params.push(likePattern, likePattern, likePattern);
+  }
+
+  params.push(limit);
+
+  const result = await env.DB.prepare(
+    `SELECT a.*, u.name AS author_name, ${FOLDER_PATH_EXPR},
+            ${OPEN_COMMENT_COUNT_EXPR}
+     FROM artifacts a
+     LEFT JOIN user u ON u.id = a.user_id
+     ${FOLDER_JOIN_SQL}
+     WHERE ${conditions.join(" AND ")}
+     ORDER BY a.updated_at DESC
+     LIMIT ?`
+  )
+    .bind(...params)
+    .all<ArtifactRow>();
+
+  return (result.results ?? []).map((row) =>
+    serializeArtifactSummary(row, appOrigin, actor.id)
+  );
+}
+
+export async function createArtifactService(
+  env: Env,
+  appOrigin: string,
+  actor: UserSummary,
+  input: CreateArtifactInput,
+  source: EditSource
+): Promise<ArtifactSummary> {
+  const { title, type, visibility, content } = input;
+  const sizeBytes = utf8ByteLength(content);
+  if (sizeBytes > MAX_ARTIFACT_BYTES) {
+    throw new ServiceError(
+      413,
+      "PAYLOAD_TOO_LARGE",
+      `Artifact exceeds maximum size of ${MAX_ARTIFACT_BYTES} bytes`
+    );
+  }
+
+  let resolvedFolderId: string | null = null;
+  let resolvedFolderPath: string | null = null;
+
+  if (input.folderPath && input.folderPath.trim()) {
+    try {
+      const folder = await resolveOrCreateFolderPath(
+        env.DB,
+        actor.id,
+        input.folderPath
+      );
+      resolvedFolderId = folder.id;
+      resolvedFolderPath = folder.path;
+    } catch (err) {
+      throw new ServiceError(
+        400,
+        "INVALID_FOLDER_PATH",
+        err instanceof Error ? err.message : "Invalid folder path"
+      );
+    }
+  } else if (input.folderId) {
+    const folder = await resolveFolderById(env.DB, actor.id, input.folderId);
+    if (!folder) {
+      throw new ServiceError(404, "NOT_FOUND", "Folder not found");
+    }
+    resolvedFolderId = folder.id;
+    resolvedFolderPath = folder.path;
+  }
+
+  const id = generateArtifactId();
+  const revId = generateRevisionId();
+  const r2Key = versionedR2KeyFor(actor.id, id, 1, type);
+  const now = Date.now();
+  const message = input.message?.trim() || null;
+
+  await env.BUCKET.put(r2Key, content, {
+    httpMetadata: {
+      contentType: contentTypeFor(type),
+    },
+  });
+
+  try {
+    await env.DB.batch([
+      env.DB.prepare(
+        `INSERT INTO artifacts
+           (id, user_id, title, type, visibility, folder_id, r2_key, size_bytes, version, last_edit_source, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)`
+      ).bind(
+        id,
+        actor.id,
+        title,
+        type,
+        visibility,
+        resolvedFolderId,
+        r2Key,
+        sizeBytes,
+        source,
+        now,
+        now
+      ),
+      env.DB.prepare(
+        `INSERT INTO artifact_revisions
+           (id, artifact_id, version, title, r2_key, size_bytes, author_id, source, message, created_at)
+         VALUES (?, ?, 1, ?, ?, ?, ?, ?, ?, ?)`
+      ).bind(
+        revId,
+        id,
+        title,
+        r2Key,
+        sizeBytes,
+        actor.id,
+        source,
+        message,
+        now
+      ),
+    ]);
+  } catch (err) {
+    await cleanupR2IfUnreferenced(env, id, r2Key);
+    throw err;
+  }
+
+  await upsertArtifactSearchIndex(env.DB, {
+    artifactId: id,
+    userId: actor.id,
+    title,
+    content,
+    type,
+  }).catch(() => undefined);
+
+  return {
+    id,
+    userId: actor.id,
+    title,
+    type,
+    visibility,
+    folderId: resolvedFolderId,
+    folderPath: resolvedFolderPath,
+    sizeBytes,
+    version: 1,
+    lastEditSource: source,
+    openCommentCount: 0,
+    createdAt: now,
+    updatedAt: now,
+    url: `${appOrigin}/a/${id}`,
+    isOwner: true,
+    authorName: actor.name,
+  };
+}
+
+export interface GetArtifactOptions {
+  includeContent?: boolean;
+  includeComments?: boolean;
+  version?: number;
+}
+
+export async function getArtifactService(
+  env: Env,
+  appOrigin: string,
+  sandboxOrigin: string,
+  actor: UserSummary | null,
+  id: string,
+  options: GetArtifactOptions = {}
+): Promise<ArtifactDetail> {
+  const row = await env.DB.prepare(
+    `SELECT a.*, u.name AS author_name, ${FOLDER_PATH_EXPR}
+     FROM artifacts a
+     LEFT JOIN user u ON u.id = a.user_id
+     ${FOLDER_JOIN_SQL}
+     WHERE a.id = ?`
+  )
+    .bind(id)
+    .first<ArtifactRow>();
+
+  if (!row) {
+    throw new ServiceError(404, "NOT_FOUND", "Artifact not found");
+  }
+
+  assertArtifactAccess(actor, row, "read");
+
+  const isOwner = canAccessArtifact(actor, row, "comment");
+
+  if (options.version !== undefined) {
+    assertArtifactAccess(actor, row, "comment");
+
+    if (!Number.isSafeInteger(options.version) || options.version < 1) {
+      throw new ServiceError(400, "VALIDATION_ERROR", "Invalid revision version");
+    }
+
+    const rev = await resolveRevisionRow(env.DB, row, options.version);
+    if (!rev) {
+      throw new ServiceError(404, "NOT_FOUND", "Revision not found");
+    }
+
+    const targetType = inferArtifactTypeFromR2Key(rev.r2_key, row.type);
+
+    let content: string | undefined;
+    if (targetType === "markdown" || options.includeContent) {
+      const obj = await env.BUCKET.get(rev.r2_key);
+      if (!obj) {
+        throw new ServiceError(
+          404,
+          "NOT_FOUND",
+          "Revision content missing in storage"
+        );
+      }
+      content = await obj.text();
+    }
+
+    const rawUrl = await buildRawUrl(env, sandboxOrigin, row.id, {
+      visibility: row.visibility,
+      version: Number(rev.version),
+    });
+
+    let openCommentCount: number;
+    let comments: ArtifactComment[] | undefined;
+    if (options.includeComments) {
+      const commentData = await fetchArtifactComments(env.DB, row.id, "all");
+      comments = commentData.comments;
+      openCommentCount = commentData.openCount;
+    } else {
+      openCommentCount = await getOpenCommentCount(env.DB, row.id);
+    }
+
+    return {
+      id: row.id,
+      userId: row.user_id,
+      title: rev.title,
+      type: targetType,
+      visibility: row.visibility,
+      folderId: row.folder_id ?? null,
+      folderPath: row.folder_path ?? null,
+      sizeBytes: Number(rev.size_bytes),
+      version: Number(rev.version),
+      lastEditSource: rev.source,
+      openCommentCount,
+      createdAt: Number(row.created_at),
+      updatedAt: Number(rev.created_at),
+      url: `${appOrigin}/a/${row.id}`,
+      isOwner: true,
+      authorName: row.author_name ?? null,
+      rawUrl,
+      ...(content !== undefined ? { content } : {}),
+      ...(comments !== undefined ? { comments } : {}),
+    };
+  }
+
+  // Latest version path
+  const rawUrl = await buildRawUrl(env, sandboxOrigin, row.id, {
+    visibility: row.visibility,
+  });
+
+  let content: string | undefined;
+  if (row.type === "markdown" || options.includeContent) {
+    const obj = await env.BUCKET.get(row.r2_key);
+    if (!obj) {
+      throw new ServiceError(
+        404,
+        "NOT_FOUND",
+        "Artifact content missing in storage"
+      );
+    }
+    content = await obj.text();
+  }
+
+  // Strict zero-leakage: non-owners/guests NEVER trigger comment queries or receive
+  // version, lastEditSource, openCommentCount, or comments (even if ?includeComments=true).
+  if (isOwner) {
+    let comments: ArtifactComment[] | undefined;
+    if (options.includeComments) {
+      const commentData = await fetchArtifactComments(env.DB, row.id, "all");
+      comments = commentData.comments;
+      row.open_comment_count = commentData.openCount;
+    } else {
+      row.open_comment_count = await getOpenCommentCount(env.DB, row.id);
+    }
+    const summary = serializeArtifactSummary(row, appOrigin, actor?.id);
+    return {
+      ...summary,
+      rawUrl,
+      ...(content !== undefined ? { content } : {}),
+      ...(comments !== undefined ? { comments } : {}),
+    };
+  }
+
+  const summary = serializeArtifactSummary(row, appOrigin, actor?.id);
+  return {
+    ...summary,
+    rawUrl,
+    ...(content !== undefined ? { content } : {}),
+  };
+}
+
+export async function updateArtifactService(
+  env: Env,
+  appOrigin: string,
+  actor: UserSummary,
+  id: string,
+  input: UpdateArtifactInput,
+  source: EditSource
+): Promise<ArtifactSummary> {
+  const existing = await env.DB.prepare(
+    `SELECT a.*, u.name AS author_name, ${FOLDER_PATH_EXPR}
+     FROM artifacts a
+     LEFT JOIN user u ON u.id = a.user_id
+     ${FOLDER_JOIN_SQL}
+     WHERE a.id = ?`
+  )
+    .bind(id)
+    .first<ArtifactRow>();
+
+  if (!existing) {
+    throw new ServiceError(404, "NOT_FOUND", "Artifact not found");
+  }
+  assertArtifactAccess(actor, existing, "edit");
+
+  // Pre-write optimistic concurrency check BEFORE any side effects (folder creation or R2 writes)
+  const currentVersion = Number(existing.version ?? 1);
+  if (
+    input.expectedVersion !== undefined &&
+    input.expectedVersion !== currentVersion
+  ) {
+    throw await buildVersionConflictError(env, existing, input.expectedVersion);
+  }
+
+  if (input.content !== undefined) {
+    const candidateSize = utf8ByteLength(input.content);
+    if (candidateSize > MAX_ARTIFACT_BYTES) {
+      throw new ServiceError(
+        413,
+        "PAYLOAD_TOO_LARGE",
+        `Artifact exceeds maximum size of ${MAX_ARTIFACT_BYTES} bytes`
+      );
+    }
+  }
+
+  let nextFolderId: string | null = existing.folder_id ?? null;
+  let nextFolderPath: string | null = existing.folder_path ?? null;
+
+  if (input.folderPath !== undefined) {
+    if (input.folderPath === null || input.folderPath.trim() === "") {
+      nextFolderId = null;
+      nextFolderPath = null;
+    } else {
+      try {
+        const folder = await resolveOrCreateFolderPath(
+          env.DB,
+          existing.user_id,
+          input.folderPath
+        );
+        nextFolderId = folder.id;
+        nextFolderPath = folder.path;
+      } catch (err) {
+        throw new ServiceError(
+          400,
+          "INVALID_FOLDER_PATH",
+          err instanceof Error ? err.message : "Invalid folder path"
+        );
+      }
+    }
+  } else if (input.folderId !== undefined) {
+    if (input.folderId === null) {
+      nextFolderId = null;
+      nextFolderPath = null;
+    } else {
+      const folder = await resolveFolderById(
+        env.DB,
+        existing.user_id,
+        input.folderId
+      );
+      if (!folder) {
+        throw new ServiceError(404, "NOT_FOUND", "Folder not found");
+      }
+      nextFolderId = folder.id;
+      nextFolderPath = folder.path;
+    }
+  }
+
+  const nextTitle = input.title ?? existing.title;
+  const nextType = input.type ?? existing.type;
+  const nextVisibility = input.visibility ?? existing.visibility;
+  const titleChanged = nextTitle !== existing.title;
+  const typeChanged = nextType !== existing.type;
+  const contentProvided = input.content !== undefined;
+  const shouldCreateRevision = contentProvided || titleChanged || typeChanged;
+
+  // Branch A: Metadata-only update (visibility / folderId / folderPath) — do NOT bump version or touch R2
+  if (!shouldCreateRevision) {
+    const now = Date.now();
+    if (input.expectedVersion !== undefined) {
+      const res = await env.DB.prepare(
+        `UPDATE artifacts
+         SET visibility = ?, folder_id = ?, updated_at = ?
+         WHERE id = ? AND user_id = ? AND version = ?`
+      )
+        .bind(
+          nextVisibility,
+          nextFolderId,
+          now,
+          id,
+          existing.user_id,
+          input.expectedVersion
+        )
+        .run();
+
+      if (
+        res.meta &&
+        typeof res.meta.changes === "number" &&
+        res.meta.changes === 0
+      ) {
+        const latest = await env.DB.prepare(
+          `SELECT * FROM artifacts WHERE id = ?`
+        )
+          .bind(id)
+          .first<ArtifactRow>();
+        if (!latest) {
+          throw new ServiceError(404, "NOT_FOUND", "Artifact not found");
+        }
+        throw await buildVersionConflictError(
+          env,
+          latest,
+          input.expectedVersion
+        );
+      }
+    } else {
+      await env.DB.prepare(
+        `UPDATE artifacts
+         SET visibility = ?, folder_id = ?, updated_at = ?
+         WHERE id = ? AND user_id = ?`
+      )
+        .bind(nextVisibility, nextFolderId, now, id, existing.user_id)
+        .run();
+    }
+
+    const openCommentCount = await getOpenCommentCount(env.DB, id);
+    return {
+      id,
+      userId: existing.user_id,
+      title: existing.title,
+      type: existing.type,
+      visibility: nextVisibility,
+      folderId: nextFolderId,
+      folderPath: nextFolderPath,
+      sizeBytes: Number(existing.size_bytes),
+      version: currentVersion,
+      lastEditSource: (existing.last_edit_source ?? "web") as EditSource,
+      openCommentCount,
+      createdAt: Number(existing.created_at),
+      updatedAt: now,
+      url: `${appOrigin}/a/${id}`,
+      isOwner: true,
+      authorName: existing.author_name ?? actor.name,
+    };
+  }
+
+  // Branch B: Revision-creating update (content provided, title changed, or type changed)
+  let nextContent: string;
+  let nextSizeBytes: number;
+
+  if (input.content !== undefined) {
+    nextContent = input.content;
+    nextSizeBytes = utf8ByteLength(nextContent);
+  } else {
+    const prevObj = await env.BUCKET.get(existing.r2_key);
+    if (!prevObj) {
+      throw new ServiceError(
+        404,
+        "NOT_FOUND",
+        "Artifact content missing in storage"
+      );
+    }
+    nextContent = await prevObj.text();
+    nextSizeBytes = utf8ByteLength(nextContent);
+  }
+
+  const hasRevisions = await env.DB.prepare(
+    `SELECT 1 AS ok FROM artifact_revisions WHERE artifact_id = ? LIMIT 1`
+  )
+    .bind(id)
+    .first<{ ok: number }>();
+  const needsLegacyV1Backfill = !hasRevisions && currentVersion === 1;
+
+  const nextVersion = currentVersion + 1;
+  const nextR2Key = versionedR2KeyFor(
+    existing.user_id,
+    id,
+    nextVersion,
+    nextType
+  );
+  const now = Date.now();
+  const normalizedMessage = input.message?.trim() || null;
+
+  // Write immutable v(N+1) blob atomically (create-only) — NEVER overwrite a winner or delete existing.r2_key
+  await putImmutableRevisionBlob(env, {
+    artifactId: id,
+    r2Key: nextR2Key,
+    content: nextContent,
+    contentType: contentTypeFor(nextType),
+    currentVersion,
+    expectedVersion: input.expectedVersion ?? currentVersion,
+  });
+
+  const stmts: D1PreparedStatement[] = [];
+  if (needsLegacyV1Backfill) {
+    stmts.push(
+      env.DB.prepare(
+        `INSERT OR IGNORE INTO artifact_revisions
+           (id, artifact_id, version, title, r2_key, size_bytes, author_id, source, message, created_at)
+         SELECT ?, ?, 1, ?, ?, ?, ?, ?, NULL, ?
+         WHERE EXISTS (SELECT 1 FROM artifacts WHERE id = ? AND user_id = ? AND version = 1)`
+      ).bind(
+        generateRevisionId(),
+        id,
+        existing.title,
+        existing.r2_key,
+        Number(existing.size_bytes),
+        existing.user_id,
+        existing.last_edit_source ?? "web",
+        Number(existing.updated_at),
+        id,
+        existing.user_id
+      )
+    );
+  }
+
+  const updateStmtIndex = stmts.length;
+  stmts.push(
+    env.DB.prepare(
+      `UPDATE artifacts
+       SET title = ?, type = ?, visibility = ?, folder_id = ?, r2_key = ?, size_bytes = ?, version = ?, last_edit_source = ?, updated_at = ?
+       WHERE id = ? AND user_id = ? AND version = ?`
+    ).bind(
+      nextTitle,
+      nextType,
+      nextVisibility,
+      nextFolderId,
+      nextR2Key,
+      nextSizeBytes,
+      nextVersion,
+      source,
+      now,
+      id,
+      existing.user_id,
+      currentVersion
+    )
+  );
+
+  stmts.push(
+    env.DB.prepare(
+      `INSERT INTO artifact_revisions
+         (id, artifact_id, version, title, r2_key, size_bytes, author_id, source, message, created_at)
+       SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+       WHERE EXISTS (
+         SELECT 1 FROM artifacts
+         WHERE id = ? AND user_id = ? AND version = ? AND r2_key = ? AND updated_at = ?
+       )`
+    ).bind(
+      generateRevisionId(),
+      id,
+      nextVersion,
+      nextTitle,
+      nextR2Key,
+      nextSizeBytes,
+      actor.id,
+      source,
+      normalizedMessage,
+      now,
+      id,
+      existing.user_id,
+      nextVersion,
+      nextR2Key,
+      now
+    )
+  );
+
+  try {
+    const results = await env.DB.batch(stmts);
+    const updateRes = results[updateStmtIndex];
+    if (
+      updateRes?.meta &&
+      typeof updateRes.meta.changes === "number" &&
+      updateRes.meta.changes === 0
+    ) {
+      const latest = await env.DB.prepare(
+        `SELECT * FROM artifacts WHERE id = ?`
+      )
+        .bind(id)
+        .first<ArtifactRow>();
+      await cleanupR2IfUnreferenced(env, id, nextR2Key);
+      if (!latest) {
+        throw new ServiceError(404, "NOT_FOUND", "Artifact not found");
+      }
+      throw await buildVersionConflictError(
+        env,
+        latest,
+        input.expectedVersion ?? currentVersion
+      );
+    }
+  } catch (err) {
+    if (err instanceof ServiceError) throw err;
+    const latest = await env.DB.prepare(`SELECT * FROM artifacts WHERE id = ?`)
+      .bind(id)
+      .first<ArtifactRow>()
+      .catch(() => null);
+    if (latest && Number(latest.version ?? 1) !== currentVersion) {
+      if (latest.r2_key !== nextR2Key) {
+        await cleanupR2IfUnreferenced(env, id, nextR2Key);
+      }
+      throw await buildVersionConflictError(
+        env,
+        latest,
+        input.expectedVersion ?? currentVersion
+      );
+    }
+    await cleanupR2IfUnreferenced(env, id, nextR2Key);
+    throw err;
+  }
+
+  await upsertArtifactSearchIndex(env.DB, {
+    artifactId: id,
+    userId: existing.user_id,
+    title: nextTitle,
+    content: nextContent,
+    type: nextType,
+  }).catch(() => undefined);
+
+  const openCommentCount = await getOpenCommentCount(env.DB, id);
+
+  return {
+    id,
+    userId: existing.user_id,
+    title: nextTitle,
+    type: nextType,
+    visibility: nextVisibility,
+    folderId: nextFolderId,
+    folderPath: nextFolderPath,
+    sizeBytes: nextSizeBytes,
+    version: nextVersion,
+    lastEditSource: source,
+    openCommentCount,
+    createdAt: Number(existing.created_at),
+    updatedAt: now,
+    url: `${appOrigin}/a/${id}`,
+    isOwner: true,
+    authorName: existing.author_name ?? actor.name,
+  };
+}
+
+export async function deleteArtifactService(
+  env: Env,
+  actor: UserSummary,
+  id: string
+): Promise<{ ok: true; id: string }> {
+  const existing = await env.DB.prepare(
+    `SELECT id, user_id, visibility, r2_key FROM artifacts WHERE id = ?`
+  )
+    .bind(id)
+    .first<Pick<ArtifactRow, "id" | "user_id" | "visibility" | "r2_key">>();
+
+  if (!existing) {
+    throw new ServiceError(404, "NOT_FOUND", "Artifact not found");
+  }
+  assertArtifactAccess(actor, existing, "admin");
+
+  // Collect ALL distinct R2 keys BEFORE deleting the artifact row (cascade wipes artifact_revisions)
+  const revKeysResult = await env.DB.prepare(
+    `SELECT DISTINCT r2_key FROM artifact_revisions WHERE artifact_id = ?`
+  )
+    .bind(id)
+    .all<{ r2_key: string }>();
+
+  const keysToDelete = new Set<string>([existing.r2_key]);
+  for (const row of revKeysResult.results ?? []) {
+    if (row.r2_key) {
+      keysToDelete.add(row.r2_key);
+    }
+  }
+
+  await env.DB.batch([
+    env.DB.prepare(`DELETE FROM artifact_comments WHERE artifact_id = ?`).bind(
+      id
+    ),
+    env.DB.prepare(`DELETE FROM artifact_revisions WHERE artifact_id = ?`).bind(
+      id
+    ),
+    env.DB.prepare(`DELETE FROM artifacts WHERE id = ? AND user_id = ?`).bind(
+      id,
+      existing.user_id
+    ),
+  ]);
+
+  await deleteArtifactSearchIndex(env.DB, id).catch(() => undefined);
+
+  await Promise.all(
+    [...keysToDelete].map((key) =>
+      env.BUCKET.delete(key).catch(() => undefined)
+    )
+  );
+
+  return { ok: true, id };
+}
+
+export async function listRevisionsService(
+  env: Env,
+  actor: UserSummary,
+  artifactId: string
+): Promise<{ revisions: ArtifactRevisionSummary[]; currentVersion: number }> {
+  const artifact = await env.DB.prepare(
+    `SELECT a.*, u.name AS author_name
+     FROM artifacts a
+     LEFT JOIN user u ON u.id = a.user_id
+     WHERE a.id = ?`
+  )
+    .bind(artifactId)
+    .first<ArtifactRow>();
+
+  if (!artifact) {
+    throw new ServiceError(404, "NOT_FOUND", "Artifact not found");
+  }
+  assertArtifactAccess(actor, artifact, "comment");
+
+  const res = await env.DB.prepare(
+    `SELECT r.id, r.artifact_id, r.version, r.title, r.r2_key, r.size_bytes,
+            r.author_id, u.name AS author_name, r.source, r.message, r.created_at
+     FROM artifact_revisions r
+     LEFT JOIN user u ON u.id = r.author_id
+     WHERE r.artifact_id = ?
+     ORDER BY r.version DESC`
+  )
+    .bind(artifactId)
+    .all<RevisionRow>();
+
+  const rows = res.results ?? [];
+  const currentVersion = Number(artifact.version ?? 1);
+  const effectiveRows =
+    rows.length === 0 && currentVersion === 1
+      ? [synthesizeLegacyV1(artifact)]
+      : rows;
+
+  return {
+    revisions: effectiveRows.map(serializeRevisionSummary),
+    currentVersion,
+  };
+}
+
+export async function getRevisionService(
+  env: Env,
+  sandboxOrigin: string,
+  actor: UserSummary,
+  artifactId: string,
+  version: number,
+  options: { includeContent?: boolean } = {}
+): Promise<ArtifactRevisionDetail> {
+  if (!Number.isSafeInteger(version) || version < 1) {
+    throw new ServiceError(400, "VALIDATION_ERROR", "Invalid revision version");
+  }
+
+  const artifact = await env.DB.prepare(
+    `SELECT a.*, u.name AS author_name
+     FROM artifacts a
+     LEFT JOIN user u ON u.id = a.user_id
+     WHERE a.id = ?`
+  )
+    .bind(artifactId)
+    .first<ArtifactRow>();
+
+  if (!artifact) {
+    throw new ServiceError(404, "NOT_FOUND", "Artifact not found");
+  }
+  assertArtifactAccess(actor, artifact, "comment");
+
+  const revRow = await resolveRevisionRow(env.DB, artifact, version);
+  if (!revRow) {
+    throw new ServiceError(404, "NOT_FOUND", "Revision not found");
+  }
+
+  const revType = inferArtifactTypeFromR2Key(revRow.r2_key, artifact.type);
+
+  let content: string | undefined;
+  if (revType === "markdown" || options.includeContent) {
+    const obj = await env.BUCKET.get(revRow.r2_key);
+    if (!obj) {
+      throw new ServiceError(
+        404,
+        "NOT_FOUND",
+        "Revision content missing in storage"
+      );
+    }
+    content = await obj.text();
+  }
+
+  const rawUrl = await buildRawUrl(env, sandboxOrigin, artifact.id, {
+    visibility: artifact.visibility,
+    version: Number(revRow.version),
+  });
+
+  return {
+    ...serializeRevisionSummary(revRow),
+    type: revType,
+    rawUrl,
+    ...(content !== undefined ? { content } : {}),
+  };
+}
+
+export async function restoreRevisionService(
+  env: Env,
+  appOrigin: string,
+  sandboxOrigin: string,
+  actor: UserSummary,
+  artifactId: string,
+  targetVersion: number,
+  source: EditSource,
+  options: { message?: string | null } = {}
+): Promise<ArtifactDetail> {
+  if (!Number.isSafeInteger(targetVersion) || targetVersion < 1) {
+    throw new ServiceError(400, "VALIDATION_ERROR", "Invalid revision version");
+  }
+
+  const existing = await env.DB.prepare(
+    `SELECT a.*, u.name AS author_name, ${FOLDER_PATH_EXPR}
+     FROM artifacts a
+     LEFT JOIN user u ON u.id = a.user_id
+     ${FOLDER_JOIN_SQL}
+     WHERE a.id = ?`
+  )
+    .bind(artifactId)
+    .first<ArtifactRow>();
+
+  if (!existing) {
+    throw new ServiceError(404, "NOT_FOUND", "Artifact not found");
+  }
+  assertArtifactAccess(actor, existing, "edit");
+
+  const targetRev = await resolveRevisionRow(env.DB, existing, targetVersion);
+  if (!targetRev) {
+    throw new ServiceError(404, "NOT_FOUND", "Revision not found");
+  }
+
+  const restoredType = inferArtifactTypeFromR2Key(
+    targetRev.r2_key,
+    existing.type
+  );
+  const obj = await env.BUCKET.get(targetRev.r2_key);
+  if (!obj) {
+    throw new ServiceError(
+      404,
+      "NOT_FOUND",
+      "Revision content missing in storage"
+    );
+  }
+  const restoredContent = await obj.text();
+  const restoredSizeBytes = utf8ByteLength(restoredContent);
+
+  const currentVersion = Number(existing.version ?? 1);
+  const hasRevisions = await env.DB.prepare(
+    `SELECT 1 AS ok FROM artifact_revisions WHERE artifact_id = ? LIMIT 1`
+  )
+    .bind(artifactId)
+    .first<{ ok: number }>();
+  const needsLegacyV1Backfill = !hasRevisions && currentVersion === 1;
+
+  const nextVersion = currentVersion + 1;
+  const nextR2Key = versionedR2KeyFor(
+    existing.user_id,
+    existing.id,
+    nextVersion,
+    restoredType
+  );
+  const now = Date.now();
+  const restoreMessage = options.message?.trim()
+    ? options.message.trim()
+    : `Restored from v${targetVersion}`;
+
+  await putImmutableRevisionBlob(env, {
+    artifactId: existing.id,
+    r2Key: nextR2Key,
+    content: restoredContent,
+    contentType: contentTypeFor(restoredType),
+    currentVersion,
+    expectedVersion: currentVersion,
+  });
+
+  const stmts: D1PreparedStatement[] = [];
+  if (needsLegacyV1Backfill) {
+    stmts.push(
+      env.DB.prepare(
+        `INSERT OR IGNORE INTO artifact_revisions
+           (id, artifact_id, version, title, r2_key, size_bytes, author_id, source, message, created_at)
+         SELECT ?, ?, 1, ?, ?, ?, ?, ?, NULL, ?
+         WHERE EXISTS (SELECT 1 FROM artifacts WHERE id = ? AND user_id = ? AND version = 1)`
+      ).bind(
+        generateRevisionId(),
+        existing.id,
+        existing.title,
+        existing.r2_key,
+        Number(existing.size_bytes),
+        existing.user_id,
+        existing.last_edit_source ?? "web",
+        Number(existing.updated_at),
+        existing.id,
+        existing.user_id
+      )
+    );
+  }
+
+  const updateStmtIndex = stmts.length;
+  stmts.push(
+    env.DB.prepare(
+      `UPDATE artifacts
+       SET title = ?, type = ?, r2_key = ?, size_bytes = ?, version = ?, last_edit_source = ?, updated_at = ?
+       WHERE id = ? AND user_id = ? AND version = ?`
+    ).bind(
+      targetRev.title,
+      restoredType,
+      nextR2Key,
+      restoredSizeBytes,
+      nextVersion,
+      source,
+      now,
+      existing.id,
+      existing.user_id,
+      currentVersion
+    )
+  );
+
+  stmts.push(
+    env.DB.prepare(
+      `INSERT INTO artifact_revisions
+         (id, artifact_id, version, title, r2_key, size_bytes, author_id, source, message, created_at)
+       SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+       WHERE EXISTS (
+         SELECT 1 FROM artifacts
+         WHERE id = ? AND user_id = ? AND version = ? AND r2_key = ? AND updated_at = ?
+       )`
+    ).bind(
+      generateRevisionId(),
+      existing.id,
+      nextVersion,
+      targetRev.title,
+      nextR2Key,
+      restoredSizeBytes,
+      actor.id,
+      source,
+      restoreMessage,
+      now,
+      existing.id,
+      existing.user_id,
+      nextVersion,
+      nextR2Key,
+      now
+    )
+  );
+
+  try {
+    const results = await env.DB.batch(stmts);
+    const updateRes = results[updateStmtIndex];
+    if (
+      updateRes?.meta &&
+      typeof updateRes.meta.changes === "number" &&
+      updateRes.meta.changes === 0
+    ) {
+      const latest = await env.DB.prepare(
+        `SELECT * FROM artifacts WHERE id = ?`
+      )
+        .bind(existing.id)
+        .first<ArtifactRow>();
+      await cleanupR2IfUnreferenced(env, existing.id, nextR2Key);
+      if (!latest) {
+        throw new ServiceError(404, "NOT_FOUND", "Artifact not found");
+      }
+      throw await buildVersionConflictError(env, latest, currentVersion);
+    }
+  } catch (err) {
+    if (err instanceof ServiceError) throw err;
+    const latest = await env.DB.prepare(`SELECT * FROM artifacts WHERE id = ?`)
+      .bind(existing.id)
+      .first<ArtifactRow>()
+      .catch(() => null);
+    if (latest && Number(latest.version ?? 1) !== currentVersion) {
+      if (latest.r2_key !== nextR2Key) {
+        await cleanupR2IfUnreferenced(env, existing.id, nextR2Key);
+      }
+      throw await buildVersionConflictError(env, latest, currentVersion);
+    }
+    await cleanupR2IfUnreferenced(env, existing.id, nextR2Key);
+    throw err;
+  }
+
+  await upsertArtifactSearchIndex(env.DB, {
+    artifactId: existing.id,
+    userId: existing.user_id,
+    title: targetRev.title,
+    content: restoredContent,
+    type: restoredType,
+  }).catch(() => undefined);
+
+  const rawUrl = await buildRawUrl(env, sandboxOrigin, existing.id, {
+    visibility: existing.visibility,
+  });
+  const openCommentCount = await getOpenCommentCount(env.DB, existing.id);
+
+  return {
+    id: existing.id,
+    userId: existing.user_id,
+    title: targetRev.title,
+    type: restoredType,
+    visibility: existing.visibility,
+    folderId: existing.folder_id ?? null,
+    folderPath: existing.folder_path ?? null,
+    sizeBytes: restoredSizeBytes,
+    version: nextVersion,
+    lastEditSource: source,
+    openCommentCount,
+    createdAt: Number(existing.created_at),
+    updatedAt: now,
+    url: `${appOrigin}/a/${existing.id}`,
+    isOwner: true,
+    authorName: existing.author_name ?? actor.name,
+    rawUrl,
+    ...(restoredType === "markdown" ? { content: restoredContent } : {}),
+  };
+}
+
+export async function listCommentsService(
+  env: Env,
+  actor: UserSummary,
+  artifactId: string,
+  statusFilter: CommentStatusFilter = "all"
+): Promise<{
+  comments: ArtifactComment[];
+  openCount: number;
+  resolvedCount: number;
+}> {
+  const artifact = await env.DB.prepare(
+    `SELECT id, user_id, visibility FROM artifacts WHERE id = ?`
+  )
+    .bind(artifactId)
+    .first<Pick<ArtifactRow, "id" | "user_id" | "visibility">>();
+
+  if (!artifact) {
+    throw new ServiceError(404, "NOT_FOUND", "Artifact not found");
+  }
+  assertArtifactAccess(actor, artifact, "comment");
+
+  return fetchArtifactComments(env.DB, artifactId, statusFilter);
+}
+
+export async function createCommentService(
+  env: Env,
+  actor: UserSummary,
+  artifactId: string,
+  input: CreateCommentInput,
+  source: EditSource
+): Promise<ArtifactComment> {
+  const artifact = await env.DB.prepare(
+    `SELECT id, user_id, visibility, version FROM artifacts WHERE id = ?`
+  )
+    .bind(artifactId)
+    .first<Pick<ArtifactRow, "id" | "user_id" | "visibility" | "version">>();
+
+  if (!artifact) {
+    throw new ServiceError(404, "NOT_FOUND", "Artifact not found");
+  }
+  assertArtifactAccess(actor, artifact, "comment");
+
+  const parentId = input.parentId?.trim() || null;
+  if (parentId) {
+    const parent = await env.DB.prepare(
+      `SELECT id, artifact_id, parent_id FROM artifact_comments WHERE id = ?`
+    )
+      .bind(parentId)
+      .first<{ id: string; artifact_id: string; parent_id: string | null }>();
+
+    if (!parent || parent.artifact_id !== artifact.id) {
+      throw new ServiceError(404, "NOT_FOUND", "Parent comment not found");
+    }
+    if (parent.parent_id !== null) {
+      throw new ServiceError(
+        400,
+        "VALIDATION_ERROR",
+        "Replies can only be added to top-level comments"
+      );
+    }
+  }
+
+  const anchorHeading = parentId ? null : input.anchorHeading?.trim() || null;
+  const anchorQuote = parentId ? null : input.anchorQuote?.trim() || null;
+  const id = generateCommentId();
+  const now = Date.now();
+  const revisionVersion = Number(artifact.version ?? 1);
+
+  await env.DB.prepare(
+    `INSERT INTO artifact_comments
+       (id, artifact_id, parent_id, revision_version, author_id, source, anchor_heading, anchor_quote, body, status, resolved_by, resolved_at, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', NULL, NULL, ?, ?)`
+  )
+    .bind(
+      id,
+      artifact.id,
+      parentId,
+      revisionVersion,
+      actor.id,
+      source,
+      anchorHeading,
+      anchorQuote,
+      input.body,
+      now,
+      now
+    )
+    .run();
+
+  return {
+    id,
+    artifactId: artifact.id,
+    parentId,
+    revisionVersion,
+    authorId: actor.id,
+    authorName: actor.name,
+    source,
+    anchorHeading,
+    anchorQuote,
+    body: input.body,
+    status: "open",
+    resolvedBy: null,
+    resolvedAt: null,
+    createdAt: now,
+    updatedAt: now,
+    ...(parentId === null ? { replies: [] } : {}),
+  };
+}
+
+export async function updateCommentService(
+  env: Env,
+  actor: UserSummary,
+  artifactId: string,
+  commentId: string,
+  input: UpdateCommentInput
+): Promise<ArtifactComment> {
+  const artifact = await env.DB.prepare(
+    `SELECT id, user_id, visibility FROM artifacts WHERE id = ?`
+  )
+    .bind(artifactId)
+    .first<Pick<ArtifactRow, "id" | "user_id" | "visibility">>();
+
+  if (!artifact) {
+    throw new ServiceError(404, "NOT_FOUND", "Artifact not found");
+  }
+  assertArtifactAccess(actor, artifact, "comment");
+
+  const existing = await env.DB.prepare(
+    `SELECT c.*, u.name AS author_name
+     FROM artifact_comments c
+     LEFT JOIN user u ON u.id = c.author_id
+     WHERE c.id = ? AND c.artifact_id = ?`
+  )
+    .bind(commentId, artifactId)
+    .first<CommentRow>();
+
+  if (!existing) {
+    throw new ServiceError(404, "NOT_FOUND", "Comment not found");
+  }
+
+  const nextBody = input.body !== undefined ? input.body : existing.body;
+  const nextStatus = input.status ?? existing.status;
+  const now = Date.now();
+  let nextResolvedBy = existing.resolved_by ?? null;
+  let nextResolvedAt =
+    existing.resolved_at !== null && existing.resolved_at !== undefined
+      ? Number(existing.resolved_at)
+      : null;
+
+  if (input.status === "resolved") {
+    if (existing.status !== "resolved") {
+      nextResolvedBy = actor.id;
+      nextResolvedAt = now;
+    }
+  } else if (input.status === "open") {
+    nextResolvedBy = null;
+    nextResolvedAt = null;
+  }
+
+  await env.DB.prepare(
+    `UPDATE artifact_comments
+     SET body = ?, status = ?, resolved_by = ?, resolved_at = ?, updated_at = ?
+     WHERE id = ? AND artifact_id = ?`
+  )
+    .bind(
+      nextBody,
+      nextStatus,
+      nextResolvedBy,
+      nextResolvedAt,
+      now,
+      commentId,
+      artifactId
+    )
+    .run();
+
+  return serializeComment({
+    ...existing,
+    body: nextBody,
+    status: nextStatus,
+    resolved_by: nextResolvedBy,
+    resolved_at: nextResolvedAt,
+    updated_at: now,
+  });
+}
+
+export async function deleteCommentService(
+  env: Env,
+  actor: UserSummary,
+  artifactId: string,
+  commentId: string
+): Promise<{ ok: true; id: string }> {
+  const artifact = await env.DB.prepare(
+    `SELECT id, user_id, visibility FROM artifacts WHERE id = ?`
+  )
+    .bind(artifactId)
+    .first<Pick<ArtifactRow, "id" | "user_id" | "visibility">>();
+
+  if (!artifact) {
+    throw new ServiceError(404, "NOT_FOUND", "Artifact not found");
+  }
+  assertArtifactAccess(actor, artifact, "comment");
+
+  const existing = await env.DB.prepare(
+    `SELECT id FROM artifact_comments WHERE id = ? AND artifact_id = ?`
+  )
+    .bind(commentId, artifactId)
+    .first<{ id: string }>();
+
+  if (!existing) {
+    throw new ServiceError(404, "NOT_FOUND", "Comment not found");
+  }
+
+  await env.DB.batch([
+    env.DB.prepare(
+      `DELETE FROM artifact_comments WHERE parent_id = ? AND artifact_id = ?`
+    ).bind(commentId, artifactId),
+    env.DB.prepare(
+      `DELETE FROM artifact_comments WHERE id = ? AND artifact_id = ?`
+    ).bind(commentId, artifactId),
+  ]);
+
+  return { ok: true, id: commentId };
+}

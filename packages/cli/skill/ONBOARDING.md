@@ -58,16 +58,24 @@ With `PUSHDOC_TOKEN` set, the CLI works without `login`. Do not echo the token b
 ## Publishing
 
 ```bash
-pushdoc push ./report.md --title "Architecture RFC"          # prints the shareable URL
-pushdoc push ./prototype.html --visibility private            # owner-only link
-pushdoc push ./report.md --id <id>                            # update in place, same URL
-pushdoc push ./report.md --json                               # structured output incl. id
-pushdoc list                                                 # recent docs
+pushdoc push ./report.md --title "Architecture RFC"                               # prints the shareable URL
+pushdoc push ./prototype.html --visibility private                                 # owner-only link
+pushdoc push ./report.md --id <id> --expected-version 2 --message "Revise spec"    # safe versioned update (409 on conflict)
+pushdoc push ./report.md --json                                                    # structured output incl. id & version
+pushdoc list                                                                       # recent docs
+pushdoc history <id>                                                               # revision timeline
+pushdoc restore <id> <version>                                                     # restore as new v(N+1)
+pushdoc comments <id> --open                                                       # list open review comments
+pushdoc comment add <id> "Clarify latency SLA" --quote "p99 < 200ms"               # add comment (optional --heading)
+pushdoc comment reply <id> <comment-id> "Updated in v3" --resolve                  # reply & resolve thread
+pushdoc comment resolve <id> <comment-id>                                          # or: reopen
 pushdoc delete <id>
 ```
 
 - Markdown: GFM, syntax-highlighted code fences, and ` ```mermaid ` diagrams.
 - HTML: one self-contained file (inline CSS/JS or CDN links), served from a cookie-less sandbox origin.
+- Pass `--expected-version <N>` on updates to guard against concurrent edits (`409 VERSION_CONFLICT` → inspect latest before retrying).
+- Revision history and review comments are **owner-only** (visible to you and your CLI/MCP agents; never exposed on `public` links).
 - Always return the printed URL to the user.
 
 ## Resources

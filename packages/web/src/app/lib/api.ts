@@ -1,13 +1,21 @@
 import type {
   ApiTokenSummary,
+  ArtifactComment,
   ArtifactDetail,
+  ArtifactRevisionDetail,
+  ArtifactRevisionSummary,
   ArtifactSummary,
   CreateArtifactInput,
+  CreateCommentInput,
   CreateFolderInput,
+  EditSource,
   FolderSummary,
+  RestoreRevisionInput,
   UpdateArtifactInput,
+  UpdateCommentInput,
   UpdateFolderInput,
   UserSummary,
+  VersionConflictResponse,
 } from "@artifacts/shared";
 
 export interface AuthProviders {
@@ -22,15 +30,62 @@ export interface MeResponse {
   providers: AuthProviders;
 }
 
+export type CommentStatusFilter = "open" | "resolved" | "all";
+
+export function formatSourceLabel(source?: EditSource): "Web" | "CLI" | "MCP" {
+  if (source === "cli") return "CLI";
+  if (source === "mcp") return "MCP";
+  return "Web";
+}
+
 export class ApiError extends Error {
   status: number;
   code?: string;
+  data?: Record<string, unknown>;
 
-  constructor(message: string, status: number, code?: string) {
+  constructor(
+    message: string,
+    status: number,
+    code?: string,
+    data?: Record<string, unknown>
+  ) {
     super(message);
+    this.name = "ApiError";
     this.status = status;
     this.code = code;
+    this.data = data;
   }
+}
+
+export function getVersionConflict(err: unknown): VersionConflictResponse | null {
+  if (!(err instanceof ApiError)) return null;
+  if (err.status !== 409 || err.code !== "VERSION_CONFLICT" || !err.data) {
+    return null;
+  }
+  const d = err.data;
+  if (
+    typeof d.currentVersion !== "number" ||
+    !Number.isSafeInteger(d.currentVersion) ||
+    d.currentVersion < 1 ||
+    typeof d.latestTitle !== "string" ||
+    typeof d.latestContent !== "string" ||
+    typeof d.latestUpdatedAt !== "number" ||
+    !Number.isFinite(d.latestUpdatedAt) ||
+    (d.latestSource !== "web" &&
+      d.latestSource !== "cli" &&
+      d.latestSource !== "mcp")
+  ) {
+    return null;
+  }
+  return {
+    error: typeof d.error === "string" ? d.error : err.message,
+    code: "VERSION_CONFLICT",
+    currentVersion: d.currentVersion,
+    latestTitle: d.latestTitle,
+    latestContent: d.latestContent,
+    latestUpdatedAt: d.latestUpdatedAt,
+    latestSource: d.latestSource,
+  };
 }
 
 async function apiFetch<T>(input: string, init?: RequestInit): Promise<T> {
@@ -45,12 +100,14 @@ async function apiFetch<T>(input: string, init?: RequestInit): Promise<T> {
 
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    const errObj = data as { error?: string; code?: string };
-    throw new ApiError(
-      errObj.error || `Request failed (${res.status})`,
-      res.status,
-      errObj.code
-    );
+    const errObj =
+      data && typeof data === "object" ? (data as Record<string, unknown>) : {};
+    const message =
+      typeof errObj.error === "string" && errObj.error
+        ? errObj.error
+        : `Request failed (${res.status})`;
+    const code = typeof errObj.code === "string" ? errObj.code : undefined;
+    throw new ApiError(message, res.status, code, errObj);
   }
   return data as T;
 }
@@ -153,9 +210,17 @@ export const api = {
     );
   },
 
-  getArtifact(id: string, options?: { includeContent?: boolean }) {
-    const qs = options?.includeContent ? "?includeContent=1" : "";
-    return apiFetch<ArtifactDetail>(`/api/artifacts/${encodeURIComponent(id)}${qs}`);
+  getArtifact(
+    id: string,
+    options?: { includeContent?: boolean; includeComments?: boolean }
+  ) {
+    const search = new URLSearchParams();
+    if (options?.includeContent) search.set("includeContent", "1");
+    if (options?.includeComments) search.set("includeComments", "true");
+    const qs = search.toString();
+    return apiFetch<ArtifactDetail>(
+      `/api/artifacts/${encodeURIComponent(id)}${qs ? `?${qs}` : ""}`
+    );
   },
 
   createArtifact(input: CreateArtifactInput) {
@@ -181,6 +246,79 @@ export const api = {
       { method: "DELETE" }
     );
   },
+
+  listRevisions(artifactId: string) {
+    return apiFetch<{
+      revisions: ArtifactRevisionSummary[];
+      currentVersion: number;
+    }>(`/api/artifacts/${encodeURIComponent(artifactId)}/revisions`);
+  },
+
+  getRevision(
+    artifactId: string,
+    version: number,
+    options?: { includeContent?: boolean }
+  ) {
+    const qs = options?.includeContent ? "?includeContent=1" : "";
+    return apiFetch<ArtifactRevisionDetail>(
+      `/api/artifacts/${encodeURIComponent(artifactId)}/revisions/${encodeURIComponent(String(version))}${qs}`
+    );
+  },
+
+  restoreRevision(
+    artifactId: string,
+    version: number,
+    input?: RestoreRevisionInput
+  ) {
+    return apiFetch<ArtifactDetail>(
+      `/api/artifacts/${encodeURIComponent(artifactId)}/revisions/${encodeURIComponent(String(version))}/restore`,
+      {
+        method: "POST",
+        body: JSON.stringify(input ?? {}),
+      }
+    );
+  },
+
+  listComments(artifactId: string, status: CommentStatusFilter = "all") {
+    const qs = `?status=${encodeURIComponent(status)}`;
+    return apiFetch<{
+      comments: ArtifactComment[];
+      openCount: number;
+      resolvedCount: number;
+    }>(`/api/artifacts/${encodeURIComponent(artifactId)}/comments${qs}`);
+  },
+
+  createComment(artifactId: string, input: CreateCommentInput) {
+    return apiFetch<ArtifactComment>(
+      `/api/artifacts/${encodeURIComponent(artifactId)}/comments`,
+      {
+        method: "POST",
+        body: JSON.stringify(input),
+      }
+    );
+  },
+
+  updateComment(
+    artifactId: string,
+    commentId: string,
+    input: UpdateCommentInput
+  ) {
+    return apiFetch<ArtifactComment>(
+      `/api/artifacts/${encodeURIComponent(artifactId)}/comments/${encodeURIComponent(commentId)}`,
+      {
+        method: "PATCH",
+        body: JSON.stringify(input),
+      }
+    );
+  },
+
+  deleteComment(artifactId: string, commentId: string) {
+    return apiFetch<{ ok: true; id: string }>(
+      `/api/artifacts/${encodeURIComponent(artifactId)}/comments/${encodeURIComponent(commentId)}`,
+      { method: "DELETE" }
+    );
+  },
+
 
   listTokens() {
     return apiFetch<{ tokens: ApiTokenSummary[] }>("/api/tokens");
