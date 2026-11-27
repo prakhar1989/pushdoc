@@ -740,6 +740,190 @@
   height: auto;
 }
 
+.art-mermaid-canvas {
+  display: flex;
+  justify-content: center;
+  width: 100%;
+  min-width: 0;
+}
+
+/* Diagram zoom: expand affordance on inline diagrams */
+.art-diagram-zoomable {
+  position: relative;
+}
+
+.art-diagram-zoomable svg {
+  cursor: zoom-in;
+}
+
+.art-diagram-expand {
+  position: absolute;
+  top: 0.5rem;
+  right: 0.5rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 2rem;
+  height: 2rem;
+  border-radius: 0.5rem;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text-secondary);
+  box-shadow: var(--shadow-sm);
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.15s ease, color 0.15s ease, background 0.15s ease;
+}
+
+.art-diagram-zoomable:hover .art-diagram-expand,
+.art-diagram-expand:focus-visible {
+  opacity: 1;
+}
+
+.art-diagram-expand:hover {
+  color: var(--text);
+  background: var(--surface-hover);
+}
+
+@media (hover: none) {
+  .art-diagram-expand {
+    opacity: 0.9;
+  }
+}
+
+/* Diagram lightbox (zoom / pan viewer) */
+.art-lightbox {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  background: color-mix(in srgb, var(--bg) 97%, transparent);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  animation: art-lightbox-in 0.18s ease-out;
+  outline: none;
+}
+
+.art-lightbox.is-closing {
+  animation: art-lightbox-out 0.16s ease-in forwards;
+}
+
+@keyframes art-lightbox-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes art-lightbox-out {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
+
+.art-lightbox-viewport {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.art-lightbox-viewport.is-dragging {
+  cursor: grabbing;
+}
+
+.art-lightbox-stage {
+  position: absolute;
+  top: 0;
+  left: 0;
+  transform-origin: 0 0;
+  will-change: transform;
+}
+
+.art-lightbox-stage.is-animating {
+  transition: transform 0.18s cubic-bezier(0.2, 0.7, 0.2, 1);
+}
+
+.art-lightbox-stage svg {
+  display: block;
+}
+
+.art-lightbox-toolbar {
+  position: absolute;
+  left: 50%;
+  bottom: max(1.25rem, env(safe-area-inset-bottom));
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 0.15rem;
+  padding: 0.3rem;
+  border-radius: 0.8rem;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  box-shadow: var(--shadow-md);
+}
+
+.art-lightbox-btn,
+.art-lightbox-zoom {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 2.25rem;
+  min-width: 2.25rem;
+  padding: 0 0.4rem;
+  border: none;
+  border-radius: 0.55rem;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+
+.art-lightbox-zoom {
+  min-width: 3.6rem;
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.art-lightbox-btn:hover,
+.art-lightbox-zoom:hover {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+
+.art-lightbox-btn:focus-visible,
+.art-lightbox-zoom:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.art-lightbox-divider {
+  width: 1px;
+  height: 1.25rem;
+  margin: 0 0.2rem;
+  background: var(--border);
+}
+
+.art-lightbox-hint {
+  position: absolute;
+  top: max(1rem, env(safe-area-inset-top));
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 0.35rem 0.75rem;
+  border-radius: 999px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  color: var(--text-muted);
+  font-size: 0.75rem;
+  white-space: nowrap;
+  pointer-events: none;
+  transition: opacity 0.4s ease;
+}
+
+.art-lightbox-hint.is-hidden {
+  opacity: 0;
+}
+
 @media (hover: none) {
   .art-code-copy {
     opacity: 0.85;

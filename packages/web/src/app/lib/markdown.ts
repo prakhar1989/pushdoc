@@ -163,15 +163,33 @@ export async function enhanceMarkdownDom(
   if (mermaidBlocks.length > 0) {
     tasks.push(
       (async () => {
-        const { mount: mountPele } = await import("pele");
+        const [{ mount: mountPele }, { attachDiagramLightbox }] = await Promise.all([
+          import("pele"),
+          import("./diagram-lightbox.js"),
+        ]);
         if (signal?.aborted) return;
         for (const { pre, rawCode } of mermaidBlocks) {
           if (signal?.aborted) return;
+          // Pele owns (and re-renders on resize) the inner canvas; the card
+          // also hosts the lightbox "Expand" button, which must survive that.
           const card = document.createElement("div");
           card.className = "art-mermaid-card pele";
+          const canvas = document.createElement("div");
+          canvas.className = "art-mermaid-canvas";
+          card.appendChild(canvas);
           try {
-            mountPele(card, rawCode);
+            // Inline zoom is replaced by the full-screen lightbox.
+            mountPele(canvas, rawCode, { zoom: false });
             pre.replaceWith(card);
+            attachDiagramLightbox(
+              card,
+              () => canvas.querySelector("svg"),
+              (into) => {
+                // Re-render at natural width so labels aren't squeezed.
+                const mounted = mountPele(into, rawCode, { zoom: false, responsive: false });
+                return () => mounted.destroy();
+              }
+            );
           } catch {
             // Fallback to showing the raw diagram block if syntax is invalid
           }

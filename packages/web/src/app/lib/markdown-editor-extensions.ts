@@ -8,6 +8,7 @@ import { Markdown } from "@tiptap/markdown";
 import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
 import type { EditorView, NodeView, ViewMutationRecord } from "@tiptap/pm/view";
 import StarterKit from "@tiptap/starter-kit";
+import { attachDiagramLightbox } from "./diagram-lightbox.js";
 
 export const CODE_LANGUAGES: ReadonlyArray<{ value: string; label: string }> = [
   { value: "", label: "Plain text" },
@@ -158,6 +159,7 @@ export const PushdocCodeBlock = CodeBlock.extend({
       mermaidStatus.className = "art-ed-mermaid-status";
       mermaidWrap.appendChild(mermaidCanvas);
       mermaidWrap.appendChild(mermaidStatus);
+      attachDiagramLightbox(mermaidWrap, () => mermaidCanvas.querySelector("svg"));
 
       // ProseMirror-managed code surface
       const pre = document.createElement("pre");
