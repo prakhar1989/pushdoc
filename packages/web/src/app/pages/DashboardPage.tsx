@@ -1652,34 +1652,19 @@ export function DashboardPage(props: DashboardPageProps) {
                         }}
                       >
                         <div class="flex items-center justify-between gap-2">
-                          <div class="flex items-center gap-1.5 min-w-0">
-                            <span
-                              class={[
-                                "shrink-0 font-mono text-[9px] font-semibold uppercase px-1 py-0.5 rounded border leading-none",
-                                {
-                                  "border-[var(--accent)]/30 bg-[var(--accent-soft)] text-[var(--accent)]":
-                                    item.type === "html",
-                                  "border-[var(--border-strong)] bg-[var(--bg-subtle)] text-[var(--text-secondary)]":
-                                    item.type === "markdown",
-                                },
-                              ]}
-                            >
-                              {item.type === "html" ? "HTML" : "MD"}
-                            </span>
-                            <span
-                              class={[
-                                "text-[13.5px] md:text-[12.5px] font-semibold truncate",
-                                {
-                                  "text-[var(--accent)]":
-                                    isSelected() && !isMobile(),
-                                  "text-[var(--text)]":
-                                    !isSelected() || isMobile(),
-                                },
-                              ]}
-                            >
-                              {item.title}
-                            </span>
-                          </div>
+                          <span
+                            class={[
+                              "text-[15px] md:text-[13.5px] font-semibold truncate min-w-0",
+                              {
+                                "text-[var(--accent)]":
+                                  isSelected() && !isMobile(),
+                                "text-[var(--text)]":
+                                  !isSelected() || isMobile(),
+                              },
+                            ]}
+                          >
+                            {item.title}
+                          </span>
                           <span class="shrink-0 font-mono text-[10.5px] text-[var(--text-muted)]">
                             {formatRelativeTime(item.updatedAt)}
                           </span>
