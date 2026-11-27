@@ -18,6 +18,7 @@ import { canAccessArtifact } from "./access.js";
 import type { AppEnv, Env } from "./env.js";
 import { artifactsRoutes } from "./routes/artifacts.js";
 import { foldersRoutes } from "./routes/folders.js";
+import { mcpRoutes } from "./routes/mcp.js";
 import { sandboxRoutes } from "./routes/sandbox.js";
 import { invitesRoutes, teamsRoutes } from "./routes/teams.js";
 
@@ -274,6 +275,13 @@ function createHarness(): TestHarness {
     c.set("authSource", uid ? (src ?? "session") : null);
     return next();
   });
+  app.use("/mcp", async (c, next) => {
+    const uid = c.req.header("X-Test-User");
+    c.set("user", uid ? (userMap.get(uid) ?? null) : null);
+    c.set("authSource", uid ? "token" : null);
+    return next();
+  });
+  app.route("/mcp", mcpRoutes);
   app.route("/api/teams", teamsRoutes);
   app.route("/api/invites", invitesRoutes);
   app.route("/api/folders", foldersRoutes);
@@ -835,5 +843,78 @@ describe("Teams Phase 1 — Folders, Artifacts, Comments, Sandbox & FTS5 Isolati
       await h.req("/api/artifacts", { user: h.users.alice })
     ).json()) as { artifacts: ArtifactSummary[] };
     expect(alicePersonal.artifacts.some((a) => a.id === personalDoc.id)).toBe(false);
+  });
+
+  it("exposes list_teams and team-scoped push_doc, list_docs, and list_folders via MCP", async () => {
+    const h = createHarness();
+    await setupAcmeTeam(h);
+
+    async function callMcpTool(
+      user: UserSummary,
+      toolName: string,
+      args: Record<string, unknown> = {}
+    ) {
+      const res = await h.req("/mcp", {
+        method: "POST",
+        user,
+        body: {
+          jsonrpc: "2.0",
+          id: 1,
+          method: "tools/call",
+          params: { name: toolName, arguments: args },
+        },
+      });
+      expect(res.status).toBe(200);
+      const rpc = (await res.json()) as {
+        result: { isError?: boolean; structuredContent?: Record<string, unknown> };
+      };
+      return rpc.result;
+    }
+
+    // 1. list_teams returns acme for Carol (viewer)
+    const teamsResult = await callMcpTool(h.users.carol, "list_teams");
+    expect(teamsResult.isError).toBeFalsy();
+    const teamsList = teamsResult.structuredContent?.teams as TeamSummary[];
+    expect(teamsList).toHaveLength(1);
+    expect(teamsList[0].slug).toBe("acme");
+    expect(teamsList[0].role).toBe("viewer");
+
+    // 2. Bob (editor) pushes a team doc via MCP (defaults to visibility="team")
+    const pushResult = await callMcpTool(h.users.bob, "push_doc", {
+      title: "MCP Team Spec",
+      type: "markdown",
+      team: "acme",
+      folderPath: "mcp/specs",
+      content: "# MCP Team Spec\n\nShared agent knowledge base.",
+    });
+    expect(pushResult.isError).toBeFalsy();
+    expect(pushResult.structuredContent?.visibility).toBe("team");
+    expect(pushResult.structuredContent?.folderPath).toBe("mcp/specs");
+
+    // 3. Carol (viewer) cannot push_doc to acme
+    const viewerPush = await callMcpTool(h.users.carol, "push_doc", {
+      title: "Blocked",
+      type: "markdown",
+      team: "acme",
+      content: "# Blocked",
+    });
+    expect(viewerPush.isError).toBe(true);
+
+    // 4. Carol (viewer) can list_docs & list_folders in acme via MCP
+    const listDocs = await callMcpTool(h.users.carol, "list_docs", {
+      team: "acme",
+      q: "knowledge",
+    });
+    expect(listDocs.isError).toBeFalsy();
+    const docs = listDocs.structuredContent?.artifacts as ArtifactSummary[];
+    expect(docs).toHaveLength(1);
+    expect(docs[0].title).toBe("MCP Team Spec");
+
+    const listFolders = await callMcpTool(h.users.carol, "list_folders", {
+      team: "acme",
+    });
+    expect(listFolders.isError).toBeFalsy();
+    const folders = listFolders.structuredContent?.folders as FolderSummary[];
+    expect(folders.map((f) => f.path)).toEqual(["mcp", "mcp/specs"]);
   });
 });

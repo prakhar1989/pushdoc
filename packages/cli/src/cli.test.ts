@@ -762,4 +762,108 @@ describe("CLI integration commands", () => {
       expect(res.stdout).toContain(token);
     }
   });
+
+  it("supports pushdoc teams, --team, --visibility team, and .pushdoc.json defaults", async () => {
+    const { mkdtempSync, mkdirSync, rmSync, writeFileSync } = await import(
+      "node:fs"
+    );
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+
+    const dir = mkdtempSync(join(tmpdir(), "pushdoc-repo-cfg-"));
+    const subDir = join(dir, "docs", "rfcs");
+    mkdirSync(subDir, { recursive: true });
+    writeFileSync(
+      join(dir, ".pushdoc.json"),
+      JSON.stringify({
+        team: "acme",
+        folder: "payments/rfcs",
+        visibility: "team",
+      }),
+      "utf8"
+    );
+    const docFile = join(subDir, "checkout.md");
+    writeFileSync(docFile, "# Checkout RFC\n", "utf8");
+
+    try {
+      currentHandler = (req) => {
+        if (req.method === "GET" && req.pathname === "/api/teams") {
+          return {
+            status: 200,
+            body: {
+              teams: [
+                {
+                  id: "t-acme",
+                  slug: "acme",
+                  name: "Acme Engineering",
+                  color: "#1d5fa7",
+                  role: "admin",
+                  memberCount: 3,
+                  artifactCount: 4,
+                  createdBy: "u1",
+                  createdAt: 1700000000000,
+                  updatedAt: 1700000000000,
+                },
+              ],
+            },
+          };
+        }
+        if (req.method === "POST" && req.pathname === "/api/artifacts") {
+          return {
+            status: 201,
+            body: {
+              id: "teamdoc12345",
+              userId: "u1",
+              teamId: "t-acme",
+              title: "checkout",
+              type: "markdown",
+              visibility: "team",
+              folderId: "f1",
+              folderPath: "payments/rfcs",
+              sizeBytes: 15,
+              version: 1,
+              createdAt: 1700000000000,
+              updatedAt: 1700000000000,
+              url: "https://pushdoc.dev/a/teamdoc12345",
+            },
+          };
+        }
+        return { status: 404, body: { error: "Not found" } };
+      };
+
+      // 1. pushdoc teams
+      const teamsRes = await invokeCli(["teams"]);
+      expect(teamsRes.exitCode).toBe(0);
+      expect(teamsRes.stdout).toContain("acme");
+      expect(teamsRes.stdout).toContain("Acme Engineering");
+
+      // 2. pushdoc push inherits team, folder, and visibility from parent .pushdoc.json
+      const pushRes = await invokeCli(["push", docFile]);
+      expect(pushRes.exitCode).toBe(0);
+      expect(pushRes.stdout.trim()).toBe("https://pushdoc.dev/a/teamdoc12345");
+      const lastPush = recordedRequests[recordedRequests.length - 1];
+      expect(lastPush.body).toMatchObject({
+        teamId: "acme",
+        folderPath: "payments/rfcs",
+        visibility: "team",
+      });
+
+      // 3. --personal overrides .pushdoc.json team
+      const personalRes = await invokeCli([
+        "push",
+        docFile,
+        "--personal",
+        "--visibility",
+        "private",
+      ]);
+      expect(personalRes.exitCode).toBe(0);
+      const lastPersonal = recordedRequests[recordedRequests.length - 1];
+      expect((lastPersonal.body as Record<string, unknown>).teamId).toBeUndefined();
+      expect((lastPersonal.body as Record<string, unknown>).visibility).toBe(
+        "private"
+      );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

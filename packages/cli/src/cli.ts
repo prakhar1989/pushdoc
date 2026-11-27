@@ -18,6 +18,7 @@ import {
   type DevicePollResponse,
   type DeviceStartResponse,
   type FolderSummary,
+  type TeamSummary,
   type UserSummary,
   type VersionConflictResponse,
 } from "@artifacts/shared";
@@ -91,7 +92,69 @@ export const BOOLEAN_FLAGS = new Set([
   "resolved",
   "all",
   "resolve",
+  "personal",
 ]);
+
+export interface RepoPushdocConfig {
+  team?: string;
+  folder?: string;
+  visibility?: ArtifactVisibility;
+}
+
+/**
+ * Walks up from `startDir` looking for a repo-level `.pushdoc.json`.
+ * Supports `{ team?: string, folder?: string, visibility?: "public" | "team" | "private" }`.
+ */
+export async function loadRepoPushdocConfig(
+  startDir: string = process.cwd()
+): Promise<RepoPushdocConfig | null> {
+  let dir = resolve(startDir);
+  while (true) {
+    const candidate = join(dir, ".pushdoc.json");
+    if (existsSync(candidate)) {
+      try {
+        const raw = JSON.parse(await readFile(candidate, "utf8")) as Record<
+          string,
+          unknown
+        >;
+        if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+          return null;
+        }
+        const cfg: RepoPushdocConfig = {};
+        if (typeof raw.team === "string" && raw.team.trim()) {
+          cfg.team = raw.team.trim();
+        }
+        if (typeof raw.folder === "string" && raw.folder.trim()) {
+          cfg.folder = raw.folder.trim();
+        }
+        if (
+          raw.visibility === "public" ||
+          raw.visibility === "team" ||
+          raw.visibility === "private"
+        ) {
+          cfg.visibility = raw.visibility;
+        }
+        return cfg;
+      } catch {
+        return null;
+      }
+    }
+    const parent = dirname(dir);
+    if (parent === dir) return null;
+    dir = parent;
+  }
+}
+
+function resolveTeamFlag(
+  flags: Record<string, string | boolean>,
+  repoConfig: RepoPushdocConfig | null
+): string | undefined {
+  if (flags.personal) return undefined;
+  if (typeof flags.team === "string" && flags.team.trim()) {
+    return flags.team.trim();
+  }
+  return repoConfig?.team;
+}
 
 export function parseFlags(args: string[]) {
   const positionals: string[] = [];
@@ -504,6 +567,31 @@ async function cmdWhoami(flags: Record<string, string | boolean>) {
   }
 }
 
+async function cmdTeams(flags: Record<string, string | boolean>) {
+  const { url, token } = await requireSession(
+    typeof flags.url === "string" ? flags.url : undefined
+  );
+  const res = await apiRequest<{ teams: TeamSummary[] }>(url, "/api/teams", {
+    token,
+  });
+
+  if (flags.json) {
+    console.log(JSON.stringify(res.teams, null, 2));
+    return;
+  }
+
+  if (res.teams.length === 0) {
+    console.log("You are not a member of any team workspaces yet.");
+    return;
+  }
+
+  for (const t of res.teams) {
+    console.log(
+      `${t.slug.padEnd(20)}  ${t.role.padEnd(7)}  ${String(t.artifactCount).padStart(3)} docs  ${String(t.memberCount).padStart(2)} members  ${t.name}`
+    );
+  }
+}
+
 async function cmdPush(
   positionals: string[],
   flags: Record<string, string | boolean>
@@ -511,7 +599,7 @@ async function cmdPush(
   const fileArg = positionals[0];
   if (!fileArg) {
     throw new Error(
-      "Usage: pushdoc push <file|-> [--title ...] [--type html|markdown] [--id <id>] [--expected-version <n>] [--message <text>]"
+      "Usage: pushdoc push <file|-> [--title ...] [--type html|markdown] [--team <slug>] [--visibility public|team|private] [--id <id>] [--expected-version <n>] [--message <text>]"
     );
   }
 
@@ -545,6 +633,11 @@ async function cmdPush(
     throw new Error("Input file is empty.");
   }
 
+  const repoConfig = await loadRepoPushdocConfig(
+    isStdin ? process.cwd() : dirname(resolve(fileArg))
+  );
+  const team = resolveTeamFlag(flags, repoConfig);
+
   let type: ArtifactType | null =
     typeof flags.type === "string"
       ? (flags.type as ArtifactType)
@@ -569,8 +662,23 @@ async function cmdPush(
       ? flags.title.trim()
       : defaultTitle;
 
+  const rawVis =
+    typeof flags.visibility === "string" ? flags.visibility.trim() : undefined;
+  if (
+    rawVis !== undefined &&
+    rawVis !== "public" &&
+    rawVis !== "team" &&
+    rawVis !== "private"
+  ) {
+    throw new Error(
+      `Invalid --visibility "${rawVis}". Expected public, team, or private.`
+    );
+  }
+
   const visibility: ArtifactVisibility =
-    flags.visibility === "private" ? "private" : "public";
+    rawVis ??
+    repoConfig?.visibility ??
+    (team ? "team" : "public");
 
   let folderPath: string | undefined;
   if (typeof flags.folder === "string") {
@@ -580,6 +688,8 @@ async function cmdPush(
     } else {
       folderPath = parseFolderPath(raw).normalized;
     }
+  } else if (!existingId && repoConfig?.folder) {
+    folderPath = parseFolderPath(repoConfig.folder).normalized;
   }
 
   const artifact = existingId
@@ -592,8 +702,7 @@ async function cmdPush(
           body: {
             title: typeof flags.title === "string" ? title : undefined,
             type,
-            visibility:
-              typeof flags.visibility === "string" ? visibility : undefined,
+            visibility: rawVis,
             folderPath,
             content,
             ...(expectedVersion !== undefined ? { expectedVersion } : {}),
@@ -608,6 +717,7 @@ async function cmdPush(
           title,
           type,
           visibility,
+          ...(team ? { teamId: team } : {}),
           ...(folderPath ? { folderPath } : {}),
           ...(message !== undefined ? { message } : {}),
           content,
@@ -625,7 +735,12 @@ async function cmdList(flags: Record<string, string | boolean>) {
   const { url, token } = await requireSession(
     typeof flags.url === "string" ? flags.url : undefined
   );
+  const repoConfig = await loadRepoPushdocConfig();
+  const team = resolveTeamFlag(flags, repoConfig);
   const query = new URLSearchParams();
+  if (team) {
+    query.set("team", team);
+  }
   if (flags.unfiled) {
     query.set("unfiled", "1");
   } else if (typeof flags.folder === "string" && flags.folder.trim()) {
@@ -650,7 +765,12 @@ async function cmdList(flags: Record<string, string | boolean>) {
 
   for (const a of res.artifacts) {
     const badge = a.type === "html" ? "HTML" : "MD  ";
-    const vis = a.visibility === "public" ? "unlisted" : "private ";
+    const vis =
+      a.visibility === "public"
+        ? "unlisted"
+        : a.visibility === "team"
+          ? "team    "
+          : "private ";
     const ver = a.version !== undefined ? `  v${a.version}` : "";
     const openComments =
       a.openCommentCount && a.openCommentCount > 0
@@ -739,10 +859,11 @@ async function cmdMove(
   }
 }
 
-async function fetchFolders(url: string, token: string) {
+async function fetchFolders(url: string, token: string, team?: string) {
+  const qs = team ? `?team=${encodeURIComponent(team)}` : "";
   return apiRequest<{ folders: FolderSummary[]; unfiledCount: number }>(
     url,
-    "/api/folders",
+    `/api/folders${qs}`,
     { token }
   );
 }
@@ -751,7 +872,9 @@ async function cmdFolderList(flags: Record<string, string | boolean>) {
   const { url, token } = await requireSession(
     typeof flags.url === "string" ? flags.url : undefined
   );
-  const res = await fetchFolders(url, token);
+  const repoConfig = await loadRepoPushdocConfig();
+  const team = resolveTeamFlag(flags, repoConfig);
+  const res = await fetchFolders(url, token, team);
 
   if (flags.json) {
     console.log(JSON.stringify(res, null, 2));
@@ -781,7 +904,7 @@ async function cmdFolderCreate(
   const rawPath = positionals[0];
   if (!rawPath) {
     throw new Error(
-      "Usage: pushdoc folder create <project[/subfolder]> [--color <#hex>]"
+      "Usage: pushdoc folder create <project[/subfolder]> [--team <slug>] [--color <#hex>]"
     );
   }
   const parsed = parseFolderPath(rawPath);
@@ -789,8 +912,10 @@ async function cmdFolderCreate(
   const { url, token } = await requireSession(
     typeof flags.url === "string" ? flags.url : undefined
   );
+  const repoConfig = await loadRepoPushdocConfig();
+  const team = resolveTeamFlag(flags, repoConfig);
 
-  const existing = await fetchFolders(url, token);
+  const existing = await fetchFolders(url, token, team);
   let root = existing.folders.find(
     (f) => f.depth === 1 && f.slug === parsed.slugs[0]
   );
@@ -801,6 +926,7 @@ async function cmdFolderCreate(
       token,
       body: {
         name: parsed.segments[0],
+        ...(team ? { teamId: team } : {}),
         ...(color ? { color } : {}),
       },
     });
@@ -825,6 +951,7 @@ async function cmdFolderCreate(
       body: {
         name: parsed.segments[1],
         parentId: root.id,
+        ...(team ? { teamId: team } : {}),
       },
     });
   }
@@ -1329,6 +1456,9 @@ export async function main(argv: string[] = process.argv.slice(2)) {
       break;
     case "whoami":
       await cmdWhoami(flags);
+      break;
+    case "teams":
+      await cmdTeams(flags);
       break;
     case "push":
       await cmdPush(positionals, flags);

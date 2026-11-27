@@ -686,6 +686,7 @@ describe("MCP server & OAuth 2.1", () => {
       result: { tools: Array<{ name: string }> };
     };
     expect(listToolsJson.result.tools.map((t) => t.name)).toEqual([
+      "list_teams",
       "push_doc",
       "update_doc",
       "list_docs",
@@ -904,7 +905,7 @@ describe("MCP server & OAuth 2.1", () => {
       result: { resultType: string; tools: unknown[]; ttlMs: number; cacheScope: string };
     };
     expect(toolsJson.result.resultType).toBe("complete");
-    expect(toolsJson.result.tools.length).toBe(14);
+    expect(toolsJson.result.tools.length).toBe(15);
     expect(toolsJson.result.cacheScope).toBe("public");
 
     // 3. tools/call validates Mcp-Name (including Base64 sentinel decoding)

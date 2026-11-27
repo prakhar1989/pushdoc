@@ -43,6 +43,7 @@ import {
   readMcpResource,
   readMcpResourceDirectory,
 } from "../mcp-skills.js";
+import { listTeamsService, resolveTeamForUser } from "../teams-service.js";
 
 const MODERN_PROTOCOL_VERSIONS = ["2026-07-28"] as const;
 const LEGACY_PROTOCOL_VERSIONS = [
@@ -74,9 +75,24 @@ interface JsonRpcRequest {
 
 const MCP_TOOLS = [
   {
+    name: "list_teams",
+    description:
+      "List all Pushdoc team workspaces you belong to (with slug, role, memberCount, and artifactCount). Call this before targeting a team with the `team` parameter.",
+    inputSchema: {
+      type: "object",
+      properties: {},
+      additionalProperties: false,
+    },
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+    },
+  },
+  {
     name: "push_doc",
     description:
-      "Publish a new HTML prototype or Markdown document to Pushdoc and return its shareable URL. Optionally file it into a 1- or 2-level folder (project or project/subfolder).",
+      "Publish a new HTML prototype or Markdown document to Pushdoc (Personal or a Team workspace) and return its shareable URL. Optionally file it into a 1- or 2-level folder (project or project/subfolder).",
     inputSchema: {
       type: "object",
       properties: {
@@ -93,12 +109,16 @@ const MCP_TOOLS = [
           enum: ["html", "markdown"],
           description: "Document format: 'html' or 'markdown'.",
         },
+        team: {
+          type: "string",
+          description:
+            "Optional team workspace slug or ID (requires editor or admin role). Omit for Personal workspace.",
+        },
         visibility: {
           type: "string",
-          enum: ["private", "public"],
+          enum: ["private", "team", "public"],
           description:
-            "Visibility: 'private' (signed-in owner only, default) or 'public' (anyone with the link).",
-          default: "private",
+            "Visibility: 'private' (creator only; default for Personal), 'team' (team members only; default when `team` is set), or 'public' (anyone with the link).",
         },
         folderPath: {
           type: "string",
@@ -140,8 +160,8 @@ const MCP_TOOLS = [
         },
         visibility: {
           type: "string",
-          enum: ["private", "public"],
-          description: "New visibility.",
+          enum: ["private", "team", "public"],
+          description: "New visibility ('team' requires a team workspace document).",
         },
         folderPath: {
           type: ["string", "null"],
@@ -172,10 +192,15 @@ const MCP_TOOLS = [
   {
     name: "list_docs",
     description:
-      "List your published Pushdoc documents, optionally filtered by search query, format, visibility, folder path, or unfiled status.",
+      "List published Pushdoc documents (Personal or a Team workspace), optionally filtered by search query, format, visibility, folder path, or unfiled status.",
     inputSchema: {
       type: "object",
       properties: {
+        team: {
+          type: "string",
+          description:
+            "Optional team workspace slug or ID to search/list. Omit for Personal workspace.",
+        },
         q: {
           type: "string",
           description:
@@ -188,7 +213,7 @@ const MCP_TOOLS = [
         },
         visibility: {
           type: "string",
-          enum: ["private", "public"],
+          enum: ["private", "team", "public"],
           description: "Optional visibility filter.",
         },
         folder: {
@@ -216,7 +241,7 @@ const MCP_TOOLS = [
   {
     name: "get_doc",
     description:
-      "Fetch metadata and full content for a Pushdoc document by ID. Owners can optionally include review comments (includeComments: true) or fetch a specific historical revision (version: N).",
+      "Fetch metadata and full content for a Pushdoc document by ID. Owners and team members can optionally include review comments (includeComments: true) or fetch a specific historical revision (version: N).",
     inputSchema: {
       type: "object",
       properties: {
@@ -227,13 +252,13 @@ const MCP_TOOLS = [
         includeComments: {
           type: "boolean",
           description:
-            "When true (owner only), include threaded review comments on the document.",
+            "When true (owner or team member only), include threaded review comments on the document.",
         },
         version: {
           type: "integer",
           minimum: 1,
           description:
-            "Optional historical revision number to read (owner only, >= 1). Omit for latest.",
+            "Optional historical revision number to read (owner or team member only, >= 1). Omit for latest.",
         },
       },
       required: ["id"],
@@ -268,10 +293,16 @@ const MCP_TOOLS = [
   {
     name: "list_folders",
     description:
-      "List all Pushdoc folders (max depth 2: project and project/subfolder) with document counts and unfiled count. Call this before organizing or filing documents so you reuse existing folder names.",
+      "List Pushdoc folders (max depth 2: project and project/subfolder) with document counts and unfiled count for Personal or a Team workspace.",
     inputSchema: {
       type: "object",
-      properties: {},
+      properties: {
+        team: {
+          type: "string",
+          description:
+            "Optional team workspace slug or ID. Omit for Personal workspace.",
+        },
+      },
       additionalProperties: false,
     },
     annotations: {
@@ -512,7 +543,8 @@ const MCP_TOOLS = [
 const ListDocsArgsSchema = z.object({
   q: z.string().trim().optional(),
   type: z.enum(["html", "markdown"]).optional(),
-  visibility: z.enum(["private", "public"]).optional(),
+  team: z.string().trim().min(1).optional(),
+  visibility: z.enum(["private", "team", "public"]).optional(),
   folder: z.string().trim().optional(),
   unfiled: z.boolean().optional(),
   limit: z.number().int().min(1).max(200).optional(),
@@ -605,10 +637,28 @@ async function callTool(
 ) {
   const appOrigin = getAppOrigin(env, rawRequest);
 
+  if (name === "list_teams") {
+    try {
+      const teams = await listTeamsService(env.DB, user);
+      return toolOk({ teams });
+    } catch (err) {
+      return handleToolServiceError(err);
+    }
+  }
+
   if (name === "push_doc") {
-    const parsed = CreateArtifactSchema.safeParse(
-      args.visibility === undefined ? { ...args, visibility: "private" } : args
-    );
+    const rawTeam =
+      typeof args.team === "string" && args.team.trim()
+        ? args.team.trim()
+        : undefined;
+    const candidate = {
+      ...args,
+      ...(rawTeam ? { teamId: rawTeam } : {}),
+      ...(args.visibility === undefined
+        ? { visibility: rawTeam ? "team" : "private" }
+        : {}),
+    };
+    const parsed = CreateArtifactSchema.safeParse(candidate);
     if (!parsed.success) {
       return toolErr(
         `Validation failed: ${parsed.error.issues.map((i) => i.message).join("; ")}`
@@ -668,6 +718,7 @@ async function callTool(
 
     try {
       const artifacts = await listArtifactsService(env, appOrigin, user, {
+        team: parsed.data.team,
         q: parsed.data.q,
         type: parsed.data.type,
         visibility: parsed.data.visibility,
@@ -724,25 +775,67 @@ async function callTool(
   }
 
   if (name === "list_folders") {
-    const rowsRes = await env.DB.prepare(
-      `SELECT f.*,
-              pf.slug AS parent_slug,
-              COUNT(a.id) AS artifact_count
-       FROM folders f
-       LEFT JOIN folders pf ON pf.id = f.parent_id
-       LEFT JOIN artifacts a ON a.folder_id = f.id AND a.user_id = f.user_id
-       WHERE f.user_id = ?
-       GROUP BY f.id
-       ORDER BY f.depth ASC, LOWER(f.name) ASC`
-    )
-      .bind(user.id)
-      .all<FolderRow>();
+    const rawTeam =
+      typeof args.team === "string" && args.team.trim()
+        ? args.team.trim()
+        : undefined;
+    let targetTeamId: string | null = null;
+    if (rawTeam) {
+      try {
+        const resolved = await resolveTeamForUser(env.DB, rawTeam, user.id);
+        targetTeamId = resolved.team.id;
+      } catch (err) {
+        return handleToolServiceError(err);
+      }
+    }
 
-    const unfiledRes = await env.DB.prepare(
-      `SELECT COUNT(*) AS cnt FROM artifacts WHERE user_id = ? AND folder_id IS NULL`
-    )
-      .bind(user.id)
-      .first<{ cnt: number }>();
+    const rowsRes = targetTeamId
+      ? await env.DB.prepare(
+          `SELECT f.*,
+                  pf.slug AS parent_slug,
+                  COUNT(a.id) AS artifact_count
+           FROM folders f
+           LEFT JOIN folders pf ON pf.id = f.parent_id
+           LEFT JOIN artifacts a
+             ON a.folder_id = f.id
+            AND a.team_id = f.team_id
+            AND (a.visibility != 'private' OR a.user_id = ?)
+           WHERE f.team_id = ?
+           GROUP BY f.id
+           ORDER BY f.depth ASC, LOWER(f.name) ASC`
+        )
+          .bind(user.id, targetTeamId)
+          .all<FolderRow>()
+      : await env.DB.prepare(
+          `SELECT f.*,
+                  pf.slug AS parent_slug,
+                  COUNT(a.id) AS artifact_count
+           FROM folders f
+           LEFT JOIN folders pf ON pf.id = f.parent_id
+           LEFT JOIN artifacts a
+             ON a.folder_id = f.id
+            AND a.user_id = f.user_id
+            AND a.team_id IS NULL
+           WHERE f.user_id = ? AND f.team_id IS NULL
+           GROUP BY f.id
+           ORDER BY f.depth ASC, LOWER(f.name) ASC`
+        )
+          .bind(user.id)
+          .all<FolderRow>();
+
+    const unfiledRes = targetTeamId
+      ? await env.DB.prepare(
+          `SELECT COUNT(*) AS cnt FROM artifacts
+           WHERE team_id = ? AND folder_id IS NULL AND (visibility != 'private' OR user_id = ?)`
+        )
+          .bind(targetTeamId, user.id)
+          .first<{ cnt: number }>()
+      : await env.DB.prepare(
+          `SELECT COUNT(*) AS cnt FROM artifacts
+           WHERE user_id = ? AND team_id IS NULL AND folder_id IS NULL`
+        )
+          .bind(user.id)
+          .first<{ cnt: number }>();
 
     const rows = rowsRes.results ?? [];
     const childSumByParent = new Map<string, number>();
@@ -762,6 +855,7 @@ async function callTool(
       return {
         id: r.id,
         userId: r.user_id,
+        teamId: r.team_id ?? null,
         parentId: r.parent_id,
         name: r.name,
         slug: r.slug,

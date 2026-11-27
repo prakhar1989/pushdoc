@@ -92,6 +92,21 @@ pushdoc comment reopen <artifact-id> <comment-id> [--json]
 - **Recommended review loop:** Run `pushdoc comments <id> --open` to inspect feedback → update the doc with `pushdoc push ./file.md --id <id> --expected-version <N> --message "..."` → close each addressed thread with `pushdoc comment reply <id> <comment-id> "Fixed in v(N+1)" --resolve`.
 - **Privacy:** Comments and revision history are strictly owner-only — visible only to you and your CLI/MCP agents, and never exposed on `public` (unlisted) links.
 
+## Team Workspaces & `.pushdoc.json`
+
+Pushdoc supports shared Team workspaces alongside Personal docs:
+
+```bash
+pushdoc teams [--json]                                         # List teams you belong to (slug & role)
+pushdoc folders --team acme                                    # List team folders
+pushdoc list --team acme                                       # List team docs
+pushdoc push ./rfc.md --team acme --folder payments/rfcs --visibility team
+pushdoc push ./note.md --personal                              # Override .pushdoc.json team for one command
+```
+
+- **Repo defaults (`.pushdoc.json`):** Place `{"team": "acme", "folder": "payments/rfcs", "visibility": "team"}` at the repo root so `pushdoc push`, `list`, and `folders` automatically target the team workspace without repeating flags.
+- **MCP tools:** Call `list_teams` to discover team slugs, then pass `team: "<slug>"` to `list_docs`, `list_folders`, and `push_doc` (defaults to `visibility: "team"`).
+
 ## First-Time Install & Login
 
 If `pushdoc` is not installed yet:
