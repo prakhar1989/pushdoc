@@ -61,6 +61,16 @@ export function useActiveHeading(
             break;
           }
         }
+        const atBottom = container
+          ? container.scrollTop > 0 &&
+            container.scrollTop + container.clientHeight >=
+              container.scrollHeight - 4
+          : window.scrollY > 0 &&
+            window.scrollY + window.innerHeight >=
+              document.documentElement.scrollHeight - 4;
+        if (atBottom) {
+          current = items[items.length - 1].id;
+        }
         setActiveId(current);
       };
 
@@ -99,6 +109,7 @@ function OutlineList(props: {
               <li>
                 <button
                   type="button"
+                  data-outline-id={item.id}
                   onClick={() => props.onSelect(item.id)}
                   style={{
                     "padding-left": `${0.75 + depth() * 0.75}rem`,
@@ -140,11 +151,50 @@ export function DesktopOutlineRail(props: {
     () => props.headings,
     props.scrollContainer
   );
+  const [railScrollEl, setRailScrollEl] = createSignal<HTMLDivElement | null>(
+    null
+  );
+
+  // Keep the active heading button visible inside the rail itself when a long
+  // document has more outline entries than fit in the viewport.
+  createEffect(
+    () => ({ id: activeId(), rail: railScrollEl() }),
+    ({ id, rail }) => {
+      if (!id || !rail) return;
+      const buttons = rail.querySelectorAll<HTMLButtonElement>(
+        "button[data-outline-id]"
+      );
+      let activeBtn: HTMLButtonElement | null = null;
+      for (const btn of buttons) {
+        if (btn.dataset.outlineId === id) {
+          activeBtn = btn;
+          break;
+        }
+      }
+      if (!activeBtn) return;
+
+      const railRect = rail.getBoundingClientRect();
+      const btnRect = activeBtn.getBoundingClientRect();
+      const pad = 24;
+      if (btnRect.top < railRect.top + pad) {
+        rail.scrollTo({
+          top: Math.max(0, rail.scrollTop + (btnRect.top - railRect.top) - pad),
+          behavior: "smooth",
+        });
+      } else if (btnRect.bottom > railRect.bottom - pad) {
+        rail.scrollTo({
+          top: rail.scrollTop + (btnRect.bottom - railRect.bottom) + pad,
+          behavior: "smooth",
+        });
+      }
+    }
+  );
 
   return (
     <Show when={props.headings.length >= 2}>
-      <aside class="hidden lg:block w-56 shrink-0">
+      <aside class="hidden lg:block w-56 shrink-0 self-stretch">
         <div
+          ref={(el) => setRailScrollEl(el)}
           class={
             props.stickyClass ??
             "sticky top-20 max-h-[calc(100vh-6rem)] overflow-y-auto art-thin-scroll pr-1"

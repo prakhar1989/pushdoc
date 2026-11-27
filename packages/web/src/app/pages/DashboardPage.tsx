@@ -375,6 +375,16 @@ export function DashboardPage(props: DashboardPageProps) {
     return map;
   });
 
+  const folderColorById = createMemo(() => {
+    const byId = folderById();
+    const map = new Map<string, string>();
+    for (const f of folders()) {
+      const root = f.parentId ? byId.get(f.parentId) : f;
+      map.set(f.id, f.color || root?.color || "var(--accent)");
+    }
+    return map;
+  });
+
   const rootFolders = createMemo(() =>
     folders().filter((f) => f.depth === 1)
   );
@@ -2508,12 +2518,16 @@ export function DashboardPage(props: DashboardPageProps) {
                     const showFolderPath = () =>
                       Boolean(item.folderPath) &&
                       selectedFolder()?.depth !== 2;
+                    const folderColor = () =>
+                      item.folderId
+                        ? (folderColorById().get(item.folderId) ?? null)
+                        : null;
                     return (
                       <div
                         role="button"
                         tabindex={0}
                         class={[
-                          "group px-2.5 py-2.5 rounded-lg cursor-pointer transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]",
+                          "group relative pl-3.5 pr-2.5 py-2.5 rounded-lg cursor-pointer transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]",
                           {
                             "bg-[var(--surface)] shadow-[var(--shadow-sm)] ring-1 ring-[var(--border-strong)]/80":
                               isSelected() && !isMobile(),
@@ -2529,6 +2543,22 @@ export function DashboardPage(props: DashboardPageProps) {
                           }
                         }}
                       >
+                        <Show when={folderColor()}>
+                          {(color) => (
+                            <span
+                              aria-hidden="true"
+                              class={[
+                                "pointer-events-none absolute left-1 top-2 bottom-2 w-[2.5px] rounded-full transition-opacity",
+                                {
+                                  "opacity-85": isSelected() && !isMobile(),
+                                  "opacity-50 group-hover:opacity-80":
+                                    !isSelected() || isMobile(),
+                                },
+                              ]}
+                              style={{ background: color() }}
+                            />
+                          )}
+                        </Show>
                         <div class="flex items-center justify-between gap-2">
                           <span
                             class={[
