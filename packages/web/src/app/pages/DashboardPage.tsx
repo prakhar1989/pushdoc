@@ -69,10 +69,8 @@ import {
   FolderPlusIcon,
   GlobeIcon,
   HistoryIcon,
-  InboxIcon,
   KeyIcon,
   KeyboardIcon,
-  LayersIcon,
   LayoutColumnsIcon,
   LockIcon,
   LogOutIcon,
@@ -164,7 +162,6 @@ export interface DashboardPageProps {
 type NavSelection =
   | { kind: "all" }
   | { kind: "unfiled" }
-  | { kind: "public" }
   | { kind: "folder"; folderId: string };
 
 type MobilePane = "folders" | "list" | "preview";
@@ -424,9 +421,6 @@ export function DashboardPage(props: DashboardPageProps) {
   const unfiledCount = createMemo(
     () => artifacts().filter((a) => !a.folderId).length
   );
-  const publicCount = createMemo(
-    () => artifacts().filter((a) => a.visibility === "public").length
-  );
 
   const folderCounts = createMemo(() => {
     const direct = new Map<string, number>();
@@ -497,7 +491,6 @@ export function DashboardPage(props: DashboardPageProps) {
 
     return source.filter((a) => {
       if (sel.kind === "unfiled" && a.folderId !== null) return false;
-      if (sel.kind === "public" && a.visibility !== "public") return false;
       if (sel.kind === "folder") {
         const target = byId.get(sel.folderId);
         if (!target) return false;
@@ -534,7 +527,6 @@ export function DashboardPage(props: DashboardPageProps) {
     const sel = selection();
     if (sel.kind === "all") return "All Docs";
     if (sel.kind === "unfiled") return "Unfiled";
-    if (sel.kind === "public") return "Unlisted Links";
     return selectedFolder()?.name ?? "All Docs";
   });
 
@@ -1060,6 +1052,16 @@ export function DashboardPage(props: DashboardPageProps) {
     } else {
       sashayHandle?.reveal("list");
     }
+  }
+
+  function toggleFolderNav(next: Exclude<NavSelection, { kind: "all" }>) {
+    const current = selection();
+    const isSame =
+      !isMobile() &&
+      current.kind === next.kind &&
+      (next.kind !== "folder" ||
+        (current.kind === "folder" && current.folderId === next.folderId));
+    selectNav(isSame ? { kind: "all" } : next);
   }
 
   function syncOpenCommentCount(id: string, openCount: number) {
@@ -2082,90 +2084,6 @@ export function DashboardPage(props: DashboardPageProps) {
           </Popover>
         </div>
 
-        {/* Smart Views */}
-        <div class="space-y-0.5">
-          <div class="px-2 pb-1 text-[10.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-            Views
-          </div>
-
-          <button
-            type="button"
-            class={[
-              "w-full px-2 py-2 md:py-1.5 rounded-md flex items-center justify-between gap-2 text-sm md:text-xs border-0 cursor-pointer text-left transition-colors",
-              {
-                "bg-[var(--surface)] text-[var(--text)] font-semibold shadow-[var(--shadow-sm)]":
-                  selection().kind === "all",
-                "bg-transparent text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)]":
-                  selection().kind !== "all",
-              },
-            ]}
-            onClick={() => selectNav({ kind: "all" })}
-          >
-            <span class="flex items-center gap-2 truncate">
-              <LayersIcon class="w-3.5 h-3.5 opacity-75 shrink-0" />
-              <span class="truncate">All Docs</span>
-            </span>
-            <span class="font-mono text-[11px] text-[var(--text-muted)] shrink-0">
-              {artifacts().length}
-            </span>
-          </button>
-
-          <button
-            type="button"
-            class={[
-              "w-full px-2 py-2 md:py-1.5 rounded-md flex items-center justify-between gap-2 text-sm md:text-xs border-0 cursor-pointer text-left transition-colors",
-              {
-                "bg-[var(--surface)] text-[var(--text)] font-semibold shadow-[var(--shadow-sm)]":
-                  selection().kind === "unfiled",
-                "bg-transparent text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)]":
-                  selection().kind !== "unfiled",
-              },
-            ]}
-            onClick={() => selectNav({ kind: "unfiled" })}
-          >
-            <span class="flex items-center gap-2 truncate">
-              <InboxIcon class="w-3.5 h-3.5 opacity-75 shrink-0" />
-              <span class="truncate">Unfiled</span>
-            </span>
-            <span
-              class={[
-                "font-mono text-[11px] shrink-0",
-                {
-                  "px-1.5 py-0.5 -mr-1 rounded bg-[var(--accent-soft)] text-[var(--accent)] font-medium":
-                    unfiledCount() > 0,
-                  "text-[var(--text-muted)]": unfiledCount() === 0,
-                },
-              ]}
-            >
-              {unfiledCount()}
-            </span>
-          </button>
-
-          <button
-            type="button"
-            class={[
-              "w-full px-2 py-2 md:py-1.5 rounded-md flex items-center justify-between gap-2 text-sm md:text-xs border-0 cursor-pointer text-left transition-colors",
-              {
-                "bg-[var(--surface)] text-[var(--text)] font-semibold shadow-[var(--shadow-sm)]":
-                  selection().kind === "public",
-                "bg-transparent text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)]":
-                  selection().kind !== "public",
-              },
-            ]}
-            onClick={() => selectNav({ kind: "public" })}
-          >
-            <span class="flex items-center gap-2 truncate">
-              <GlobeIcon class="w-3.5 h-3.5 text-[var(--success)] shrink-0" />
-              <span class="truncate">Unlisted Links</span>
-            </span>
-            <span class="font-mono text-[11px] text-[var(--text-muted)] shrink-0">
-              {publicCount()}
-            </span>
-          </button>
-        </div>
-
-        <div class="border-t border-[var(--border)]" />
-
         {/* Projects & Nested Subfolders */}
         <div class="space-y-1">
           <div class="flex items-center justify-between px-2 pb-1">
@@ -2254,7 +2172,10 @@ export function DashboardPage(props: DashboardPageProps) {
                           },
                         ]}
                         onClick={() =>
-                          selectNav({ kind: "folder", folderId: project.id })
+                          toggleFolderNav({
+                            kind: "folder",
+                            folderId: project.id,
+                          })
                         }
                       >
                         <span
@@ -2328,7 +2249,7 @@ export function DashboardPage(props: DashboardPageProps) {
                                     },
                                   ]}
                                   onClick={() =>
-                                    selectNav({
+                                    toggleFolderNav({
                                       kind: "folder",
                                       folderId: sub.id,
                                     })
@@ -2361,6 +2282,52 @@ export function DashboardPage(props: DashboardPageProps) {
               }}
             </For>
           </Show>
+
+          {/* Virtual Unfiled folder for artifacts without a folder */}
+          <div
+            class={[
+              "group flex items-center gap-1 px-1.5 py-1.5 md:py-1 rounded-md transition-colors",
+              {
+                "bg-[var(--surface)] shadow-[var(--shadow-sm)]":
+                  selection().kind === "unfiled",
+                "hover:bg-[var(--surface-hover)]":
+                  selection().kind !== "unfiled",
+              },
+            ]}
+          >
+            <span
+              class="w-5 h-5 md:w-4 md:h-4 shrink-0"
+              aria-hidden="true"
+            />
+            <button
+              type="button"
+              class={[
+                "flex-1 min-w-0 flex items-center gap-1.5 bg-transparent border-0 p-0 cursor-pointer text-left text-sm md:text-[12.5px]",
+                {
+                  "font-semibold text-[var(--text)]":
+                    selection().kind === "unfiled",
+                  "font-medium text-[var(--text-secondary)]":
+                    selection().kind !== "unfiled",
+                },
+              ]}
+              onClick={() => toggleFolderNav({ kind: "unfiled" })}
+            >
+              <span class="w-2 h-2 rounded-full border border-[var(--text-muted)]/80 shrink-0" />
+              <span class="truncate">Unfiled</span>
+            </button>
+            <span
+              class={[
+                "font-mono text-[11px] pr-0.5 shrink-0",
+                {
+                  "px-1.5 py-0.5 -mr-0.5 rounded bg-[var(--accent-soft)] text-[var(--accent)] font-medium":
+                    unfiledCount() > 0,
+                  "text-[var(--text-muted)]": unfiledCount() === 0,
+                },
+              ]}
+            >
+              {unfiledCount()}
+            </span>
+          </div>
         </div>
 
         {/* Inline CLI helper card on mobile Folders view */}
@@ -2404,9 +2371,20 @@ export function DashboardPage(props: DashboardPageProps) {
               <span class="text-[10.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)] truncate">
                 {activeListTitle()}
               </span>
-              <span class="font-mono text-[11px] text-[var(--text-muted)] shrink-0">
-                {filteredArtifacts().length}
-              </span>
+              <div class="flex items-center gap-2 shrink-0">
+                <Show when={selection().kind !== "all"}>
+                  <button
+                    type="button"
+                    class="text-[10.5px] font-medium text-[var(--accent)] hover:underline bg-transparent border-0 p-0 cursor-pointer"
+                    onClick={() => selectNav({ kind: "all" })}
+                  >
+                    All docs
+                  </button>
+                </Show>
+                <span class="font-mono text-[11px] text-[var(--text-muted)]">
+                  {filteredArtifacts().length}
+                </span>
+              </div>
             </div>
           }
         >
@@ -2444,6 +2422,15 @@ export function DashboardPage(props: DashboardPageProps) {
                 <span class="font-mono text-[10.5px] shrink-0">
                   · {filteredArtifacts().length}
                 </span>
+                <Show when={selection().kind !== "all"}>
+                  <button
+                    type="button"
+                    class="text-[11px] font-medium text-[var(--accent)] hover:underline bg-transparent border-0 p-0 cursor-pointer shrink-0"
+                    onClick={() => selectNav({ kind: "all" })}
+                  >
+                    · All
+                  </button>
+                </Show>
               </div>
 
               <SegmentedControl
@@ -2621,9 +2608,6 @@ export function DashboardPage(props: DashboardPageProps) {
 
                         <div class="mt-1.5 flex items-center justify-between gap-2 text-[11px]">
                           <div class="min-w-0 flex-1 flex items-center gap-1.5 overflow-hidden">
-                            <span class="shrink-0 font-mono text-[10px] px-1.5 py-0.5 rounded bg-[var(--bg-subtle)] text-[var(--text-muted)] border border-[var(--border)]/70">
-                              {formatSourceLabel(item.lastEditSource)}
-                            </span>
                             <Show when={showFolderPath()}>
                               <span class="font-mono text-[var(--text-muted)] truncate">
                                 {item.folderPath}
