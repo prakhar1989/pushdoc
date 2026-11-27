@@ -33,7 +33,9 @@ interface RecordedRequest {
 
 type RouteHandler = (req: RecordedRequest) => {
   status: number;
-  body: unknown;
+  body?: unknown;
+  rawText?: string;
+  contentType?: string;
 };
 
 let server: Server;
@@ -48,6 +50,7 @@ const savedEnv: Record<string, string | undefined> = {};
 const ENV_KEYS = [
   "PUSHDOC_URL",
   "PUSHDOC_TOKEN",
+  "PUSHDOC_BIN_DIR",
   "ARTIFACTS_URL",
   "ARTIFACTS_TOKEN",
   "XDG_CONFIG_HOME",
@@ -117,8 +120,15 @@ beforeAll(async () => {
     recordedRequests.push(recorded);
 
     const outcome = currentHandler(recorded);
-    res.writeHead(outcome.status, { "Content-Type": "application/json" });
-    res.end(JSON.stringify(outcome.body));
+    if (outcome.rawText !== undefined) {
+      res.writeHead(outcome.status, {
+        "Content-Type": outcome.contentType ?? "text/plain; charset=utf-8",
+      });
+      res.end(outcome.rawText);
+    } else {
+      res.writeHead(outcome.status, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(outcome.body ?? {}));
+    }
   });
 
   await new Promise<void>((resolveReady) => {
@@ -864,6 +874,90 @@ describe("CLI integration commands", () => {
       );
     } finally {
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("supports pushdoc --update and pushdoc update with atomic writes, skill refresh, and HTML validation", async () => {
+    const { existsSync, mkdtempSync, readFileSync, rmSync } = await import(
+      "node:fs"
+    );
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+
+    const binDir = mkdtempSync(join(tmpdir(), "pushdoc-bin-"));
+    const skillDir = mkdtempSync(join(tmpdir(), "pushdoc-skill-"));
+    const fakeBundle = `#!/usr/bin/env node\n// pushdoc cli bundle\n${"console.log('ok');\n".repeat(40)}`;
+    const fakeSkill = `---\nname: pushdoc\n---\n# Updated Skill\n`;
+
+    const prevBinDir = process.env.PUSHDOC_BIN_DIR;
+    process.env.PUSHDOC_BIN_DIR = binDir;
+
+    try {
+      currentHandler = (req) => {
+        if (req.method === "GET" && req.pathname === "/cli.mjs") {
+          return {
+            status: 200,
+            rawText: fakeBundle,
+            contentType: "application/javascript; charset=utf-8",
+          };
+        }
+        if (req.method === "GET" && req.pathname === "/skill.md") {
+          return {
+            status: 200,
+            rawText: fakeSkill,
+            contentType: "text/markdown; charset=utf-8",
+          };
+        }
+        return { status: 404, body: { error: "Not found" } };
+      };
+
+      // 1. First --update downloads CLI + wrapper + skill
+      const first = await invokeCli([
+        "--update",
+        "--skill-dir",
+        skillDir,
+        "--json",
+      ]);
+      expect(first.exitCode).toBe(0);
+      const firstJson = JSON.parse(first.stdout);
+      expect(firstJson.ok).toBe(true);
+      expect(firstJson.updated).toBe(true);
+      expect(firstJson.binaryPath).toBe(join(binDir, "pushdoc.mjs"));
+      expect(readFileSync(join(binDir, "pushdoc.mjs"), "utf8")).toBe(fakeBundle);
+      expect(existsSync(join(binDir, "pushdoc"))).toBe(true);
+      expect(readFileSync(join(skillDir, "SKILL.md"), "utf8")).toBe(fakeSkill);
+
+      // 2. Second `pushdoc update` detects identical hash (already up to date)
+      const second = await invokeCli([
+        "update",
+        "--no-skill",
+        "--json",
+      ]);
+      expect(second.exitCode).toBe(0);
+      const secondJson = JSON.parse(second.stdout);
+      expect(secondJson.updated).toBe(false);
+      expect(secondJson.skillsUpdated).toEqual([]);
+
+      // 3. Rejects HTML error page without overwriting existing binary
+      currentHandler = (req) => {
+        if (req.pathname === "/cli.mjs") {
+          return {
+            status: 200,
+            rawText: `<!doctype html><html><body>${"error ".repeat(120)}</body></html>`,
+            contentType: "text/html",
+          };
+        }
+        return { status: 404, body: { error: "Not found" } };
+      };
+      const bad = await invokeCli(["--update", "--no-skill"]);
+      expect(bad.exitCode).toBe(1);
+      expect(bad.stderr).toContain("does not look like a valid pushdoc CLI bundle");
+      expect(readFileSync(join(binDir, "pushdoc.mjs"), "utf8")).toBe(fakeBundle);
+    } finally {
+      if (prevBinDir === undefined) delete process.env.PUSHDOC_BIN_DIR;
+      else process.env.PUSHDOC_BIN_DIR = prevBinDir;
+      rmSync(binDir, { recursive: true, force: true });
+      rmSync(skillDir, { recursive: true, force: true });
     }
   });
 });

@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, realpathSync } from "node:fs";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, extname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -43,21 +44,24 @@ Usage:
     --wait [--timeout <sec>]                        Finish a --no-wait login (exit 2 = still pending)
     --no-browser                                    Don't try to open a browser
   pushdoc whoami                                    Show signed-in account & endpoint
+  pushdoc teams [--json]                            List Team workspaces you belong to
   pushdoc push <file|-> [options]                   Publish or update a doc
     --title <title>                                 Title (defaults to filename)
+    --team <slug|id>                                Publish to a Team workspace (overrides .pushdoc.json)
+    --personal                                      Force Personal workspace (ignores .pushdoc.json team)
     --folder <project[/subfolder]>                  Organize into a folder (max depth: 2)
     --type <html|markdown>                          Explicit type (auto-detected from extension)
-    --visibility <public|private>                   Visibility (default: public)
+    --visibility <public|team|private>              Visibility (default: team when --team set, else public)
     --id <existing-id>                              Update an existing doc in-place
     --expected-version <n>                          Fail with 409 if remote version differs (requires --id)
     --message <text>                                Revision note / commit message
     --json                                          Output JSON instead of plain URL
-  pushdoc list [--folder <path>] [--unfiled] [--json]  List recent docs
+  pushdoc list [--team <slug>] [--folder <path>] [--unfiled] [--json]  List recent docs
   pushdoc history <id> [--json]                     Show revision history for a doc
   pushdoc restore <id> <version> [--message <text>] [--json]
                                                     Restore a historical revision as a new version
   pushdoc comments <id> [--open|--resolved|--all] [--json]
-                                                    List comments on a doc (owner-only)
+                                                    List comments on a doc
   pushdoc comment add <id> "<body>" [--quote "..."] [--heading "..."] [--json]
                                                     Add a comment to a doc
   pushdoc comment reply <artifact-id> <comment-id> "<body>" [--resolve] [--json]
@@ -68,12 +72,14 @@ Usage:
                                                     Reopen a resolved comment thread
   pushdoc move <id...> --folder <path> [--json]     Move doc(s) to a folder (auto-creates missing)
   pushdoc move <id...> --unfiled [--json]           Remove doc(s) from their folder
-  pushdoc folders [--json]                          List projects & subfolders (max depth: 2)
-  pushdoc folder list [--json]                      List projects & subfolders
+  pushdoc folders [--team <slug>] [--json]          List projects & subfolders (max depth: 2)
+  pushdoc folder list [--team <slug>] [--json]      List projects & subfolders
   pushdoc folder create <project[/subfolder]> [--color <#hex>] [--json]
   pushdoc folder rename <project[/subfolder]> <new-name> [--json]
   pushdoc folder delete <project[/subfolder]> [--json]  Delete folder (unfiles docs inside)
   pushdoc delete <id>                               Delete a doc
+  pushdoc update | pushdoc --update [--no-skill] [--json]
+                                                    Self-update CLI & agent SKILL.md (preserves login)
   pushdoc install-skill [--dir <path>]              Install SKILL.md for coding agents
 
 Environment variables:
@@ -87,12 +93,14 @@ export const BOOLEAN_FLAGS = new Set([
   "wait",
   "no-wait",
   "no-browser",
+  "no-skill",
   "unfiled",
   "open",
   "resolved",
   "all",
   "resolve",
   "personal",
+  "update",
 ]);
 
 export interface RepoPushdocConfig {
@@ -1437,6 +1445,138 @@ async function cmdInstallSkill(flags: Record<string, string | boolean>) {
   }
 }
 
+function resolveUpdateBinaryPath(): string {
+  const binDirEnv = process.env.PUSHDOC_BIN_DIR?.trim();
+  if (binDirEnv) {
+    return join(resolve(binDirEnv), "pushdoc.mjs");
+  }
+  try {
+    const selfPath = fileURLToPath(import.meta.url);
+    if (basename(selfPath) === "pushdoc.mjs") {
+      return selfPath;
+    }
+  } catch {
+    // fall back to default ~/.local/bin
+  }
+  return join(homedir(), ".local", "bin", "pushdoc.mjs");
+}
+
+function sha256Text(text: string): string {
+  return createHash("sha256").update(text, "utf8").digest("hex");
+}
+
+async function cmdUpdate(flags: Record<string, string | boolean>) {
+  const cfg = await loadConfig();
+  const baseUrl = (
+    (typeof flags.url === "string" ? flags.url : "") ||
+    cfg.url ||
+    DEFAULT_URL
+  ).replace(/\/$/, "");
+
+  const cliUrl = `${baseUrl}/cli.mjs`;
+  const res = await fetch(cliUrl, { cache: "no-store" });
+  if (!res.ok) {
+    throw new Error(`Failed to download CLI from ${cliUrl} (HTTP ${res.status})`);
+  }
+  const nextCli = await res.text();
+  if (
+    nextCli.length < 500 ||
+    /^\s*<!doctype\b|^\s*<html\b/i.test(nextCli)
+  ) {
+    throw new Error(
+      `Downloaded payload from ${cliUrl} does not look like a valid pushdoc CLI bundle`
+    );
+  }
+
+  const binaryPath = resolveUpdateBinaryPath();
+  const binDir = dirname(binaryPath);
+  const wrapperPath = join(binDir, "pushdoc");
+  await mkdir(binDir, { recursive: true });
+
+  let previousHash: string | null = null;
+  if (existsSync(binaryPath)) {
+    try {
+      previousHash = sha256Text(await readFile(binaryPath, "utf8"));
+    } catch {
+      previousHash = null;
+    }
+  }
+  const nextHash = sha256Text(nextCli);
+  const updated = previousHash !== nextHash;
+
+  if (updated) {
+    const tmpPath = `${binaryPath}.tmp.${process.pid}.${Date.now()}`;
+    try {
+      await writeFile(tmpPath, nextCli, "utf8");
+      await chmod(tmpPath, 0o755);
+      await rename(tmpPath, binaryPath);
+    } catch (err) {
+      await rm(tmpPath, { force: true }).catch(() => undefined);
+      throw err;
+    }
+  }
+
+  if (!existsSync(wrapperPath)) {
+    const wrapperScript = `#!/bin/sh\nexec node "$(dirname "$0")/pushdoc.mjs" "$@"\n`;
+    await writeFile(wrapperPath, wrapperScript, "utf8");
+    await chmod(wrapperPath, 0o755);
+  }
+
+  const skillsUpdated: string[] = [];
+  if (!flags["no-skill"]) {
+    const skillUrl = `${baseUrl}/skill.md`;
+    const skillRes = await fetch(skillUrl, { cache: "no-store" });
+    if (skillRes.ok) {
+      const skillContent = await skillRes.text();
+      if (skillContent.trim().length > 0 && !/^\s*<!doctype\b|^\s*<html\b/i.test(skillContent)) {
+        const home = homedir();
+        const targets =
+          typeof flags["skill-dir"] === "string"
+            ? [resolve(flags["skill-dir"])]
+            : [
+                join(home, ".claude", "skills", "pushdoc"),
+                join(home, ".gemini", "antigravity", "skills", "pushdoc"),
+                join(home, ".codex", "skills", "pushdoc"),
+                join(home, ".cursor", "skills", "pushdoc"),
+                join(home, ".agents", "skills", "pushdoc"),
+              ];
+        for (const dir of targets) {
+          await mkdir(dir, { recursive: true });
+          const dest = join(dir, "SKILL.md");
+          await writeFile(dest, skillContent, "utf8");
+          skillsUpdated.push(dest);
+        }
+      }
+    }
+  }
+
+  if (flags.json) {
+    console.log(
+      JSON.stringify(
+        {
+          ok: true,
+          updated,
+          binaryPath,
+          skillsUpdated,
+          url: baseUrl,
+        },
+        null,
+        2
+      )
+    );
+    return;
+  }
+
+  if (updated) {
+    console.log(`Updated pushdoc CLI -> ${binaryPath}`);
+  } else {
+    console.log(`pushdoc CLI is already up to date (${binaryPath})`);
+  }
+  if (skillsUpdated.length > 0) {
+    console.log(`Refreshed SKILL.md in ${skillsUpdated.length} agent skill director${skillsUpdated.length === 1 ? "y" : "ies"}.`);
+  }
+}
+
 export async function main(argv: string[] = process.argv.slice(2)) {
   const [cmd, ...rest] = argv;
   if (!cmd || cmd === "-h" || cmd === "--help" || cmd === "help") {
@@ -1492,6 +1632,10 @@ export async function main(argv: string[] = process.argv.slice(2)) {
     case "delete":
     case "rm":
       await cmdDelete(positionals, flags);
+      break;
+    case "update":
+    case "--update":
+      await cmdUpdate(flags);
       break;
     case "install-skill":
       await cmdInstallSkill(flags);
