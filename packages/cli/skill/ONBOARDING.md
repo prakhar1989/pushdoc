@@ -45,24 +45,31 @@ Requirements: `curl` and Node.js >= 18 on the machine where you run shell comman
    printf '# Hello from my agent\n\nPushdoc is connected.\n' | ~/.local/bin/pushdoc push - --title "Hello Pushdoc"
    ```
 
-### No browser / cloud or sandboxed agents
+### No browser / CI / cloud or sandboxed agents
 
-If the user can't approve a device code (e.g. a CI-style or cloud agent), ask them to sign in at {{ORIGIN}}, open **CLI & Tokens**, create a token, and give it to you (or set it as the `PUSHDOC_TOKEN` secret/environment variable). Then run:
+If the user can't approve a device code (e.g. a CI-style or cloud agent), ask them to sign in at {{ORIGIN}} and either:
+- Create a **personal API token** under **CLI & Tokens**, or
+- Create a **team-scoped CI / Bot token** (`art_team_...`, `Editor` or `Viewer`) under **Team Settings → CI / Bots** to confine the agent strictly to one team workspace.
+
+Then run:
 
 ```bash
 ~/.local/bin/pushdoc login --token "$PUSHDOC_TOKEN"   # or: pushdoc login --token <token>
 ```
 
-With `PUSHDOC_TOKEN` set, the CLI works without `login`. Do not echo the token back into chat or logs. If network access is restricted, `{{ORIGIN}}` must be allow-listed.
+With `PUSHDOC_TOKEN` set, the CLI works without `login`. Team bot tokens automatically scope all publishes and reads to their team (`source: "ci"`). Do not echo the token back into chat or logs. If network access is restricted, `{{ORIGIN}}` must be allow-listed.
 
-## Publishing
+## Publishing & Team Workspaces
 
 ```bash
-pushdoc push ./report.md --title "Architecture RFC"                               # prints the shareable URL
-pushdoc push ./prototype.html --visibility private                                 # owner-only link
+pushdoc teams                                                                      # list teams you belong to (slug & role)
+pushdoc folders [--team <slug>]                                                    # inspect existing folders
+pushdoc push ./report.md --title "Architecture RFC"                                # prints the shareable URL
+pushdoc push ./rfc.md --team acme --folder payments/rfcs                           # publish to team (defaults to visibility: team)
+pushdoc push ./prototype.html --visibility private                                 # creator-only draft link
 pushdoc push ./report.md --id <id> --expected-version 2 --message "Revise spec"    # safe versioned update (409 on conflict)
 pushdoc push ./report.md --json                                                    # structured output incl. id & version
-pushdoc list                                                                       # recent docs
+pushdoc list [--team <slug>]                                                       # recent docs
 pushdoc history <id>                                                               # revision timeline
 pushdoc restore <id> <version>                                                     # restore as new v(N+1)
 pushdoc comments <id> --open                                                       # list open review comments
@@ -72,14 +79,15 @@ pushdoc comment resolve <id> <comment-id>                                       
 pushdoc delete <id>
 ```
 
+- **Repo defaults (`.pushdoc.json`):** Drop `{"team": "acme", "folder": "payments/rfcs", "visibility": "team"}` at the repo root so `pushdoc push`, `list`, and `folders` automatically target that team. Use `--personal` to override for one command.
 - Markdown: GFM, syntax-highlighted code fences, and ` ```mermaid ` diagrams.
 - HTML: one self-contained file (inline CSS/JS or CDN links), served from a cookie-less sandbox origin.
 - Pass `--expected-version <N>` on updates to guard against concurrent edits (`409 VERSION_CONFLICT` → inspect latest before retrying).
-- Revision history and review comments are **owner-only** (visible to you and your CLI/MCP agents; never exposed on `public` links).
+- Revision history and review comments are visible only to the owner (Personal) or team members (Team) — never exposed to outsiders on `public` links.
 - Always return the printed URL to the user.
 
 ## Resources
 
 - [Agent skill (SKILL.md)]({{ORIGIN}}/skill.md): drop-in skill for publishing workflows
 - [Installer]({{ORIGIN}}/install.sh): installs the CLI and skill
-- REST API: `POST {{ORIGIN}}/api/artifacts` with `Authorization: Bearer <token>` and JSON `{title, type: "markdown"|"html", visibility: "public"|"private", content}`
+- REST API: `POST {{ORIGIN}}/api/artifacts` with `Authorization: Bearer <token>` and JSON `{title, type: "markdown"|"html", teamId?, visibility: "team"|"public"|"private", content}`

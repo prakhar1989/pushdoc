@@ -16,30 +16,38 @@ Use the `pushdoc` CLI to publish self-contained **HTML** prototypes or **Markdow
 
 ## Publishing Workflow
 
-1. **Check existing folders first** so you reuse the user's existing project/subfolder names instead of creating duplicates:
-   ```bash
-   pushdoc folders
-   ```
+1. **Check workspace & existing folders first** so you target the right workspace and reuse existing project/subfolder names instead of creating duplicates:
+   - Check if the repo has a `.pushdoc.json` (which sets default `team`, `folder`, and `visibility`).
+   - Run `pushdoc teams` to see which Team workspaces the user belongs to (and their role: `admin`, `editor`, or `viewer`). If the user belongs to one or more teams and didn't specify Personal vs Team (and there is no `.pushdoc.json`), ask or pick the matching team when publishing shared work.
+   - Inspect existing folders in the target workspace:
+     ```bash
+     pushdoc folders               # Personal workspace (or .pushdoc.json team)
+     pushdoc folders --team acme   # Specific team workspace
+     ```
 2. **Write the content locally** to a `.md` or `.html` file:
    - **Markdown:** Standard GFM, fenced code blocks with language tags (syntax-highlighted via Shiki), and `mermaid` fenced code blocks (rendered synchronously as theme-aware SVG via Pele).
    - **HTML:** Self-contained `.html` file (inline CSS/JS or CDN links). Runs safely on the cookie-less `view.pushdoc.dev` sandbox origin.
 3. **Publish with `pushdoc push`**:
    ```bash
+   # Personal workspace
    pushdoc push ./report.md --title "Architecture RFC" --folder myproject/specs --visibility public
+
+   # Team workspace (visibility defaults to "team" — team members only)
+   pushdoc push ./report.md --team acme --folder payments/rfcs --title "Architecture RFC"
    ```
    - Prints the shareable URL directly to stdout (e.g. `{{ORIGIN}}/a/x9K2mP7qR4vN`).
    - Use `--folder <project>` or `--folder <project>/<subfolder>` (max depth 2); missing folders are created automatically.
    - Add `--json` for structured metadata including `id`.
-   - Use `--visibility private` for an owner-only link.
+   - Visibility options: `team` (team members only; default when `--team` is set), `private` (creator-only draft), or `public` (anyone with the unlisted link).
    - If `pushdoc` isn't on `PATH`, run `~/.local/bin/pushdoc`.
 4. **Iterate in-place** using `--id` so the URL stays stable:
    ```bash
    pushdoc push ./report.md --id x9K2mP7qR4vN --expected-version 2 --message "Tighten rollout plan"
    ```
    - Every content, title, or type edit creates a new immutable version (`v2`, `v3`, ...).
-   - Pass `--expected-version <N>` to prevent overwriting concurrent edits (from web, MCP, or CLI). On HTTP `409 VERSION_CONFLICT`, inspect the latest version before merging and retrying — never blindly overwrite.
+   - Pass `--expected-version <N>` to prevent overwriting concurrent edits (from web, MCP, CLI, or CI). On HTTP `409 VERSION_CONFLICT`, inspect the latest version before merging and retrying — never blindly overwrite.
    - Pass `--message "..."` to record a short change summary in revision history.
-5. **Return the URL** directly to the user.
+5. **Return the URL** directly to the user, noting the workspace (`Personal` or team name) and visibility (`team`, `private`, or `public`).
 
 ## Organizing Docs with Folders (`n = 2`)
 
@@ -47,12 +55,12 @@ Pushdoc organizes artifacts into up to **2 levels** (`project` or `project/subfo
 
 - **Inspect existing folders & counts:**
   ```bash
-  pushdoc folders [--json]
+  pushdoc folders [--team <slug>] [--json]
   ```
 - **List docs by folder or find unfiled docs:**
   ```bash
   pushdoc list --unfiled
-  pushdoc list --folder myproject/specs
+  pushdoc list --folder myproject/specs [--team <slug>]
   ```
 - **Move existing doc(s) without re-uploading content** (auto-creates missing folders):
   ```bash
@@ -69,7 +77,7 @@ Pushdoc organizes artifacts into up to **2 levels** (`project` or `project/subfo
 
 ## Revision History & Restore
 
-Revision history is **strictly owner-only** (visible only to you and your CLI/MCP agents, never exposed on `public` links):
+Revision history is visible only to the owner (for Personal docs) or team members (for Team docs), and is **never** exposed to outsiders on `public` links:
 
 ```bash
 pushdoc history <id> [--json]                  # List revisions (version, source, message, time)
@@ -79,7 +87,7 @@ pushdoc restore <id> <version> [--message "..."] [--json]
 
 - `restore` is non-destructive: it publishes the historical snapshot as a new `v(N+1)` revision without rewriting or deleting prior versions.
 
-## Owner-Only Comment Review Loop
+## Comment Review Loop
 
 ```bash
 pushdoc comments <id> [--open|--resolved|--all] [--json]
@@ -90,9 +98,9 @@ pushdoc comment reopen <artifact-id> <comment-id> [--json]
 ```
 
 - **Recommended review loop:** Run `pushdoc comments <id> --open` to inspect feedback → update the doc with `pushdoc push ./file.md --id <id> --expected-version <N> --message "..."` → close each addressed thread with `pushdoc comment reply <id> <comment-id> "Fixed in v(N+1)" --resolve`.
-- **Privacy:** Comments and revision history are strictly owner-only — visible only to you and your CLI/MCP agents, and never exposed on `public` (unlisted) links.
+- **Privacy:** Comments and revision history are visible only to the owner (Personal) or team members (Team) — never exposed to outsiders on `public` (unlisted) links.
 
-## Team Workspaces & `.pushdoc.json`
+## Team Workspaces, `.pushdoc.json` & CI / Bot Tokens
 
 Pushdoc supports shared Team workspaces alongside Personal docs:
 
@@ -105,6 +113,7 @@ pushdoc push ./note.md --personal                              # Override .pushd
 ```
 
 - **Repo defaults (`.pushdoc.json`):** Place `{"team": "acme", "folder": "payments/rfcs", "visibility": "team"}` at the repo root so `pushdoc push`, `list`, and `folders` automatically target the team workspace without repeating flags.
+- **Team-scoped CI / Bot tokens (`art_team_...`):** Team admins can create scoped `Editor` or `Viewer` bot tokens in **Team Settings → CI / Bots**. Set `PUSHDOC_TOKEN=art_team_...` in CI or an agent sandbox to lock it strictly to that single team (auto-scopes publishes/reads to that team, records `source: "ci"`, and blocks access to personal docs, other teams, private drafts, and destructive admin actions).
 - **MCP tools:** Call `list_teams` to discover team slugs, then pass `team: "<slug>"` to `list_docs`, `list_folders`, and `push_doc` (defaults to `visibility: "team"`).
 
 ## First-Time Install & Login
@@ -120,7 +129,7 @@ If `pushdoc push` reports `Not logged in`, sign in without blocking your shell:
 3. Run `pushdoc login --wait --timeout 90`. Exit code `2` means still pending — re-run it. If it reports expired, restart at step 1.
 4. Confirm with `pushdoc whoami`.
 
-No browser available (cloud/sandboxed agent)? Ask the user for a personal API token from **CLI & Tokens** at {{ORIGIN}} and run `pushdoc login --token <token>`, or use the `PUSHDOC_TOKEN` env var. Never echo the token.
+No browser available (cloud/sandboxed agent or CI)? Ask the user for a personal API token from **CLI & Tokens** (or a team-scoped `art_team_...` bot token from **Team Settings → CI / Bots**) at {{ORIGIN}}, then run `pushdoc login --token <token>` or set `PUSHDOC_TOKEN`. Never echo the token.
 
 Full onboarding guide: {{ORIGIN}}/llms.txt
 

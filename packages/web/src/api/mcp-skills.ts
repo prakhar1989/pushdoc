@@ -225,29 +225,31 @@ function buildBuiltinSkillDefs(): BuiltinSkillDef[] {
             "Core workflow for publishing, updating, searching, and organizing HTML prototypes and Markdown docs on Pushdoc.",
           render: (origin, sandboxHost) => `---
 name: pushdoc
-description: Publish, version, review via owner-only comments, search, and organize interactive HTML prototypes and Markdown documents (with Mermaid diagrams) on Pushdoc using the Pushdoc MCP tools.
+description: Publish, version, review via comments, search, and organize interactive HTML prototypes and Markdown documents (with Mermaid diagrams) across Personal and Team workspaces on Pushdoc using the Pushdoc MCP tools.
 ---
 
 # Pushdoc
 
-Use the Pushdoc MCP tools to publish self-contained **HTML** prototypes or **Markdown** design docs, RFCs, and reports, organize them into 2-level folders (\`project\` or \`project/subfolder\`), and return clean shareable URLs.
+Use the Pushdoc MCP tools to publish self-contained **HTML** prototypes or **Markdown** design docs, RFCs, and reports to **Personal** or **Team** workspaces, organize them into 2-level folders (\`project\` or \`project/subfolder\`), and return clean shareable URLs.
 
 ## When to Use
 
-- The user wants to share, publish, or host a Markdown document, RFC, report, or architecture diagram.
+- The user wants to share, publish, or host a Markdown document, RFC, report, or architecture diagram (for themselves or a team).
 - The user wants to share an interactive HTML prototype, visualization, dashboard, or mini-app.
 - The user wants to update, search, read, organize, or delete previously published Pushdoc documents.
-- The user wants to inspect or restore revision history, or review, reply to, and resolve owner-only review comments.
+- The user wants to inspect or restore revision history, or review, reply to, and resolve review comments.
 
 ## Publishing Workflow
 
-1. **Check existing folders first** with \`list_folders\` so you reuse the user's existing \`project\` or \`project/subfolder\` names instead of creating near-duplicate folders.
+1. **Discover workspaces & existing folders first**:
+   - Call \`list_teams\` to see which Team workspaces the user belongs to (\`slug\`, \`role\`, counts). If the user belongs to a team and asks to share team work (or mentions a team name), target that team with \`team: "<slug>"\`.
+   - Call \`list_folders\` (passing \`team: "<slug>"\` for a team workspace) so you reuse existing \`project\` or \`project/subfolder\` names instead of creating near-duplicate folders.
 2. **Choose the right format** (see \`references/formatting.md\` for renderer & sandbox details):
    - \`type: "markdown"\` — GFM Markdown, Shiki syntax-highlighted fenced code blocks, and Pele theme-aware \`mermaid\` diagrams.
    - \`type: "html"\` — Self-contained HTML document rendered safely in the cookie-less \`${sandboxHost}\` sandbox.
 3. **Publish with \`push_doc\`**:
-   - Pass \`title\`, \`content\`, \`type\`, optional \`folderPath\` (up to 2 levels deep, auto-created if missing), optional \`message\` (initial revision note), and \`visibility\`.
-   - \`visibility\` defaults to \`"private"\` (signed-in owner only). Pass \`visibility: "public"\` when the user asks for a shareable unlisted link (\`noindex, nofollow\`).
+   - Pass \`title\`, \`content\`, \`type\`, optional \`team\` (team slug or ID; requires \`editor\` or \`admin\` role), optional \`folderPath\` (up to 2 levels deep, auto-created if missing), optional \`message\` (initial revision note), and \`visibility\`.
+   - \`visibility\` defaults to \`"team"\` when \`team\` is set (team members only), or \`"private"\` for Personal docs (owner only). Pass \`visibility: "public"\` when the user asks for a shareable unlisted link (\`noindex, nofollow\`).
 4. **Iterate safely in-place with \`update_doc\`**:
    - Read the current \`version\` from \`get_doc\` before modifying a document, then call \`update_doc\` with its 12-character \`id\`, \`expectedVersion\`, and a concise \`message\` so the \`${origin}/a/<id>\` URL stays stable and every edit is tracked.
    - If \`update_doc\` returns a \`VERSION_CONFLICT\` error, call \`get_doc\` to inspect the latest version and merge newer edits before retrying — never silently overwrite.
@@ -256,23 +258,23 @@ Use the Pushdoc MCP tools to publish self-contained **HTML** prototypes or **Mar
    - Always confirm with the user before calling \`delete_doc\` (permanently deletes content and all revisions).
    - \`delete_folder\` safely moves documents inside to Unfiled and never deletes documents.
 6. **Return the URL clearly**:
-   - Always return the resulting \`${origin}/a/<id>\` link and state whether it is \`public\` (unlisted) or \`private\` (owner-only).
+   - Always return the resulting \`${origin}/a/<id>\` link and state the workspace (\`Personal\` or team name) and visibility (\`team\`, \`public\`, or \`private\`).
 
 ## Revision History & Restore
 
-Revision history is strictly **owner-only** (never exposed on \`public\` links):
+Revision history is visible only to the owner (Personal) or team members (Team), and is **never** exposed to outsiders on \`public\` links:
 
-- \`list_revisions(id)\` — inspect the version timeline (\`version\`, \`source\` \`web\`/\`cli\`/\`mcp\`, \`message\`, \`createdAt\`).
+- \`list_revisions(id)\` — inspect the version timeline (\`version\`, \`source\` \`web\`/\`cli\`/\`mcp\`/\`ci\`, \`message\`, \`createdAt\`).
 - \`get_doc(id, version: N)\` — read a specific historical revision.
 - \`restore_revision(id, version, message?)\` — non-destructively restore an older revision as a new \`v(N+1)\` version.
 
-## Owner-Only Comment Review Loop
+## Comment Review Loop
 
 - \`get_doc(id, includeComments: true)\` or \`list_comments(id, status?: "open" | "resolved" | "all")\` — inspect review threads (\`anchorQuote\`, \`anchorHeading\`, \`revisionVersion\`, \`replies\`).
 - \`add_comment(id, body, parentId?, anchorHeading?, anchorQuote?)\` — start a new thread or reply to a top-level thread (\`parentId\`).
 - \`resolve_comment(id, commentId, reply?, status?: "resolved" | "open")\` — optionally post a closing reply and resolve (or reopen) a thread in one call.
 - **Recommended loop:** Fetch with \`get_doc(id, includeComments: true)\` → edit with \`update_doc(id, content, expectedVersion, message)\` → close addressed threads via \`resolve_comment(id, commentId, reply: "Addressed in vN")\`.
-- **Privacy:** Comments and revision history are strictly owner-only — never exposed on \`public\` (unlisted) links.
+- **Privacy:** Comments and revision history are visible only to the owner (Personal) or team members (Team) — never exposed to outsiders on \`public\` (unlisted) links.
 
 ## Personal Skills Hosted on Pushdoc
 
@@ -320,7 +322,7 @@ Any Markdown document stored in your Pushdoc \`skills\` folder (or \`skills/<gro
             "Structured workflow for writing and publishing crisp RFCs, design docs, and architecture notes on Pushdoc.",
           render: (origin) => `---
 name: pushdoc-rfc
-description: Draft, diagram, and publish technical RFCs, architecture design docs, and engineering proposals to Pushdoc with clean Mermaid diagrams and folder organization.
+description: Draft, diagram, and publish technical RFCs, architecture design docs, and engineering proposals to Pushdoc (Personal or Team workspaces) with clean Mermaid diagrams and folder organization.
 ---
 
 # Pushdoc RFC & Design Doc Workflow
@@ -329,9 +331,10 @@ Use this workflow when the user asks for an RFC, technical spec, architecture re
 
 ## Steps
 
-1. **Discover existing folders & docs**:
-   - Call \`list_folders\` to see the user's current project folders.
-   - If the user is revising an existing spec, search with \`list_docs(q: "...")\` and fetch it via \`get_doc(id, includeComments: true)\` so you pick up open review comments and the current \`version\` before updating in-place.
+1. **Discover teams, existing folders & docs**:
+   - Call \`list_teams\` to see if the user belongs to a Team workspace that should own this RFC.
+   - Call \`list_folders\` (with \`team: "<slug>"\` if targeting a team) to see existing project folders.
+   - If the user is revising an existing spec, search with \`list_docs(q: "...", team?: "<slug>")\` and fetch it via \`get_doc(id, includeComments: true)\` so you pick up open review comments and the current \`version\` before updating in-place.
 2. **Structure the Markdown document cleanly**:
    - **Title & TL;DR** — 2–4 sentence summary of the problem, recommendation, and key trade-offs.
    - **Context & Goals / Non-Goals** — concise bullets.
@@ -341,11 +344,11 @@ Use this workflow when the user asks for an RFC, technical spec, architecture re
    - **Rollout, Risks & Open Questions** — actionable checklist using GFM task lists (\`- [ ]\`).
 3. **Publish or update**:
    - File under \`<project>/specs\` or \`<project>/rfcs\` (reusing an existing folder if one already matches).
-   - Call \`push_doc\` for new docs (with an optional \`message\`), or \`update_doc\` with the existing \`id\`, \`expectedVersion\`, and \`message\` when iterating (if \`VERSION_CONFLICT\` occurs, re-fetch via \`get_doc\` and merge before retrying).
+   - Call \`push_doc\` for new docs (passing \`team\` if targeting a team workspace, and an optional \`message\`), or \`update_doc\` with the existing \`id\`, \`expectedVersion\`, and \`message\` when iterating (if \`VERSION_CONFLICT\` occurs, re-fetch via \`get_doc\` and merge before retrying).
    - Resolve addressed review threads via \`resolve_comment(id, commentId, reply: "Addressed in vN")\`.
-   - Default to \`visibility: "private"\` unless the user asks to share the link publicly (in which case use \`visibility: "public"\`).
+   - Use \`visibility: "team"\` (default) for Team RFCs, \`visibility: "private"\` for Personal drafts, or \`visibility: "public"\` when the user asks for an unlisted public link.
 4. **Respond concisely**:
-   - Share the \`${origin}/a/<id>\` URL, folder path, visibility, and highlight only the key decisions or open questions needing feedback.
+   - Share the \`${origin}/a/<id>\` URL, workspace, folder path, visibility, and highlight only the key decisions or open questions needing feedback.
 `,
         },
         {
