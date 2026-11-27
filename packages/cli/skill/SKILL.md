@@ -1,6 +1,6 @@
 ---
 name: pushdoc
-description: Publish, version, review via owner-only comments, organize into folders (max depth 2), and share interactive HTML prototypes or Markdown documents (with Mermaid diagrams) as unlisted or private URLs using the Pushdoc CLI.
+description: Publish, pull, version, review via comments, organize into folders (max depth 2), and share interactive HTML prototypes or Markdown documents (with Mermaid diagrams) across Personal and Team workspaces using the Pushdoc CLI.
 ---
 
 # Pushdoc Publishing & Organization Skill
@@ -10,8 +10,8 @@ Use the `pushdoc` CLI to publish self-contained **HTML** prototypes or **Markdow
 ## When to Use
 - The user asks to share, publish, or host a Markdown document, report, RFC, or architecture diagram.
 - The user asks to share an interactive HTML prototype, visualization, dashboard, or mini-app.
-- The user asks to update a previously published doc in-place (with version tracking and conflict protection).
-- The user asks to inspect or restore revision history, or read/reply to/resolve owner-only review comments.
+- The user asks to pull or update a previously published doc in-place (with version tracking and conflict protection).
+- The user asks to inspect or restore revision history, or read/reply to/resolve review comments (owner or team members).
 - The user asks to organize, sort, rename, or move Pushdoc artifacts into project folders.
 
 ## Publishing Workflow
@@ -41,10 +41,13 @@ Use the `pushdoc` CLI to publish self-contained **HTML** prototypes or **Markdow
    - Add `--json` for structured metadata including `id`.
    - Visibility options: `team` (team members only; default when `--team` is set), `private` (creator-only draft), or `public` (anyone with the unlisted link).
    - If `pushdoc` isn't on `PATH`, run `~/.local/bin/pushdoc`.
-4. **Iterate in-place** using `--id` so the URL stays stable:
+4. **Pull & iterate in-place** using `pull` + `--id` so the URL stays stable:
    ```bash
+   pushdoc pull x9K2mP7qR4vN -o ./report.md
+   # edit ./report.md locally (for complex HTML/SVG prototypes, visually verify before pushing)
    pushdoc push ./report.md --id x9K2mP7qR4vN --expected-version 2 --message "Tighten rollout plan"
    ```
+   - `pushdoc pull <id|url>` accepts either a 12-char ID or a full `/a/<id>` URL, writes to `-o <file>` (or stdout if omitted), and supports `--version <n>` to fetch a historical revision.
    - Every content, title, or type edit creates a new immutable version (`v2`, `v3`, ...).
    - Pass `--expected-version <N>` to prevent overwriting concurrent edits (from web, MCP, CLI, or CI). On HTTP `409 VERSION_CONFLICT`, inspect the latest version before merging and retrying — never blindly overwrite.
    - Pass `--message "..."` to record a short change summary in revision history.
@@ -98,7 +101,7 @@ pushdoc comment resolve <artifact-id> <comment-id> [--json]
 pushdoc comment reopen <artifact-id> <comment-id> [--json]
 ```
 
-- **Recommended review loop:** Run `pushdoc comments <id> --open` to inspect feedback → update the doc with `pushdoc push ./file.md --id <id> --expected-version <N> --message "..."` → close each addressed thread with `pushdoc comment reply <id> <comment-id> "Fixed in v(N+1)" --resolve`.
+- **Recommended review loop:** Run `pushdoc comments <id> --open` to inspect feedback and current version → pull with `pushdoc pull <id> -o ./file.md` (if not already local) → edit locally (and visually verify if HTML/SVG) → update with `pushdoc push ./file.md --id <id> --expected-version <N> --message "..."` → close each addressed thread with `pushdoc comment reply <id> <comment-id> "Fixed in v(N+1)" --resolve`.
 - **Privacy:** Comments and revision history are visible only to the owner (Personal) or team members (Team) — never exposed to outsiders on `public` (unlisted) links.
 
 ## Team Workspaces, `.pushdoc.json` & CI / Bot Tokens

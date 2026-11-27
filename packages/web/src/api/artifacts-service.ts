@@ -16,6 +16,7 @@ import {
   type CreateCommentInput,
   type EditSource,
   type MoveArtifactToTeamInput,
+  type PatchArtifactInput,
   type TeamRole,
   type UpdateArtifactInput,
   type UpdateCommentInput,
@@ -1075,6 +1076,8 @@ export async function createArtifactService(
 
 export interface GetArtifactOptions {
   includeContent?: boolean;
+  /** When true, always omit `content` (and skip R2 reads) for both Markdown and HTML. */
+  omitContent?: boolean;
   includeComments?: boolean;
   version?: number;
   teamTokenScope?: TeamTokenScope | null;
@@ -1144,7 +1147,7 @@ export async function getArtifactService(
     const targetType = inferArtifactTypeFromR2Key(rev.r2_key, row.type);
 
     let content: string | undefined;
-    if (targetType === "markdown" || options.includeContent) {
+    if (!options.omitContent && (targetType === "markdown" || options.includeContent)) {
       const obj = await env.BUCKET.get(rev.r2_key);
       if (!obj) {
         throw new ServiceError(
@@ -1205,7 +1208,7 @@ export async function getArtifactService(
   });
 
   let content: string | undefined;
-  if (row.type === "markdown" || options.includeContent) {
+  if (!options.omitContent && (row.type === "markdown" || options.includeContent)) {
     const obj = await env.BUCKET.get(row.r2_key);
     if (!obj) {
       throw new ServiceError(
@@ -1652,6 +1655,103 @@ export async function updateArtifactService(
   };
 }
 
+export async function patchArtifactService(
+  env: Env,
+  appOrigin: string,
+  actor: UserSummary,
+  id: string,
+  input: PatchArtifactInput,
+  source: EditSource,
+  teamTokenScope?: TeamTokenScope | null
+): Promise<{
+  summary: ArtifactSummary;
+  editsApplied: number;
+  replacements: number;
+}> {
+  const existing = await env.DB.prepare(`SELECT * FROM artifacts WHERE id = ?`)
+    .bind(id)
+    .first<ArtifactRow>();
+
+  if (!existing) {
+    throw new ServiceError(404, "NOT_FOUND", "Artifact not found");
+  }
+
+  const teamRole = await getUserTeamRole(env.DB, existing.team_id, actor.id);
+  assertArtifactAccess(actor, existing, "edit", teamRole, teamTokenScope);
+
+  const currentVersion = Number(existing.version ?? 1);
+  if (
+    input.expectedVersion !== undefined &&
+    currentVersion !== input.expectedVersion
+  ) {
+    throw await buildVersionConflictError(env, existing, input.expectedVersion);
+  }
+
+  const obj = await env.BUCKET.get(existing.r2_key);
+  if (!obj) {
+    throw new ServiceError(
+      404,
+      "NOT_FOUND",
+      "Artifact content missing in storage"
+    );
+  }
+  let nextContent = await obj.text();
+  let replacements = 0;
+
+  for (let idx = 0; idx < input.edits.length; idx++) {
+    const edit = input.edits[idx];
+    const parts = nextContent.split(edit.oldText);
+    const matches = parts.length - 1;
+    if (matches === 0) {
+      throw new ServiceError(
+        400,
+        "VALIDATION_ERROR",
+        `Edit #${idx + 1}: oldText not found in current document (v${currentVersion}). Call get_doc to inspect the latest content.`
+      );
+    }
+    if (matches > 1 && !edit.replaceAll) {
+      throw new ServiceError(
+        400,
+        "VALIDATION_ERROR",
+        `Edit #${idx + 1}: oldText matched ${matches} times in v${currentVersion}. Provide more surrounding context or set replaceAll: true.`
+      );
+    }
+    nextContent = parts.join(edit.newText);
+    replacements += matches;
+  }
+
+  if (nextContent.length === 0) {
+    throw new ServiceError(
+      400,
+      "VALIDATION_ERROR",
+      "Patched document content cannot be empty"
+    );
+  }
+
+  const summary = await updateArtifactService(
+    env,
+    appOrigin,
+    actor,
+    id,
+    {
+      content: nextContent,
+      title: input.title,
+      visibility: input.visibility,
+      folderPath: input.folderPath,
+      expectedVersion: input.expectedVersion ?? currentVersion,
+      message: input.message,
+    },
+    source,
+    teamTokenScope
+  );
+
+  return {
+    summary,
+    editsApplied: input.edits.length,
+    replacements,
+  };
+}
+
 export async function deleteArtifactService(
   env: Env,
   actor: UserSummary,
@@ -2074,12 +2174,20 @@ export async function listCommentsService(
   comments: ArtifactComment[];
   openCount: number;
   resolvedCount: number;
+  documentVersion: number;
+  documentType: ArtifactType;
+  visibility: ArtifactVisibility;
 }> {
   const artifact = await env.DB.prepare(
-    `SELECT id, user_id, team_id, visibility FROM artifacts WHERE id = ?`
+    `SELECT id, user_id, team_id, visibility, version, type FROM artifacts WHERE id = ?`
   )
     .bind(artifactId)
-    .first<Pick<ArtifactRow, "id" | "user_id" | "team_id" | "visibility">>();
+    .first<
+      Pick<
+        ArtifactRow,
+        "id" | "user_id" | "team_id" | "visibility" | "version" | "type"
+      >
+    >();
 
   if (!artifact) {
     throw new ServiceError(404, "NOT_FOUND", "Artifact not found");
@@ -2087,7 +2195,17 @@ export async function listCommentsService(
   const teamRole = await getUserTeamRole(env.DB, artifact.team_id, actor.id);
   assertArtifactAccess(actor, artifact, "comment", teamRole, teamTokenScope);
 
-  return fetchArtifactComments(env.DB, artifactId, statusFilter);
+  const commentData = await fetchArtifactComments(
+    env.DB,
+    artifactId,
+    statusFilter
+  );
+  return {
+    ...commentData,
+    documentVersion: Number(artifact.version ?? 1),
+    documentType: artifact.type,
+    visibility: artifact.visibility,
+  };
 }
 
 export async function createCommentService(

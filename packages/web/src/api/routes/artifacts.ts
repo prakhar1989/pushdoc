@@ -401,7 +401,9 @@ artifactsRoutes.get("/:id", async (c) => {
   const id = c.req.param("id");
   const user = c.get("user");
   const teamTokenScope = c.get("teamTokenScope");
-  const includeContent = c.req.query("includeContent") === "1";
+  const rawIncludeContent = c.req.query("includeContent");
+  const includeContent = rawIncludeContent === "1" || rawIncludeContent === "true";
+  const omitContent = rawIncludeContent === "0" || rawIncludeContent === "false";
   const includeCommentsParam = c.req.query("includeComments");
   const includeComments =
     includeCommentsParam === "true" || includeCommentsParam === "1";
@@ -416,7 +418,7 @@ artifactsRoutes.get("/:id", async (c) => {
       sandboxOrigin,
       user,
       id,
-      { includeContent, includeComments, teamTokenScope }
+      { includeContent, omitContent, includeComments, teamTokenScope }
     );
     return c.json(detail);
   } catch (err) {

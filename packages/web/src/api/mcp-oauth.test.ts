@@ -690,6 +690,7 @@ describe("MCP server & OAuth 2.1", () => {
       "list_teams",
       "push_doc",
       "update_doc",
+      "patch_doc",
       "list_docs",
       "get_doc",
       "delete_doc",
@@ -906,7 +907,7 @@ describe("MCP server & OAuth 2.1", () => {
       result: { resultType: string; tools: unknown[]; ttlMs: number; cacheScope: string };
     };
     expect(toolsJson.result.resultType).toBe("complete");
-    expect(toolsJson.result.tools.length).toBe(15);
+    expect(toolsJson.result.tools.length).toBe(16);
     expect(toolsJson.result.cacheScope).toBe("public");
 
     // 3. tools/call validates Mcp-Name (including Base64 sentinel decoding)
@@ -1847,5 +1848,143 @@ describe("MCP server & OAuth 2.1", () => {
     );
     expect(delLegacy.result.isError).toBeUndefined();
     expect(bucketStore.size).toBe(0);
+  });
+
+  it("supports get_doc(includeContent: false), list_comments documentVersion, and patch_doc targeted edits", async () => {
+    const { env, sqlite } = createTestEnv();
+    const app = createTestApp(env, sqlite);
+
+    // Create an HTML doc
+    const created = await callToolRpc<ArtifactSummary>(
+      app,
+      env,
+      "user_1",
+      "push_doc",
+      {
+        title: "Interactive Card",
+        type: "html",
+        visibility: "private",
+        content: "<!doctype html><html><body><h1>Hello</h1><p>foo</p><p>foo</p></body></html>",
+      }
+    );
+    expect(created.result.isError).toBeUndefined();
+    const docId = created.result.structuredContent!.id;
+
+    // Add a review comment
+    await callToolRpc<{ comment: ArtifactComment }>(
+      app,
+      env,
+      "user_1",
+      "add_comment",
+      { id: docId, body: "Change Hello to Bonjour" }
+    );
+
+    // 1. list_comments returns documentVersion, documentType, and visibility
+    const commentsRes = await callToolRpc<{
+      artifactId: string;
+      documentVersion: number;
+      documentType: string;
+      visibility: string;
+      openCount: number;
+      resolvedCount: number;
+      comments: ArtifactComment[];
+    }>(app, env, "user_1", "list_comments", { id: docId, status: "open" });
+    expect(commentsRes.result.isError).toBeUndefined();
+    expect(commentsRes.result.structuredContent!.documentVersion).toBe(1);
+    expect(commentsRes.result.structuredContent!.documentType).toBe("html");
+    expect(commentsRes.result.structuredContent!.visibility).toBe("private");
+    expect(commentsRes.result.structuredContent!.openCount).toBe(1);
+
+    // 2. get_doc with includeContent: false omits content for HTML (and Markdown)
+    const metaOnly = await callToolRpc<ArtifactDetail>(
+      app,
+      env,
+      "user_1",
+      "get_doc",
+      { id: docId, includeContent: false, includeComments: true }
+    );
+    expect(metaOnly.result.isError).toBeUndefined();
+    expect(metaOnly.result.structuredContent!.content).toBeUndefined();
+    expect(metaOnly.result.structuredContent!.version).toBe(1);
+    expect(metaOnly.result.structuredContent!.comments).toHaveLength(1);
+
+    // 3. patch_doc rejects ambiguous match unless replaceAll: true
+    const ambiguous = await callToolRpc(app, env, "user_1", "patch_doc", {
+      id: docId,
+      expectedVersion: 1,
+      edits: [{ oldText: "<p>foo</p>", newText: "<p>bar</p>" }],
+    });
+    expect(ambiguous.result.isError).toBe(true);
+    expect(ambiguous.result.content[0].text).toContain("matched 2 times");
+
+    // 4. patch_doc rejects missing oldText
+    const missing = await callToolRpc(app, env, "user_1", "patch_doc", {
+      id: docId,
+      expectedVersion: 1,
+      edits: [{ oldText: "nonexistent", newText: "x" }],
+    });
+    expect(missing.result.isError).toBe(true);
+    expect(missing.result.content[0].text).toContain("oldText not found");
+
+    // 5. patch_doc applies multiple edits (including replaceAll: true) and bumps version
+    const patched = await callToolRpc<
+      ArtifactSummary & { editsApplied: number; replacements: number }
+    >(app, env, "user_1", "patch_doc", {
+      id: docId,
+      expectedVersion: 1,
+      message: "Switch greeting to Bonjour and replace foo",
+      edits: [
+        { oldText: "<h1>Hello</h1>", newText: "<h1>Bonjour</h1>" },
+        { oldText: "<p>foo</p>", newText: "<p>bar</p>", replaceAll: true },
+      ],
+    });
+    expect(patched.result.isError).toBeUndefined();
+    expect(patched.result.structuredContent!.version).toBe(2);
+    expect(patched.result.structuredContent!.editsApplied).toBe(2);
+    expect(patched.result.structuredContent!.replacements).toBe(3);
+
+    // Verify patched content via get_doc
+    const fetched = await callToolRpc<ArtifactDetail>(
+      app,
+      env,
+      "user_1",
+      "get_doc",
+      { id: docId }
+    );
+    expect(fetched.result.structuredContent!.content).toBe(
+      "<!doctype html><html><body><h1>Bonjour</h1><p>bar</p><p>bar</p></body></html>"
+    );
+
+    // 6. patch_doc enforces expectedVersion (VERSION_CONFLICT)
+    const stale = await callToolRpc(app, env, "user_1", "patch_doc", {
+      id: docId,
+      expectedVersion: 1,
+      edits: [{ oldText: "Bonjour", newText: "Hi" }],
+    });
+    expect(stale.result.isError).toBe(true);
+    expect(stale.result.structuredContent?.code).toBe("VERSION_CONFLICT");
+
+    // 7. get_doc(includeContent: false) also omits content for Markdown documents
+    const mdDoc = await callToolRpc<ArtifactSummary>(
+      app,
+      env,
+      "user_1",
+      "push_doc",
+      {
+        title: "Markdown Note",
+        type: "markdown",
+        content: "# Heading\n\nBody text.",
+      }
+    );
+    const mdMetaOnly = await callToolRpc<ArtifactDetail>(
+      app,
+      env,
+      "user_1",
+      "get_doc",
+      { id: mdDoc.result.structuredContent!.id, includeContent: false }
+    );
+    expect(mdMetaOnly.result.isError).toBeUndefined();
+    expect(mdMetaOnly.result.structuredContent!.content).toBeUndefined();
+    expect(mdMetaOnly.result.structuredContent!.title).toBe("Markdown Note");
   });
 });

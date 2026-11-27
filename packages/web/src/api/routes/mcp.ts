@@ -5,6 +5,7 @@ import {
   CreateArtifactSchema,
   CreateCommentSchema,
   FolderColorSchema,
+  PatchArtifactSchema,
   UpdateArtifactSchema,
   normalizeFolderSlug,
   parseFolderPath,
@@ -21,6 +22,7 @@ import {
   listArtifactsService,
   listCommentsService,
   listRevisionsService,
+  patchArtifactService,
   restoreRevisionService,
   updateArtifactService,
   updateCommentService,
@@ -62,7 +64,7 @@ const SERVER_NAME = "pushdoc";
 const SERVER_TITLE = "Pushdoc";
 const SERVER_VERSION = "0.3.0";
 const MCP_INSTRUCTIONS =
-  "Call list_teams first when working with Team workspaces (or to see which teams the user belongs to), then pass `team` to list_folders, list_docs, and push_doc (defaults to visibility: 'team'). Call list_folders first to reuse existing 1- or 2-level folders. Use push_doc to publish HTML prototypes or Markdown documents (with optional folderPath and revision message) and share the returned URL. Use get_doc to read content (with includeComments: true to inspect open review comments, or version: N to read an older revision). Use update_doc to edit or move an existing document in-place — pass expectedVersion from get_doc and a short message to prevent overwriting concurrent edits. Use list_revisions and restore_revision for version history, and list_comments, add_comment, and resolve_comment for review feedback (owner or team members only). Use list_docs to browse/search and delete_doc to remove one (confirm first). Load the bundled Pushdoc skills — especially `pushdoc-diagrams` for Pele's 32 rich Mermaid diagram types (architecture, agentflow, swimlane, C4, Wardley, Sankey, radar, quadrant, Ishikawa, and more) — for authoring, diagramming, team workflows, versioning, and organization playbooks.";
+  "Call list_teams first when working with Team workspaces (or to see which teams the user belongs to), then pass `team` to list_folders, list_docs, and push_doc (defaults to visibility: 'team'). Call list_folders first to reuse existing 1- or 2-level folders. Use push_doc to publish HTML prototypes or Markdown documents (with optional folderPath and revision message) and share the returned URL. Use get_doc to read content (pass includeContent: false for lightweight metadata/version/comments without downloading large HTML, includeComments: true for review threads, or version: N for an older revision). Prefer patch_doc for targeted search-and-replace edits on existing/large documents instead of re-sending full content via update_doc; always pass expectedVersion and a concise message to prevent overwriting concurrent edits. Use list_revisions and restore_revision for version history, and list_comments (which also returns documentVersion), add_comment, and resolve_comment for review feedback (owner or team members only). Use list_docs to browse/search and delete_doc to remove one (confirm first). Load the bundled Pushdoc skills — especially `pushdoc-diagrams` for Pele's 32 rich Mermaid diagram types (architecture, agentflow, swimlane, C4, Wardley, Sankey, radar, quadrant, Ishikawa, and more) — for authoring, diagramming, team workflows, versioning, and organization playbooks.";
 
 const BASE64_SENTINEL_PREFIX = "=?base64?";
 const BASE64_SENTINEL_SUFFIX = "?=";
@@ -191,6 +193,79 @@ const MCP_TOOLS = [
     },
   },
   {
+    name: "patch_doc",
+    description:
+      "Apply one or more targeted search-and-replace edits to an existing Pushdoc document in-place without re-sending the entire file. Strongly preferred over update_doc when iterating on large HTML prototypes or Markdown documents. Pass expectedVersion from get_doc or list_comments for optimistic-concurrency protection.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        id: {
+          type: "string",
+          description: "The 12-character document ID.",
+        },
+        edits: {
+          type: "array",
+          minItems: 1,
+          maxItems: 50,
+          description:
+            "Ordered list of exact search-and-replace edits applied sequentially to the current document content.",
+          items: {
+            type: "object",
+            properties: {
+              oldText: {
+                type: "string",
+                description:
+                  "Exact substring to replace. Must match once unless replaceAll is true.",
+              },
+              newText: {
+                type: "string",
+                description:
+                  "Replacement text (pass empty string '' to delete oldText).",
+              },
+              replaceAll: {
+                type: "boolean",
+                description:
+                  "When true, replace every occurrence of oldText (default false).",
+              },
+            },
+            required: ["oldText", "newText"],
+            additionalProperties: false,
+          },
+        },
+        title: { type: "string", description: "Optional new title." },
+        visibility: {
+          type: "string",
+          enum: ["private", "team", "public"],
+          description:
+            "Optional new visibility ('team' requires a team workspace document).",
+        },
+        folderPath: {
+          type: ["string", "null"],
+          description:
+            "Optional folder path ('project' or 'project/subfolder', auto-created if missing). Pass null or '' to unfile.",
+        },
+        expectedVersion: {
+          type: "integer",
+          minimum: 1,
+          description:
+            "Recommended optimistic-concurrency guard (from get_doc or list_comments). Returns VERSION_CONFLICT if stale.",
+        },
+        message: {
+          type: "string",
+          description:
+            "Optional revision note describing what changed (max 500 characters).",
+        },
+      },
+      required: ["id", "edits"],
+      additionalProperties: false,
+    },
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+    },
+  },
+  {
     name: "list_docs",
     description:
       "List published Pushdoc documents (Personal or a Team workspace), optionally filtered by search query, format, visibility, folder path, or unfiled status.",
@@ -242,13 +317,19 @@ const MCP_TOOLS = [
   {
     name: "get_doc",
     description:
-      "Fetch metadata and full content for a Pushdoc document by ID. Owners and team members can optionally include review comments (includeComments: true) or fetch a specific historical revision (version: N).",
+      "Fetch metadata and content for a Pushdoc document by ID. Owners and team members can pass includeContent: false to fetch lightweight metadata/version/comments without downloading large HTML/Markdown content, includeComments: true for review threads, or version: N for a specific historical revision.",
     inputSchema: {
       type: "object",
       properties: {
         id: {
           type: "string",
           description: "The 12-character document ID.",
+        },
+        includeContent: {
+          type: "boolean",
+          default: true,
+          description:
+            "When false, omit full document content (useful for checking current version, metadata, or comments without loading large payloads). Defaults to true.",
         },
         includeComments: {
           type: "boolean",
@@ -385,7 +466,7 @@ const MCP_TOOLS = [
   {
     name: "list_revisions",
     description:
-      "List the revision history of a Pushdoc document you own, ordered newest first, including version numbers, edit sources (web/cli/mcp), revision messages, and timestamps.",
+      "List the revision history of a Pushdoc document (owner or team members), ordered newest first, including version numbers, edit sources (web/cli/mcp/ci), revision messages, and timestamps.",
     inputSchema: {
       type: "object",
       properties: {
@@ -406,7 +487,7 @@ const MCP_TOOLS = [
   {
     name: "restore_revision",
     description:
-      "Restore a historical revision of a Pushdoc document you own as a new latest version v(N+1). Previous revisions are preserved immutably.",
+      "Restore a historical revision of a Pushdoc document (owner or team editors/admins) as a new latest version v(N+1). Previous revisions are preserved immutably.",
     inputSchema: {
       type: "object",
       properties: {
@@ -437,7 +518,7 @@ const MCP_TOOLS = [
   {
     name: "list_comments",
     description:
-      "List owner-only threaded review comments on a Pushdoc document you own, optionally filtered by status ('open', 'resolved', or 'all').",
+      "List threaded review comments on a Pushdoc document (owner or team members), optionally filtered by status ('open', 'resolved', or 'all'). Also returns documentVersion, documentType, and visibility so you can pass expectedVersion without a separate get_doc call.",
     inputSchema: {
       type: "object",
       properties: {
@@ -465,7 +546,7 @@ const MCP_TOOLS = [
   {
     name: "add_comment",
     description:
-      "Add an owner-only review comment or reply on a Pushdoc document you own. Pass parentId to reply to a top-level thread, or anchorHeading/anchorQuote to anchor a new comment to a section or passage.",
+      "Add a review comment or reply on a Pushdoc document (owner or team members). Pass parentId to reply to a top-level thread, or anchorHeading/anchorQuote to anchor a new comment to a section or passage.",
     inputSchema: {
       type: "object",
       properties: {
@@ -505,7 +586,7 @@ const MCP_TOOLS = [
   {
     name: "resolve_comment",
     description:
-      "Resolve (or reopen) a comment thread on a Pushdoc document you own, optionally posting a reply in the same call.",
+      "Resolve (or reopen) a comment thread on a Pushdoc document (owner or team members), optionally posting a reply in the same call.",
     inputSchema: {
       type: "object",
       properties: {
@@ -557,6 +638,7 @@ const IdArgSchema = z.object({
 
 const GetDocArgsSchema = z.object({
   id: z.string().trim().min(1),
+  includeContent: z.boolean().optional(),
   includeComments: z.boolean().optional(),
   version: z.number().int().min(1).optional(),
 });
@@ -714,6 +796,40 @@ async function callTool(
     }
   }
 
+  if (name === "patch_doc") {
+    const idParsed = IdArgSchema.safeParse(args);
+    if (!idParsed.success) {
+      return toolErr("Missing or invalid 'id'");
+    }
+    const id = idParsed.data.id;
+
+    const parsed = PatchArtifactSchema.safeParse(args);
+    if (!parsed.success) {
+      return toolErr(
+        `Validation failed: ${parsed.error.issues.map((i) => i.message).join("; ")}`
+      );
+    }
+
+    try {
+      const result = await patchArtifactService(
+        env,
+        appOrigin,
+        user,
+        id,
+        parsed.data,
+        editSource,
+        teamTokenScope
+      );
+      return toolOk({
+        ...result.summary,
+        editsApplied: result.editsApplied,
+        replacements: result.replacements,
+      });
+    } catch (err) {
+      return handleToolServiceError(err);
+    }
+  }
+
   if (name === "list_docs") {
     const parsed = ListDocsArgsSchema.safeParse(args);
     if (!parsed.success) {
@@ -756,7 +872,8 @@ async function callTool(
         user,
         parsed.data.id,
         {
-          includeContent: true,
+          includeContent: parsed.data.includeContent !== false,
+          omitContent: parsed.data.includeContent === false,
           includeComments: parsed.data.includeComments,
           version: parsed.data.version,
           teamTokenScope,
@@ -1193,6 +1310,9 @@ async function callTool(
       );
       return toolOk({
         artifactId: parsed.data.id,
+        documentVersion: result.documentVersion,
+        documentType: result.documentType,
+        visibility: result.visibility,
         comments: result.comments,
         openCount: result.openCount,
         resolvedCount: result.resolvedCount,

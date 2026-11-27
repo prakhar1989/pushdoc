@@ -254,10 +254,12 @@ Use the Pushdoc MCP tools to publish self-contained **HTML** prototypes or **Mar
 3. **Publish with \`push_doc\`**:
    - Pass \`title\`, \`content\`, \`type\`, optional \`team\` (team slug or ID; requires \`editor\` or \`admin\` role), optional \`folderPath\` (up to 2 levels deep, auto-created if missing), optional \`message\` (initial revision note), and \`visibility\`.
    - \`visibility\` defaults to \`"team"\` when \`team\` is set (team members only), or \`"private"\` for Personal docs (owner only). Pass \`visibility: "public"\` when the user asks for a shareable unlisted link (\`noindex, nofollow\`).
-4. **Iterate safely in-place with \`update_doc\`**:
-   - Read the current \`version\` from \`get_doc\` before modifying a document, then call \`update_doc\` with its 12-character \`id\`, \`expectedVersion\`, and a concise \`message\` so the \`${origin}/a/<id>\` URL stays stable and every edit is tracked.
-   - If \`update_doc\` returns a \`VERSION_CONFLICT\` error, call \`get_doc\` to inspect the latest version and merge newer edits before retrying — never silently overwrite.
-   - You can also move a doc between folders with \`update_doc(id, folderPath)\` without re-uploading \`content\`.
+4. **Iterate safely & fast in-place with \`patch_doc\` (or \`update_doc\`)**:
+   - **Prefer \`patch_doc\`** for targeted search-and-replace edits on existing/large HTML or Markdown documents instead of re-streaming the full file through \`update_doc\`.
+   - Use \`update_doc\` for full rewrites, format conversions (\`markdown\` ↔ \`html\`), or metadata-only updates (like moving folders via \`folderPath\` without re-uploading \`content\`).
+   - Always pass \`expectedVersion\` (from \`get_doc\` or \`list_comments\`) and a concise \`message\` so the \`${origin}/a/<id>\` URL stays stable and concurrent edits are never silently overwritten. On \`VERSION_CONFLICT\`, call \`get_doc\` to inspect the latest version before merging and retrying.
+   - When checking metadata, version, or comments on a large doc whose content you already have, pass \`includeContent: false\` to \`get_doc\` (or call \`list_comments\`, which also returns \`documentVersion\`) to avoid downloading large HTML payloads into context.
+   - For complex visual/SVG HTML prototypes, prefer iterating in a local scratch file (with \`pushdoc pull <id> -o ./draft.html\` → edit + visually verify in a browser/screenshot → \`pushdoc push ./draft.html --id <id> --expected-version <N>\`) rather than pushing complex SVG/CSS blind.
 5. **Confirm before destructive calls**:
    - Always confirm with the user before calling \`delete_doc\` (permanently deletes content and all revisions).
    - \`delete_folder\` safely moves documents inside to Unfiled and never deletes documents.
@@ -274,10 +276,15 @@ Revision history is visible only to the owner (Personal) or team members (Team),
 
 ## Comment Review Loop
 
-- \`get_doc(id, includeComments: true)\` or \`list_comments(id, status?: "open" | "resolved" | "all")\` — inspect review threads (\`anchorQuote\`, \`anchorHeading\`, \`revisionVersion\`, \`replies\`).
+- \`list_comments(id, status?: "open" | "resolved" | "all")\` — lightweight call that returns review threads (\`anchorQuote\`, \`anchorHeading\`, \`revisionVersion\`, \`replies\`) **plus \`documentVersion\`**, \`documentType\`, and \`visibility\` without downloading full document content.
+- \`get_doc(id, includeComments: true, includeContent?: false)\` — fetch metadata, comments, and optionally full content.
 - \`add_comment(id, body, parentId?, anchorHeading?, anchorQuote?)\` — start a new thread or reply to a top-level thread (\`parentId\`).
 - \`resolve_comment(id, commentId, reply?, status?: "resolved" | "open")\` — optionally post a closing reply and resolve (or reopen) a thread in one call.
-- **Recommended loop:** Fetch with \`get_doc(id, includeComments: true)\` → edit with \`update_doc(id, content, expectedVersion, message)\` → close addressed threads via \`resolve_comment(id, commentId, reply: "Addressed in vN")\`.
+- **Fast comment-review loop:**
+  1. Extract the 12-char ID from \`/a/<id>\` and call \`list_comments(id, status: "open")\` (gives you the open feedback + \`documentVersion\`).
+  2. Call \`get_doc(id)\` only if you don't already have the current content in context (or \`pushdoc pull <id> -o ./draft.html\` for large HTML files).
+  3. Apply targeted edits with \`patch_doc(id, edits, expectedVersion, message)\` (or \`pushdoc push\` after local visual verification for complex HTML).
+  4. Close addressed threads with \`resolve_comment(id, commentId, reply: "Addressed in vN")\`.
 - **Privacy:** Comments and revision history are visible only to the owner (Personal) or team members (Team) — never exposed to outsiders on \`public\` (unlisted) links.
 
 ## Personal Skills Hosted on Pushdoc

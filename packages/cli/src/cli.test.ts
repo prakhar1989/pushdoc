@@ -14,6 +14,7 @@ import {
 import {
   ApiError,
   BOOLEAN_FLAGS,
+  extractArtifactId,
   formatVersionConflictMessage,
   isVersionConflictError,
   parseFlags,
@@ -1014,5 +1015,87 @@ describe("CLI integration commands", () => {
       else process.env.HOME = prevHome;
       rmSync(fakeHome, { recursive: true, force: true });
     }
+  });
+
+  it("pulls document content to stdout or file via pushdoc pull (with URL extraction & --version)", async () => {
+    const { readFileSync } = await import("node:fs");
+
+    expect(extractArtifactId("P0h1eqrTSISn")).toBe("P0h1eqrTSISn");
+    expect(extractArtifactId("https://pushdoc.dev/a/P0h1eqrTSISn")).toBe(
+      "P0h1eqrTSISn"
+    );
+    expect(
+      extractArtifactId("https://pushdoc.dev/a/P0h1eqrTSISn?foo=bar#sec")
+    ).toBe("P0h1eqrTSISn");
+
+    currentHandler = (req) => {
+      if (req.pathname === "/api/artifacts/P0h1eqrTSISn") {
+        return {
+          status: 200,
+          body: {
+            id: "P0h1eqrTSISn",
+            title: "Deva Doc",
+            type: "html",
+            visibility: "team",
+            version: 4,
+            sizeBytes: 24,
+            url: `${baseUrl}/a/P0h1eqrTSISn`,
+            content: "<!doctype html><p>hi</p>",
+          },
+        };
+      }
+      if (req.pathname === "/api/artifacts/P0h1eqrTSISn/revisions/2") {
+        return {
+          status: 200,
+          body: {
+            id: "P0h1eqrTSISn",
+            title: "Deva Doc",
+            type: "html",
+            visibility: "team",
+            version: 2,
+            sizeBytes: 18,
+            url: `${baseUrl}/a/P0h1eqrTSISn`,
+            content: "<h1>v2 content</h1>",
+          },
+        };
+      }
+      return { status: 404, body: { error: "Not found" } };
+    };
+
+    // 1. Pull to stdout
+    const toStdout = await invokeCli(["pull", "P0h1eqrTSISn"]);
+    expect(toStdout.exitCode).toBe(0);
+    expect(toStdout.stdout).toBe("<!doctype html><p>hi</p>");
+    expect(recordedRequests[0].searchParams.get("includeContent")).toBe("1");
+
+    // 2. Pull via full URL to file with -o
+    const outPath = join(tmpDir, "pulled", "deva.html");
+    const toFile = await invokeCli([
+      "pull",
+      "https://pushdoc.dev/a/P0h1eqrTSISn",
+      "-o",
+      outPath,
+    ]);
+    expect(toFile.exitCode).toBe(0);
+    expect(toFile.stdout).toContain("Pulled P0h1eqrTSISn (v4,");
+    expect(readFileSync(outPath, "utf8")).toBe("<!doctype html><p>hi</p>");
+
+    // 3. Pull historical version with --out and --json (omits raw content from stdout JSON)
+    const revOutPath = join(tmpDir, "pulled", "deva-v2.html");
+    const revPull = await invokeCli([
+      "pull",
+      "P0h1eqrTSISn",
+      "--version",
+      "2",
+      "--out",
+      revOutPath,
+      "--json",
+    ]);
+    expect(revPull.exitCode).toBe(0);
+    expect(readFileSync(revOutPath, "utf8")).toBe("<h1>v2 content</h1>");
+    const revJson = JSON.parse(revPull.stdout);
+    expect(revJson.version).toBe(2);
+    expect(revJson.outPath).toBe(revOutPath);
+    expect(revJson.content).toBeUndefined();
   });
 });

@@ -264,6 +264,26 @@ export const UpdateArtifactSchema = z
   );
 export type UpdateArtifactInput = z.infer<typeof UpdateArtifactSchema>;
 
+export const PatchArtifactEditSchema = z.object({
+  oldText: z.string().min(1, "oldText cannot be empty"),
+  newText: z.string(),
+  replaceAll: z.boolean().optional(),
+});
+export type PatchArtifactEdit = z.infer<typeof PatchArtifactEditSchema>;
+
+export const PatchArtifactSchema = z.object({
+  edits: z
+    .array(PatchArtifactEditSchema)
+    .min(1, "At least one edit must be provided")
+    .max(50, "At most 50 edits can be applied in a single patch"),
+  title: z.string().trim().min(1).max(200).optional(),
+  visibility: ArtifactVisibilitySchema.optional(),
+  folderPath: z.string().trim().max(160).nullable().optional(),
+  expectedVersion: z.number().int().min(1).optional(),
+  message: z.string().trim().max(500).nullable().optional(),
+});
+export type PatchArtifactInput = z.infer<typeof PatchArtifactSchema>;
+
 export const RestoreRevisionSchema = z.object({
   message: z.string().trim().max(500).nullable().optional(),
 });

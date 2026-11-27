@@ -56,6 +56,8 @@ Usage:
     --expected-version <n>                          Fail with 409 if remote version differs (requires --id)
     --message <text>                                Revision note / commit message
     --json                                          Output JSON instead of plain URL
+  pushdoc pull <id|url> [-o|--out <file>] [--version <n>] [--json]
+                                                    Download doc content (to file or stdout)
   pushdoc list [--team <slug>] [--folder <path>] [--unfiled] [--json]  List recent docs
   pushdoc history <id> [--json]                     Show revision history for a doc
   pushdoc restore <id> <version> [--message <text>] [--json]
@@ -205,6 +207,14 @@ export function parseFlags(args: string[]) {
           flags[key] = next;
           i++;
         }
+      }
+    } else if (arg === "-o") {
+      const next = args[i + 1];
+      if (!next || (next.startsWith("--") && next !== "-")) {
+        flags.out = true;
+      } else {
+        flags.out = next;
+        i++;
       }
     } else {
       positionals.push(arg);
@@ -739,6 +749,65 @@ async function cmdPush(
   }
 }
 
+export function extractArtifactId(raw: string): string {
+  const trimmed = raw.trim();
+  const match = trimmed.match(/\/a\/([A-Za-z0-9_-]{6,32})(?:[/?#]|$)/);
+  return match ? match[1] : trimmed;
+}
+
+async function cmdPull(
+  positionals: string[],
+  flags: Record<string, string | boolean>
+) {
+  const rawTarget = positionals[0];
+  if (!rawTarget || !rawTarget.trim()) {
+    throw new Error(
+      "Usage: pushdoc pull <id|url> [-o|--out <file>] [--version <n>] [--json]"
+    );
+  }
+  const id = extractArtifactId(rawTarget);
+  const version =
+    flags.version !== undefined
+      ? parsePositiveInt(flags.version, "--version")
+      : undefined;
+  const outFlag = parseOptionalStringFlag(flags.out, "--out");
+
+  const { url, token } = await requireSession(
+    typeof flags.url === "string" ? flags.url : undefined
+  );
+
+  const endpoint =
+    version !== undefined
+      ? `/api/artifacts/${encodeURIComponent(id)}/revisions/${version}?includeContent=1`
+      : `/api/artifacts/${encodeURIComponent(id)}?includeContent=1`;
+
+  const detail = await apiRequest<ArtifactDetail>(url, endpoint, { token });
+  const content = detail.content ?? "";
+
+  if (outFlag && outFlag !== "-") {
+    const dest = resolve(outFlag);
+    await mkdir(dirname(dest), { recursive: true });
+    await writeFile(dest, content, "utf8");
+    if (flags.json) {
+      const { content: _omitted, ...meta } = detail;
+      console.log(JSON.stringify({ ...meta, outPath: dest }, null, 2));
+    } else {
+      const ver = detail.version !== undefined ? `v${detail.version}, ` : "";
+      console.log(
+        `Pulled ${id} (${ver}${formatBytes(detail.sizeBytes)}, ${detail.type}) -> ${outFlag}`
+      );
+    }
+    return;
+  }
+
+  if (flags.json) {
+    console.log(JSON.stringify(detail, null, 2));
+    return;
+  }
+
+  console.log(content);
+}
+
 async function cmdList(flags: Record<string, string | boolean>) {
   const { url, token } = await requireSession(
     typeof flags.url === "string" ? flags.url : undefined
@@ -1172,6 +1241,9 @@ async function cmdComments(
     comments: ArtifactComment[];
     openCount: number;
     resolvedCount: number;
+    documentVersion?: number;
+    documentType?: ArtifactType;
+    visibility?: ArtifactVisibility;
   }>(url, `/api/artifacts/${encodeURIComponent(id)}/comments?status=${status}`, {
     token,
   });
@@ -1181,16 +1253,19 @@ async function cmdComments(
     return;
   }
 
+  const verSuffix =
+    res.documentVersion !== undefined ? ` · v${res.documentVersion}` : "";
+
   if (res.comments.length === 0) {
     const label = status === "all" ? "" : `${status} `;
     console.log(
-      `No ${label}comments. (${res.openCount} open, ${res.resolvedCount} resolved)`
+      `No ${label}comments. (${res.openCount} open, ${res.resolvedCount} resolved${verSuffix})`
     );
     return;
   }
 
   console.log(
-    `Comments (${res.openCount} open, ${res.resolvedCount} resolved):`
+    `Comments (${res.openCount} open, ${res.resolvedCount} resolved${verSuffix}):`
   );
   for (const c of res.comments) {
     const badge = c.status === "open" ? "[OPEN]    " : "[RESOLVED]";
@@ -1677,6 +1752,9 @@ export async function main(argv: string[] = process.argv.slice(2)) {
       break;
     case "push":
       await cmdPush(positionals, flags);
+      break;
+    case "pull":
+      await cmdPull(positionals, flags);
       break;
     case "list":
     case "ls":
