@@ -30,6 +30,7 @@ import {
 import {
   isStandaloneView,
   matchArtifactRoute,
+  matchInviteRoute,
   navigate,
   useLocation,
 } from "./lib/router.js";
@@ -47,6 +48,9 @@ const CliAuthPage = lazy(() =>
 );
 const DashboardPage = lazy(() =>
   import("./pages/DashboardPage.js").then((m) => ({ default: m.DashboardPage }))
+);
+const InvitePage = lazy(() =>
+  import("./pages/InvitePage.js").then((m) => ({ default: m.InvitePage }))
 );
 const LandingPage = lazy(() =>
   import("./pages/LandingPage.js").then((m) => ({ default: m.LandingPage }))
@@ -185,7 +189,7 @@ export function App() {
       if (cached) {
         setOwnershipById((prev) => ({
           ...prev,
-          [id]: cached.data.isOwner ? "owned" : "other",
+          [id]: cached.data.isOwner || cached.data.canComment ? "owned" : "other",
         }));
         return;
       }
@@ -202,7 +206,7 @@ export function App() {
           if (cancelled) return;
           setOwnershipById((prev) => ({
             ...prev,
-            [id]: detail.isOwner ? "owned" : "other",
+            [id]: detail.isOwner || detail.canComment ? "owned" : "other",
           }));
         })
         .catch(() => {
@@ -216,9 +220,14 @@ export function App() {
     }
   );
 
+  const inviteCode = createMemo(() => matchInviteRoute(location().pathname));
+
   const activeView = createMemo<
-    "loading" | "viewer" | "cli-auth" | "dashboard" | "landing"
+    "loading" | "viewer" | "cli-auth" | "invite" | "dashboard" | "landing"
   >(() => {
+    if (inviteCode()) {
+      return authReady() ? "invite" : "loading";
+    }
     if (isCliAuth()) {
       return authReady() ? "cli-auth" : "loading";
     }
@@ -240,6 +249,16 @@ export function App() {
         <Switch>
           <Match when={activeView() === "loading"}>
             <AppFallback />
+          </Match>
+
+          <Match when={activeView() === "invite" && inviteCode()}>
+            {(code) => (
+              <InvitePage
+                code={code()}
+                user={user()}
+                providers={providers()}
+              />
+            )}
           </Match>
 
           <Match when={activeView() === "viewer" && artifactId()}>

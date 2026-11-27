@@ -1,0 +1,562 @@
+import { For, Show, createEffect, createSignal } from "solid-js";
+import {
+  Dialog,
+  DialogBackdrop,
+  DialogClose,
+  DialogContent,
+  DialogDescription,
+  DialogTitle,
+} from "@ui-sdk/solid/dialog";
+import {
+  FOLDER_COLORS,
+  type TeamInviteSummary,
+  type TeamMemberSummary,
+  type TeamRole,
+  type TeamSummary,
+  type UserSummary,
+} from "@artifacts/shared";
+import { formatRelativeTime } from "@artifacts/shared/utils";
+import { api } from "../lib/api.js";
+import { notify } from "../lib/toast.js";
+import { CheckIcon, CloseIcon, CopyIcon, TrashIcon } from "./Icons.js";
+
+export interface TeamSettingsDialogProps {
+  open: boolean;
+  team: TeamSummary | null;
+  currentUser: UserSummary;
+  onOpenChange: (open: boolean) => void;
+  onUpdated: (team: TeamSummary) => void;
+  onDeleted: (teamId: string) => void;
+  onLeft: (teamId: string) => void;
+}
+
+type SettingsTab = "members" | "invites" | "general";
+
+function TeamSettingsBody(props: {
+  team: TeamSummary;
+  currentUser: UserSummary;
+  onClose: () => void;
+  onUpdated: (team: TeamSummary) => void;
+  onDeleted: (teamId: string) => void;
+  onLeft: (teamId: string) => void;
+}) {
+  const isAdmin = () => props.team.role === "admin";
+  const [tab, setTab] = createSignal<SettingsTab>("members");
+
+  // Members state
+  const [members, setMembers] = createSignal<TeamMemberSummary[]>([]);
+  const [loadingMembers, setLoadingMembers] = createSignal(true);
+  const [busyMemberId, setBusyMemberId] = createSignal<string | null>(null);
+
+  // Invites state
+  const [invites, setInvites] = createSignal<TeamInviteSummary[]>([]);
+  const [loadingInvites, setLoadingInvites] = createSignal(false);
+  const [inviteRole, setInviteRole] = createSignal<TeamRole>("editor");
+  const [inviteEmail, setInviteEmail] = createSignal("");
+  const [creatingInvite, setCreatingInvite] = createSignal(false);
+  const [latestInviteUrl, setLatestInviteUrl] = createSignal<string | null>(
+    null
+  );
+  const [copiedInvite, setCopiedInvite] = createSignal(false);
+
+  // General state
+  const [name, setName] = createSignal(props.team.name);
+  const [slug, setSlug] = createSignal(props.team.slug);
+  const [color, setColor] = createSignal<string>(
+    props.team.color || FOLDER_COLORS[0]
+  );
+  const [savingGeneral, setSavingGeneral] = createSignal(false);
+  const [deleting, setDeleting] = createSignal(false);
+  const [error, setError] = createSignal<string | null>(null);
+
+  async function loadMembers() {
+    setLoadingMembers(true);
+    try {
+      const res = await api.listTeamMembers(props.team.id);
+      setMembers(res.members);
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "Failed to load team members"
+      );
+    } finally {
+      setLoadingMembers(false);
+    }
+  }
+
+  async function loadInvites() {
+    if (!isAdmin()) return;
+    setLoadingInvites(true);
+    try {
+      const res = await api.listTeamInvites(props.team.id);
+      setInvites(res.invites);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to load invites");
+    } finally {
+      setLoadingInvites(false);
+    }
+  }
+
+  createEffect(
+    () => props.team.id,
+    () => {
+      void loadMembers();
+      if (isAdmin()) void loadInvites();
+    }
+  );
+
+  async function handleRoleChange(userId: string, role: TeamRole) {
+    setError(null);
+    setBusyMemberId(userId);
+    try {
+      const updated = await api.updateTeamMember(props.team.id, userId, role);
+      setMembers((prev) =>
+        prev.map((m) => (m.userId === userId ? updated : m))
+      );
+      notify(`Updated ${updated.name || updated.email} to ${role}`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to update role");
+    } finally {
+      setBusyMemberId(null);
+    }
+  }
+
+  async function handleRemoveMember(member: TeamMemberSummary) {
+    const isSelf = member.userId === props.currentUser.id;
+    const confirmed = window.confirm(
+      isSelf
+        ? `Leave "${props.team.name}"?`
+        : `Remove ${member.name || member.email} from "${props.team.name}"?`
+    );
+    if (!confirmed) return;
+
+    setError(null);
+    setBusyMemberId(member.userId);
+    try {
+      await api.removeTeamMember(props.team.id, member.userId);
+      if (isSelf) {
+        notify(`Left ${props.team.name}`);
+        props.onLeft(props.team.id);
+        props.onClose();
+      } else {
+        setMembers((prev) => prev.filter((m) => m.userId !== member.userId));
+        notify(`Removed ${member.name || member.email}`);
+      }
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "Failed to remove member"
+      );
+    } finally {
+      setBusyMemberId(null);
+    }
+  }
+
+  async function handleCreateInvite(e: SubmitEvent) {
+    e.preventDefault();
+    setError(null);
+    setCreatingInvite(true);
+    try {
+      const cleanEmail = inviteEmail().trim();
+      const created = await api.createTeamInvite(props.team.id, {
+        role: inviteRole(),
+        email: cleanEmail || null,
+      });
+      setLatestInviteUrl(created.inviteUrl);
+      setInviteEmail("");
+      setInvites((prev) => [created, ...prev]);
+      notify("Invite link created");
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "Failed to create invite link"
+      );
+    } finally {
+      setCreatingInvite(false);
+    }
+  }
+
+  async function handleRevokeInvite(inviteId: string) {
+    setError(null);
+    try {
+      await api.revokeTeamInvite(props.team.id, inviteId);
+      setInvites((prev) => prev.filter((i) => i.id !== inviteId));
+      notify("Invite revoked");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to revoke invite");
+    }
+  }
+
+  async function handleCopyInvite(url: string) {
+    try {
+      await navigator.clipboard.writeText(url);
+      setCopiedInvite(true);
+      notify("Invite link copied");
+      setTimeout(() => setCopiedInvite(false), 1800);
+    } catch {
+      notify("Unable to copy invite link");
+    }
+  }
+
+  async function handleSaveGeneral(e: SubmitEvent) {
+    e.preventDefault();
+    setError(null);
+    setSavingGeneral(true);
+    try {
+      const updated = await api.updateTeam(props.team.id, {
+        name: name().trim(),
+        slug: slug().trim(),
+        color: color(),
+      });
+      notify("Team settings saved");
+      props.onUpdated(updated);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to update team");
+    } finally {
+      setSavingGeneral(false);
+    }
+  }
+
+  async function handleDeleteTeam() {
+    const confirmed = window.confirm(
+      `Delete "${props.team.name}" and ALL its team docs, folders, and comments? This cannot be undone.`
+    );
+    if (!confirmed) return;
+
+    setDeleting(true);
+    setError(null);
+    try {
+      await api.deleteTeam(props.team.id);
+      notify(`Deleted team "${props.team.name}"`);
+      props.onDeleted(props.team.id);
+      props.onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to delete team");
+    } finally {
+      setDeleting(false);
+    }
+  }
+
+  return (
+    <div class="space-y-4">
+      <div class="flex items-center gap-1 border-b border-[var(--border)] pb-2">
+        <button
+          type="button"
+          class={[
+            "art-btn art-btn-sm",
+            tab() === "members" ? "art-btn-primary" : "art-btn-ghost",
+          ]}
+          onClick={() => setTab("members")}
+        >
+          Members ({members().length})
+        </button>
+        <Show when={isAdmin()}>
+          <button
+            type="button"
+            class={[
+              "art-btn art-btn-sm",
+              tab() === "invites" ? "art-btn-primary" : "art-btn-ghost",
+            ]}
+            onClick={() => setTab("invites")}
+          >
+            Invites ({invites().length})
+          </button>
+          <button
+            type="button"
+            class={[
+              "art-btn art-btn-sm",
+              tab() === "general" ? "art-btn-primary" : "art-btn-ghost",
+            ]}
+            onClick={() => setTab("general")}
+          >
+            General
+          </button>
+        </Show>
+      </div>
+
+      <Show when={error()}>
+        {(err) => (
+          <div class="rounded-lg border border-[var(--danger)]/30 bg-[var(--danger-soft)] px-3 py-2 text-xs text-[var(--danger)]">
+            {err()}
+          </div>
+        )}
+      </Show>
+
+      {/* MEMBERS TAB */}
+      <Show when={tab() === "members"}>
+        <Show
+          when={!loadingMembers()}
+          fallback={
+            <p class="text-xs text-[var(--text-muted)] py-4 text-center">
+              Loading members…
+            </p>
+          }
+        >
+          <div class="space-y-2 max-h-72 overflow-y-auto art-thin-scroll">
+            <For each={members()}>
+              {(m) => {
+                const isSelf = () => m.userId === props.currentUser.id;
+                return (
+                  <div class="flex items-center justify-between gap-2 rounded-lg border border-[var(--border)] bg-[var(--bg-subtle)]/50 px-3 py-2">
+                    <div class="min-w-0">
+                      <div class="text-xs font-medium text-[var(--text)] truncate">
+                        {m.name || m.email}
+                        <Show when={isSelf()}>
+                          <span class="ml-1.5 text-[10px] font-mono text-[var(--text-muted)]">
+                            (you)
+                          </span>
+                        </Show>
+                      </div>
+                      <div class="text-[11px] text-[var(--text-muted)] truncate">
+                        {m.email}
+                      </div>
+                    </div>
+
+                    <div class="flex items-center gap-1.5 shrink-0">
+                      <Show
+                        when={isAdmin()}
+                        fallback={
+                          <span class="text-[11px] font-mono capitalize px-2 py-0.5 rounded bg-[var(--bg-subtle)] text-[var(--text-secondary)]">
+                            {m.role}
+                          </span>
+                        }
+                      >
+                        <select
+                          class="art-input text-xs py-1 px-2"
+                          value={m.role}
+                          disabled={busyMemberId() === m.userId}
+                          onChange={(e) =>
+                            void handleRoleChange(
+                              m.userId,
+                              e.currentTarget.value as TeamRole
+                            )
+                          }
+                        >
+                          <option value="admin">Admin</option>
+                          <option value="editor">Editor</option>
+                          <option value="viewer">Viewer</option>
+                        </select>
+                      </Show>
+
+                      <Show when={isAdmin() || isSelf()}>
+                        <button
+                          type="button"
+                          class="art-icon-btn text-[var(--text-muted)] hover:text-[var(--danger)]"
+                          title={isSelf() ? "Leave team" : "Remove member"}
+                          disabled={busyMemberId() === m.userId}
+                          onClick={() => void handleRemoveMember(m)}
+                        >
+                          <TrashIcon class="w-3.5 h-3.5" />
+                        </button>
+                      </Show>
+                    </div>
+                  </div>
+                );
+              }}
+            </For>
+          </div>
+        </Show>
+      </Show>
+
+      {/* INVITES TAB */}
+      <Show when={tab() === "invites" && isAdmin()}>
+        <div class="space-y-4">
+          <form
+            onSubmit={(e) => void handleCreateInvite(e)}
+            class="space-y-2.5 rounded-xl border border-[var(--border)] bg-[var(--bg-subtle)]/40 p-3"
+          >
+            <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              <select
+                class="art-input text-xs"
+                value={inviteRole()}
+                onChange={(e) =>
+                  setInviteRole(e.currentTarget.value as TeamRole)
+                }
+              >
+                <option value="editor">Editor</option>
+                <option value="viewer">Viewer</option>
+                <option value="admin">Admin</option>
+              </select>
+              <input
+                type="email"
+                class="art-input text-xs sm:col-span-2"
+                placeholder="Optional: lock to email@company.com"
+                value={inviteEmail()}
+                onInput={(e) => setInviteEmail(e.currentTarget.value)}
+              />
+            </div>
+            <button
+              type="submit"
+              class="art-btn art-btn-sm art-btn-primary"
+              disabled={creatingInvite()}
+            >
+              {creatingInvite() ? "Creating…" : "Create invite link"}
+            </button>
+          </form>
+
+          <Show when={latestInviteUrl()}>
+            {(url) => (
+              <div class="rounded-lg border border-[var(--accent)]/30 bg-[var(--accent-soft)] p-2.5 space-y-1.5">
+                <div class="text-[11px] font-medium text-[var(--text)]">
+                  Share this invite link (shown once):
+                </div>
+                <div class="flex items-center gap-1.5">
+                  <input
+                    type="text"
+                    readonly
+                    value={url()}
+                    class="art-input flex-1 font-mono text-[11px] py-1"
+                  />
+                  <button
+                    type="button"
+                    class="art-btn art-btn-sm"
+                    onClick={() => void handleCopyInvite(url())}
+                  >
+                    <Show
+                      when={copiedInvite()}
+                      fallback={<CopyIcon class="w-3.5 h-3.5" />}
+                    >
+                      <CheckIcon class="w-3.5 h-3.5 text-[var(--success)]" />
+                    </Show>
+                    <span>{copiedInvite() ? "Copied" : "Copy"}</span>
+                  </button>
+                </div>
+              </div>
+            )}
+          </Show>
+
+          <Show when={!loadingInvites() && invites().length > 0}>
+            <div class="space-y-1.5 max-h-44 overflow-y-auto art-thin-scroll">
+              <For each={invites()}>
+                {(inv) => (
+                  <div class="flex items-center justify-between gap-2 rounded-lg border border-[var(--border)] px-3 py-2 text-xs">
+                    <div class="min-w-0">
+                      <span class="font-medium capitalize">{inv.role}</span>
+                      <span class="text-[var(--text-muted)]">
+                        {inv.email ? ` · ${inv.email}` : " · Anyone with link"}
+                      </span>
+                      <div class="text-[11px] text-[var(--text-muted)]">
+                        Used {inv.useCount}
+                        {inv.maxUses ? `/${inv.maxUses}` : ""} · created{" "}
+                        {formatRelativeTime(inv.createdAt)}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      class="art-btn art-btn-sm text-[var(--danger)]"
+                      onClick={() => void handleRevokeInvite(inv.id)}
+                    >
+                      Revoke
+                    </button>
+                  </div>
+                )}
+              </For>
+            </div>
+          </Show>
+        </div>
+      </Show>
+
+      {/* GENERAL TAB */}
+      <Show when={tab() === "general" && isAdmin()}>
+        <div class="space-y-4">
+          <form onSubmit={(e) => void handleSaveGeneral(e)} class="space-y-3">
+            <div class="space-y-1">
+              <label class="block text-xs font-medium text-[var(--text-secondary)]">
+                Team name
+              </label>
+              <input
+                type="text"
+                class="art-input w-full"
+                value={name()}
+                onInput={(e) => setName(e.currentTarget.value)}
+              />
+            </div>
+
+            <div class="space-y-1">
+              <label class="block text-xs font-medium text-[var(--text-secondary)]">
+                Slug
+              </label>
+              <input
+                type="text"
+                class="art-input w-full font-mono text-xs"
+                value={slug()}
+                onInput={(e) => setSlug(e.currentTarget.value)}
+              />
+            </div>
+
+            <div class="flex items-center gap-2">
+              <For each={[...FOLDER_COLORS]}>
+                {(hex) => (
+                  <button
+                    type="button"
+                    class={[
+                      "w-6 h-6 rounded-full cursor-pointer border-2",
+                      color() === hex
+                        ? "border-[var(--text)]"
+                        : "border-transparent",
+                    ]}
+                    style={{ background: hex }}
+                    onClick={() => setColor(hex)}
+                  />
+                )}
+              </For>
+            </div>
+
+            <button
+              type="submit"
+              class="art-btn art-btn-sm art-btn-primary"
+              disabled={savingGeneral()}
+            >
+              {savingGeneral() ? "Saving…" : "Save changes"}
+            </button>
+          </form>
+
+          <div class="border-t border-[var(--border)] pt-3">
+            <button
+              type="button"
+              class="art-btn art-btn-sm text-[var(--danger)] border-[var(--danger)]/40"
+              disabled={deleting()}
+              onClick={() => void handleDeleteTeam()}
+            >
+              <TrashIcon class="w-3.5 h-3.5" />
+              <span>{deleting() ? "Deleting…" : "Delete team workspace"}</span>
+            </button>
+          </div>
+        </div>
+      </Show>
+    </div>
+  );
+}
+
+export function TeamSettingsDialog(props: TeamSettingsDialogProps) {
+  return (
+    <Dialog open={props.open} onOpenChange={props.onOpenChange}>
+      <DialogBackdrop class="art-dialog-backdrop" />
+      <DialogContent class="art-dialog-content max-w-lg">
+        <div class="flex items-start justify-between gap-3 mb-3">
+          <div>
+            <DialogTitle class="text-base font-semibold text-[var(--text)]">
+              {props.team?.name ?? "Team"} settings
+            </DialogTitle>
+            <DialogDescription class="text-xs text-[var(--text-secondary)] mt-0.5">
+              Manage workspace members, invite links, and settings.
+            </DialogDescription>
+          </div>
+          <DialogClose class="art-icon-btn" aria-label="Close">
+            <CloseIcon class="w-4 h-4" />
+          </DialogClose>
+        </div>
+
+        <Show when={props.open && props.team}>
+          {(team) => (
+            <TeamSettingsBody
+              team={team()}
+              currentUser={props.currentUser}
+              onClose={() => props.onOpenChange(false)}
+              onUpdated={props.onUpdated}
+              onDeleted={props.onDeleted}
+              onLeft={props.onLeft}
+            />
+          )}
+        </Show>
+      </DialogContent>
+    </Dialog>
+  );
+}

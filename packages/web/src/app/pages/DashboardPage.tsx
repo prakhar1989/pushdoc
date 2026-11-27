@@ -37,6 +37,7 @@ import type {
   ArtifactVisibility,
   EditSource,
   FolderSummary,
+  TeamSummary,
   UserSummary,
   VersionConflictResponse,
 } from "@artifacts/shared";
@@ -52,6 +53,7 @@ import {
   type SelectedCommentAnchor,
 } from "../components/CommentsPanel.js";
 import { ConflictBanner } from "../components/ConflictBanner.js";
+import { CreateTeamDialog } from "../components/CreateTeamDialog.js";
 import { FolderDialog } from "../components/FolderDialog.js";
 import { HistoryPanel } from "../components/HistoryPanel.js";
 import {
@@ -81,19 +83,23 @@ import {
   MoreHorizontalIcon,
   PlusIcon,
   SearchIcon,
+  SettingsIcon,
   SunIcon,
   TerminalIcon,
   TrashIcon,
   UploadIcon,
+  UsersIcon,
 } from "../components/Icons.js";
 import {
   DesktopOutlineRail,
   MobileOutlineSheet,
   OutlinePopover,
 } from "../components/MarkdownOutline.js";
+import { MoveToTeamDialog } from "../components/MoveToTeamDialog.js";
 import type { NotionMarkdownEditorHandle } from "../components/NotionMarkdownEditor.js";
 import { RevisionBanner } from "../components/RevisionBanner.js";
 import { SashayFrame } from "../components/Sashay.js";
+import { TeamSettingsDialog } from "../components/TeamSettingsDialog.js";
 import { TokensDialog } from "../components/TokensDialog.js";
 import {
   api,
@@ -180,7 +186,7 @@ function writeStoredLayout(code: string): void {
 
 function readInitialQuery() {
   if (typeof window === "undefined") {
-    return { folder: "", doc: "", layout: "" };
+    return { folder: "", doc: "", layout: "", team: "" };
   }
   const params = new URLSearchParams(window.location.search);
   const pathDoc = matchArtifactRoute(window.location.pathname);
@@ -188,6 +194,7 @@ function readInitialQuery() {
     folder: params.get("folder") ?? "",
     doc: pathDoc ?? params.get("doc") ?? "",
     layout: params.get("layout") ?? readStoredLayout(),
+    team: params.get("team") ?? "",
   };
 }
 
@@ -283,6 +290,31 @@ export function DashboardPage(props: DashboardPageProps) {
   const [folderDialogOpen, setFolderDialogOpen] = createSignal(false);
   const [folderDialogParentId, setFolderDialogParentId] = createSignal<string | null>(null);
   const [tokensOpen, setTokensOpen] = createSignal(false);
+
+  // Team workspaces & dialogs
+  const [teams, setTeams] = createSignal<TeamSummary[]>([]);
+  const [activeTeamSlug, setActiveTeamSlug] = createSignal<string | null>(
+    initialQuery.team || null
+  );
+  const activeTeam = createMemo<TeamSummary | null>(() => {
+    const slug = activeTeamSlug();
+    if (!slug) return null;
+    return (
+      teams().find((t) => t.slug === slug || t.id === slug) ?? null
+    );
+  });
+  const editableTeams = createMemo(() =>
+    teams().filter((t) => t.role === "admin" || t.role === "editor")
+  );
+  const canEditWorkspace = createMemo(() => {
+    const t = activeTeam();
+    return !t || t.role === "admin" || t.role === "editor";
+  });
+  const [workspaceMenuOpen, setWorkspaceMenuOpen] = createSignal(false);
+  const [createTeamOpen, setCreateTeamOpen] = createSignal(false);
+  const [teamSettingsOpen, setTeamSettingsOpen] = createSignal(false);
+  const [moveToTeamArtifact, setMoveToTeamArtifact] =
+    createSignal<ArtifactSummary | null>(null);
 
   // Drawer, revision history, comments, and 409 conflict state
   const [drawerOpen, setDrawerOpen] = createSignal(false);
@@ -392,8 +424,12 @@ export function DashboardPage(props: DashboardPageProps) {
   let searchRequestSeq = 0;
 
   createEffect(
-    () => ({ q: search().trim(), list: artifacts() }),
-    ({ q }) => {
+    () => ({
+      q: search().trim(),
+      team: activeTeamSlug(),
+      list: artifacts(),
+    }),
+    ({ q, team }) => {
       if (!q) {
         searchRequestSeq += 1;
         setSearchResults(null);
@@ -405,7 +441,7 @@ export function DashboardPage(props: DashboardPageProps) {
       setSearching(true);
       const timer = setTimeout(() => {
         void api
-          .listArtifacts({ q })
+          .listArtifacts({ q, ...(team ? { team } : {}) })
           .then((res) => {
             if (seq !== searchRequestSeq) return;
             setSearchResults({ query: q, items: res.artifacts });
@@ -557,13 +593,30 @@ export function DashboardPage(props: DashboardPageProps) {
     },
   ]);
 
-  async function loadWorkspace() {
+  async function loadWorkspace(
+    teamOverride?: string | null,
+    options?: { skipTeams?: boolean }
+  ) {
     setLoading(true);
     try {
-      const [artList, folderRes] = await Promise.all([
-        loadArtifactList(),
-        api.listFolders(),
+      const targetTeam =
+        teamOverride !== undefined ? teamOverride : activeTeamSlug();
+      const [artList, folderRes, teamsRes] = await Promise.all([
+        targetTeam
+          ? api
+              .listArtifacts({ team: targetTeam })
+              .then((r) => r.artifacts)
+          : loadArtifactList(),
+        api.listFolders(targetTeam ?? undefined),
+        options?.skipTeams
+          ? Promise.resolve(null)
+          : api.listTeams().catch(() => ({ teams: [] })),
       ]);
+
+      if (teamsRes) {
+        setTeams(teamsRes.teams);
+      }
+
       props.onOwnedIds?.(artList.map((a) => a.id));
       setArtifacts(artList);
       setFolders(folderRes.folders);
@@ -574,7 +627,7 @@ export function DashboardPage(props: DashboardPageProps) {
       }
       setExpandedProjects(exp);
 
-      if (initialQuery.folder) {
+      if (!teamOverride && initialQuery.folder) {
         const match = folderRes.folders.find(
           (f) => f.path.toLowerCase() === initialQuery.folder.toLowerCase()
         );
@@ -599,6 +652,23 @@ export function DashboardPage(props: DashboardPageProps) {
     } finally {
       setLoading(false);
     }
+  }
+
+  function switchWorkspace(nextTeamSlug: string | null) {
+    setWorkspaceMenuOpen(false);
+    setActiveTeamSlug(nextTeamSlug);
+    setSearch("");
+    setSearchResults(null);
+    setSelection({ kind: "all" });
+    setDraftDoc(null);
+    setSelectedId(null);
+    setSelectedDetail(null);
+    setDocUrlSynced(false);
+    navigate(buildWorkspaceUrl({ teamSlug: nextTeamSlug }), {
+      replace: true,
+      scrollToTop: false,
+    });
+    void loadWorkspace(nextTeamSlug, { skipTeams: true });
   }
 
   onSettled(() => {
@@ -1310,7 +1380,7 @@ export function DashboardPage(props: DashboardPageProps) {
     setConflict(null);
     setConflictLocalDraft(null);
     setDraftDoc({
-      visibility: "public",
+      visibility: activeTeam() ? "team" : "public",
       folderId: f?.id ?? null,
       folderPath: f?.path ?? null,
     });
@@ -1329,6 +1399,7 @@ export function DashboardPage(props: DashboardPageProps) {
       title: payload.title,
       type: "markdown",
       visibility: draft.visibility,
+      teamId: activeTeam()?.id ?? null,
       folderId: draft.folderId,
       content: payload.content,
     });
@@ -1670,11 +1741,10 @@ export function DashboardPage(props: DashboardPageProps) {
     }
   }
 
-  async function handleToggleVisibility(
+  async function handleSetVisibility(
     item: ArtifactSummary,
-    nextPublic: boolean
+    nextVis: ArtifactVisibility
   ) {
-    const nextVis = nextPublic ? "public" : "private";
     try {
       const updated = await api.updateArtifact(item.id, { visibility: nextVis });
       invalidateArtifact(item.id);
@@ -1687,11 +1757,20 @@ export function DashboardPage(props: DashboardPageProps) {
       notify(
         nextVis === "public"
           ? "Artifact is now unlisted (shareable)"
-          : "Artifact set to private"
+          : nextVis === "team"
+            ? "Artifact is visible to team members"
+            : "Artifact set to private"
       );
     } catch {
       notify("Failed to update visibility");
     }
+  }
+
+  async function handleToggleVisibility(
+    item: ArtifactSummary,
+    nextPublic: boolean
+  ) {
+    await handleSetVisibility(item, nextPublic ? "public" : "private");
   }
 
   async function handleMoveArtifact(
@@ -1836,6 +1915,144 @@ export function DashboardPage(props: DashboardPageProps) {
   function renderFoldersTree() {
     return (
       <div class="flex-1 overflow-y-auto art-thin-scroll p-2.5 space-y-3.5">
+        {/* Workspace Switcher */}
+        <div class="space-y-1">
+          <Popover
+            open={workspaceMenuOpen()}
+            onOpenChange={setWorkspaceMenuOpen}
+          >
+            <PopoverTrigger
+              class="w-full px-2.5 py-2 md:py-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--surface-hover)] flex items-center justify-between gap-2 text-left cursor-pointer shadow-[var(--shadow-sm)] transition-colors"
+              aria-label="Switch workspace"
+            >
+              <span class="min-w-0 flex items-center gap-2">
+                <span
+                  class="w-5 h-5 rounded-md flex items-center justify-center text-white text-[10px] font-semibold shrink-0"
+                  style={{
+                    background: activeTeam()?.color || "var(--accent)",
+                  }}
+                >
+                  <Show
+                    when={activeTeam()}
+                    fallback={
+                      (props.user.name || props.user.email)[0]?.toUpperCase() ||
+                      "P"
+                    }
+                  >
+                    <UsersIcon class="w-3 h-3" />
+                  </Show>
+                </span>
+                <span class="min-w-0">
+                  <span class="block text-xs font-semibold text-[var(--text)] truncate leading-tight">
+                    {activeTeam()?.name ?? "Personal"}
+                  </span>
+                  <span class="block text-[10px] text-[var(--text-muted)] capitalize leading-tight">
+                    {activeTeam() ? `${activeTeam()!.role} · team` : "Personal workspace"}
+                  </span>
+                </span>
+              </span>
+              <ChevronDownIcon class="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
+            </PopoverTrigger>
+
+            <PopoverContent
+              class="art-popover-content w-60 p-1.5"
+              side="bottom"
+              align="start"
+              sideOffset={6}
+            >
+              <div class="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                Workspaces
+              </div>
+
+              <button
+                type="button"
+                class={[
+                  "w-full px-2 py-1.5 rounded-md flex items-center justify-between gap-2 text-xs border-0 cursor-pointer text-left",
+                  !activeTeam()
+                    ? "bg-[var(--accent-soft)] text-[var(--text)] font-medium"
+                    : "bg-transparent text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)]",
+                ]}
+                onClick={() => switchWorkspace(null)}
+              >
+                <span class="flex items-center gap-2 truncate">
+                  <span class="w-4 h-4 rounded bg-[var(--accent)] text-white text-[9px] font-semibold flex items-center justify-center shrink-0">
+                    {(props.user.name || props.user.email)[0]?.toUpperCase() ||
+                      "P"}
+                  </span>
+                  <span class="truncate">Personal</span>
+                </span>
+                <Show when={!activeTeam()}>
+                  <CheckIcon class="w-3.5 h-3.5 text-[var(--accent)] shrink-0" />
+                </Show>
+              </button>
+
+              <For each={teams()}>
+                {(team) => {
+                  const isCurrent = () => activeTeam()?.id === team.id;
+                  return (
+                    <button
+                      type="button"
+                      class={[
+                        "w-full px-2 py-1.5 rounded-md flex items-center justify-between gap-2 text-xs border-0 cursor-pointer text-left mt-0.5",
+                        isCurrent()
+                          ? "bg-[var(--accent-soft)] text-[var(--text)] font-medium"
+                          : "bg-transparent text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)]",
+                      ]}
+                      onClick={() => switchWorkspace(team.slug)}
+                    >
+                      <span class="flex items-center gap-2 min-w-0">
+                        <span
+                          class="w-4 h-4 rounded text-white flex items-center justify-center shrink-0"
+                          style={{ background: team.color || "var(--accent)" }}
+                        >
+                          <UsersIcon class="w-2.5 h-2.5" />
+                        </span>
+                        <span class="truncate">{team.name}</span>
+                      </span>
+                      <span class="flex items-center gap-1 shrink-0">
+                        <span class="text-[10px] font-mono text-[var(--text-muted)] capitalize">
+                          {team.role}
+                        </span>
+                        <Show when={isCurrent()}>
+                          <CheckIcon class="w-3.5 h-3.5 text-[var(--accent)]" />
+                        </Show>
+                      </span>
+                    </button>
+                  );
+                }}
+              </For>
+
+              <div class="my-1.5 border-t border-[var(--border)]" />
+
+              <Show when={activeTeam()}>
+                <button
+                  type="button"
+                  class="w-full px-2 py-1.5 rounded-md flex items-center gap-2 text-xs text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text)] bg-transparent border-0 cursor-pointer text-left"
+                  onClick={() => {
+                    setWorkspaceMenuOpen(false);
+                    setTeamSettingsOpen(true);
+                  }}
+                >
+                  <SettingsIcon class="w-3.5 h-3.5" />
+                  <span>Team settings &amp; invites</span>
+                </button>
+              </Show>
+
+              <button
+                type="button"
+                class="w-full px-2 py-1.5 rounded-md flex items-center gap-2 text-xs text-[var(--accent)] hover:bg-[var(--bg-subtle)] bg-transparent border-0 cursor-pointer text-left font-medium"
+                onClick={() => {
+                  setWorkspaceMenuOpen(false);
+                  setCreateTeamOpen(true);
+                }}
+              >
+                <PlusIcon class="w-3.5 h-3.5" />
+                <span>Create team workspace</span>
+              </button>
+            </PopoverContent>
+          </Popover>
+        </div>
+
         {/* Smart Views */}
         <div class="space-y-0.5">
           <div class="px-2 pb-1 text-[10.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
@@ -1926,13 +2143,15 @@ export function DashboardPage(props: DashboardPageProps) {
             <span class="text-[10.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
               Projects
             </span>
-            <button
-              type="button"
-              class="text-xs md:text-[11px] font-medium text-[var(--accent)] hover:underline bg-transparent border-0 p-0 cursor-pointer"
-              onClick={() => openNewFolderModal(null)}
-            >
-              + New
-            </button>
+            <Show when={canEditWorkspace()}>
+              <button
+                type="button"
+                class="text-xs md:text-[11px] font-medium text-[var(--accent)] hover:underline bg-transparent border-0 p-0 cursor-pointer"
+                onClick={() => openNewFolderModal(null)}
+              >
+                + New
+              </button>
+            </Show>
           </div>
 
           <Show
@@ -2392,6 +2611,8 @@ export function DashboardPage(props: DashboardPageProps) {
                                 {
                                   "text-[var(--success)]":
                                     item.visibility === "public",
+                                  "text-[var(--accent)]":
+                                    item.visibility === "team",
                                   "text-[var(--text-muted)]":
                                     item.visibility === "private",
                                 },
@@ -2399,16 +2620,22 @@ export function DashboardPage(props: DashboardPageProps) {
                               title={
                                 item.visibility === "public"
                                   ? "Unlisted (shareable link)"
-                                  : "Private (only you)"
+                                  : item.visibility === "team"
+                                    ? "Team (members only)"
+                                    : "Private (only you)"
                               }
                               aria-label={
                                 item.visibility === "public"
                                   ? "Unlisted"
-                                  : "Private"
+                                  : item.visibility === "team"
+                                    ? "Team"
+                                    : "Private"
                               }
                             >
                               {item.visibility === "public" ? (
                                 <GlobeIcon class="w-3 h-3" />
+                              ) : item.visibility === "team" ? (
+                                <UsersIcon class="w-3 h-3" />
                               ) : (
                                 <LockIcon class="w-3 h-3" />
                               )}
@@ -2790,26 +3017,63 @@ export function DashboardPage(props: DashboardPageProps) {
                 <span class="text-[10.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
                   Visibility
                 </span>
-                <label class="inline-flex items-center gap-1.5 text-xs text-[var(--text-secondary)] cursor-pointer select-none">
-                  <span>
-                    {item().visibility === "public" ? "Unlisted" : "Private"}
-                  </span>
-                  <Switch
-                    class="art-switch"
-                    checked={item().visibility === "public"}
-                    aria-label={`Toggle public link for ${item().title}`}
-                    onCheckedChange={(checked) =>
-                      void handleToggleVisibility(item(), checked)
+                <Show
+                  when={item().teamId}
+                  fallback={
+                    <label class="inline-flex items-center gap-1.5 text-xs text-[var(--text-secondary)] cursor-pointer select-none">
+                      <span>
+                        {item().visibility === "public" ? "Unlisted" : "Private"}
+                      </span>
+                      <Switch
+                        class="art-switch"
+                        checked={item().visibility === "public"}
+                        aria-label={`Toggle public link for ${item().title}`}
+                        onCheckedChange={(checked) =>
+                          void handleToggleVisibility(item(), checked)
+                        }
+                      >
+                        <SwitchThumb class="art-switch-thumb" />
+                      </Switch>
+                    </label>
+                  }
+                >
+                  <select
+                    class="art-input h-7 px-2 text-xs w-auto"
+                    aria-label="Team artifact visibility"
+                    disabled={item().canEdit === false}
+                    value={item().visibility}
+                    onChange={(e) =>
+                      void handleSetVisibility(
+                        item(),
+                        e.currentTarget.value as ArtifactVisibility
+                      )
                     }
                   >
-                    <SwitchThumb class="art-switch-thumb" />
-                  </Switch>
-                </label>
+                    <option value="team">Team</option>
+                    <option value="public">Public link</option>
+                    <option value="private">Private draft</option>
+                  </select>
+                </Show>
               </div>
 
               <div class="font-mono text-[11px] text-[var(--text-secondary)] truncate">
                 {item().url}
               </div>
+
+              <Show when={!item().teamId && editableTeams().length > 0}>
+                <button
+                  type="button"
+                  class="art-btn art-btn-sm w-full justify-center text-xs"
+                  onClick={() => {
+                    setDesktopShareOpen(false);
+                    setMobileShareOpen(false);
+                    setMoveToTeamArtifact(item());
+                  }}
+                >
+                  <UsersIcon class="w-3.5 h-3.5" />
+                  <span>Move to team workspace…</span>
+                </button>
+              </Show>
 
               <div
                 class={[
@@ -2844,22 +3108,26 @@ export function DashboardPage(props: DashboardPageProps) {
                       <span>Open</span>
                     </a>
                   </Show>
-                  <button
-                    type="button"
-                    class="art-btn art-btn-sm h-8 md:h-7 px-2.5 md:px-2.5 text-xs md:text-[11px]"
-                    onClick={() => void handleOpenEdit(item())}
-                  >
-                    <EditIcon class="w-3 h-3" />
-                    <span>Edit</span>
-                  </button>
-                  <button
-                    type="button"
-                    class="art-btn art-btn-danger art-btn-sm h-8 md:h-7 px-2.5 md:px-2.5 text-xs md:text-[11px]"
-                    onClick={() => void handleDeleteArtifact(item())}
-                  >
-                    <TrashIcon class="w-3 h-3" />
-                    <span>Delete</span>
-                  </button>
+                  <Show when={item().canEdit !== false}>
+                    <button
+                      type="button"
+                      class="art-btn art-btn-sm h-8 md:h-7 px-2.5 md:px-2.5 text-xs md:text-[11px]"
+                      onClick={() => void handleOpenEdit(item())}
+                    >
+                      <EditIcon class="w-3 h-3" />
+                      <span>Edit</span>
+                    </button>
+                  </Show>
+                  <Show when={item().canAdmin !== false}>
+                    <button
+                      type="button"
+                      class="art-btn art-btn-danger art-btn-sm h-8 md:h-7 px-2.5 md:px-2.5 text-xs md:text-[11px]"
+                      onClick={() => void handleDeleteArtifact(item())}
+                    >
+                      <TrashIcon class="w-3 h-3" />
+                      <span>Delete</span>
+                    </button>
+                  </Show>
                 </div>
               </div>
             </div>
@@ -4137,6 +4405,7 @@ export function DashboardPage(props: DashboardPageProps) {
         editing={editing()}
         folders={folders()}
         defaultFolderId={selectedFolder()?.id ?? null}
+        teamId={activeTeam()?.id ?? null}
         onOpenChange={(open) => setFormOpen(open)}
         onOpenVisualEditor={() => void startNewDraftDoc()}
         onSaved={(saved) => {
@@ -4184,6 +4453,7 @@ export function DashboardPage(props: DashboardPageProps) {
         open={folderDialogOpen()}
         folders={folders()}
         defaultParentId={folderDialogParentId()}
+        teamId={activeTeam()?.id ?? null}
         onOpenChange={(open) => setFolderDialogOpen(open)}
         onCreated={(created) => {
           setFolders((prev) => [...prev, created]);
@@ -4202,6 +4472,61 @@ export function DashboardPage(props: DashboardPageProps) {
       <TokensDialog
         open={tokensOpen()}
         onOpenChange={(open) => setTokensOpen(open)}
+      />
+
+      <CreateTeamDialog
+        open={createTeamOpen()}
+        onOpenChange={setCreateTeamOpen}
+        onCreated={(created) => {
+          setTeams((prev) => [...prev, created]);
+          switchWorkspace(created.slug);
+        }}
+      />
+
+      <TeamSettingsDialog
+        open={teamSettingsOpen()}
+        team={activeTeam()}
+        currentUser={props.user}
+        onOpenChange={setTeamSettingsOpen}
+        onUpdated={(updated) => {
+          setTeams((prev) =>
+            prev.map((t) => (t.id === updated.id ? updated : t))
+          );
+          if (activeTeamSlug() !== updated.slug) {
+            setActiveTeamSlug(updated.slug);
+            navigate(buildWorkspaceUrl({ teamSlug: updated.slug }), {
+              replace: true,
+              scrollToTop: false,
+            });
+          }
+        }}
+        onDeleted={(teamId) => {
+          setTeams((prev) => prev.filter((t) => t.id !== teamId));
+          switchWorkspace(null);
+        }}
+        onLeft={(teamId) => {
+          setTeams((prev) => prev.filter((t) => t.id !== teamId));
+          switchWorkspace(null);
+        }}
+      />
+
+      <MoveToTeamDialog
+        open={moveToTeamArtifact() !== null}
+        artifact={moveToTeamArtifact()}
+        editableTeams={editableTeams()}
+        onOpenChange={(open) => {
+          if (!open) setMoveToTeamArtifact(null);
+        }}
+        onMoved={(moved, targetTeam) => {
+          invalidateArtifact(moved.id);
+          removeListItem(moved.id);
+          setArtifacts((prev) => prev.filter((a) => a.id !== moved.id));
+          if (selectedId() === moved.id) {
+            setSelectedId(null);
+            setSelectedDetail(null);
+          }
+          switchWorkspace(targetTeam.slug);
+        }}
       />
     </div>
   );

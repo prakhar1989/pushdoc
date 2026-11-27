@@ -31,6 +31,7 @@ export interface ArtifactFormDialogProps {
   editing?: ArtifactDetail | null;
   folders?: FolderSummary[];
   defaultFolderId?: string | null;
+  teamId?: string | null;
   onOpenChange: (open: boolean) => void;
   onSaved: (artifact: ArtifactSummary) => void;
   onOpenVisualEditor?: () => void;
@@ -74,16 +75,18 @@ function ArtifactFormBody(props: {
   editing?: ArtifactDetail | null;
   folders?: FolderSummary[];
   defaultFolderId?: string | null;
+  teamId?: string | null;
   onCancel: () => void;
   onSaved: (artifact: ArtifactSummary) => void;
   onOpenVisualEditor?: () => void;
 }) {
+  const isTeamContext = () => Boolean(props.editing?.teamId ?? props.teamId);
   const [title, setTitle] = createSignal(() => props.editing?.title ?? "");
   const [type, setType] = createSignal<ArtifactType>(
     () => props.editing?.type ?? "markdown"
   );
   const [visibility, setVisibility] = createSignal<ArtifactVisibility>(
-    () => props.editing?.visibility ?? "public"
+    () => props.editing?.visibility ?? (isTeamContext() ? "team" : "public")
   );
   const [folderId, setFolderId] = createSignal<string>(() =>
     props.editing ? (props.editing.folderId ?? "") : (props.defaultFolderId ?? "")
@@ -158,6 +161,7 @@ function ArtifactFormBody(props: {
             title: cleanTitle,
             type: type(),
             visibility: visibility(),
+            teamId: props.teamId ?? null,
             folderId: nextFolderId,
             content: rawContent,
             ...(cleanMessage ? { message: cleanMessage } : {}),
@@ -246,12 +250,19 @@ function ArtifactFormBody(props: {
             class="art-segmented w-full"
             value={visibility()}
             onValueChange={(val) => {
-              if (val === "public" || val === "private") setVisibility(val);
+              if (val === "public" || val === "team" || val === "private") {
+                setVisibility(val);
+              }
             }}
           >
             <SegmentedControlIndicator class="art-segmented-indicator" />
+            <Show when={isTeamContext()}>
+              <SegmentedControlItem value="team" class="art-segmented-item flex-1">
+                Team
+              </SegmentedControlItem>
+            </Show>
             <SegmentedControlItem value="public" class="art-segmented-item flex-1">
-              Unlisted link
+              {isTeamContext() ? "Public" : "Unlisted link"}
             </SegmentedControlItem>
             <SegmentedControlItem value="private" class="art-segmented-item flex-1">
               Private
@@ -436,6 +447,7 @@ export function ArtifactFormDialog(props: ArtifactFormDialogProps) {
             editing={props.editing}
             folders={props.folders}
             defaultFolderId={props.defaultFolderId}
+            teamId={props.teamId}
             onCancel={() => props.onOpenChange(false)}
             onSaved={(saved) => {
               props.onSaved(saved);

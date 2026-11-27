@@ -20,6 +20,7 @@ export interface FolderDialogProps {
   open: boolean;
   folders: FolderSummary[];
   defaultParentId?: string | null;
+  teamId?: string | null;
   onOpenChange: (open: boolean) => void;
   onCreated: (folder: FolderSummary) => void;
 }
@@ -27,6 +28,7 @@ export interface FolderDialogProps {
 function FolderDialogBody(props: {
   folders: FolderSummary[];
   defaultParentId?: string | null;
+  teamId?: string | null;
   onCancel: () => void;
   onCreated: (folder: FolderSummary) => void;
 }) {
@@ -71,6 +73,7 @@ function FolderDialogBody(props: {
       const created = await api.createFolder({
         name: trimmed,
         parentId: parentId() || null,
+        teamId: props.teamId ?? null,
         color: parentId() ? null : color(),
       });
       notify(
@@ -223,6 +226,7 @@ export function FolderDialog(props: FolderDialogProps) {
           <FolderDialogBody
             folders={props.folders}
             defaultParentId={props.defaultParentId}
+            teamId={props.teamId}
             onCancel={() => props.onOpenChange(false)}
             onCreated={(created) => {
               props.onCreated(created);

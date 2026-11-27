@@ -8,12 +8,21 @@ import type {
   CreateArtifactInput,
   CreateCommentInput,
   CreateFolderInput,
+  CreateTeamInput,
+  CreateTeamInviteInput,
   EditSource,
   FolderSummary,
+  MoveArtifactToTeamInput,
   RestoreRevisionInput,
+  TeamInvitePreview,
+  TeamInviteSummary,
+  TeamMemberSummary,
+  TeamRole,
+  TeamSummary,
   UpdateArtifactInput,
   UpdateCommentInput,
   UpdateFolderInput,
+  UpdateTeamInput,
   UserSummary,
   VersionConflictResponse,
 } from "@artifacts/shared";
@@ -162,6 +171,7 @@ export const api = {
     visibility?: string;
     folderId?: string;
     folder?: string;
+    team?: string;
     unfiled?: boolean;
   }) {
     const search = new URLSearchParams();
@@ -170,6 +180,7 @@ export const api = {
     if (params?.visibility && params.visibility !== "all") {
       search.set("visibility", params.visibility);
     }
+    if (params?.team) search.set("team", params.team);
     if (params?.unfiled) {
       search.set("unfiled", "1");
     } else if (params?.folderId) {
@@ -183,9 +194,10 @@ export const api = {
     );
   },
 
-  listFolders() {
+  listFolders(team?: string) {
+    const qs = team ? `?team=${encodeURIComponent(team)}` : "";
     return apiFetch<{ folders: FolderSummary[]; unfiledCount: number }>(
-      "/api/folders"
+      `/api/folders${qs}`
     );
   },
 
@@ -319,6 +331,100 @@ export const api = {
     );
   },
 
+
+  moveArtifactToTeam(id: string, input: MoveArtifactToTeamInput) {
+    return apiFetch<ArtifactSummary>(
+      `/api/artifacts/${encodeURIComponent(id)}/move-to-team`,
+      {
+        method: "POST",
+        body: JSON.stringify(input),
+      }
+    );
+  },
+
+  listTeams() {
+    return apiFetch<{ teams: TeamSummary[] }>("/api/teams");
+  },
+
+  createTeam(input: CreateTeamInput) {
+    return apiFetch<TeamSummary>("/api/teams", {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+  },
+
+  updateTeam(team: string, input: UpdateTeamInput) {
+    return apiFetch<TeamSummary>(`/api/teams/${encodeURIComponent(team)}`, {
+      method: "PATCH",
+      body: JSON.stringify(input),
+    });
+  },
+
+  deleteTeam(team: string) {
+    return apiFetch<{ ok: true; id: string }>(
+      `/api/teams/${encodeURIComponent(team)}`,
+      { method: "DELETE" }
+    );
+  },
+
+  listTeamMembers(team: string) {
+    return apiFetch<{ members: TeamMemberSummary[] }>(
+      `/api/teams/${encodeURIComponent(team)}/members`
+    );
+  },
+
+  updateTeamMember(team: string, userId: string, role: TeamRole) {
+    return apiFetch<TeamMemberSummary>(
+      `/api/teams/${encodeURIComponent(team)}/members/${encodeURIComponent(userId)}`,
+      {
+        method: "PATCH",
+        body: JSON.stringify({ role }),
+      }
+    );
+  },
+
+  removeTeamMember(team: string, userId: string) {
+    return apiFetch<{ ok: true; userId: string }>(
+      `/api/teams/${encodeURIComponent(team)}/members/${encodeURIComponent(userId)}`,
+      { method: "DELETE" }
+    );
+  },
+
+  listTeamInvites(team: string) {
+    return apiFetch<{ invites: TeamInviteSummary[] }>(
+      `/api/teams/${encodeURIComponent(team)}/invites`
+    );
+  },
+
+  createTeamInvite(team: string, input: CreateTeamInviteInput) {
+    return apiFetch<TeamInviteSummary & { code: string; inviteUrl: string }>(
+      `/api/teams/${encodeURIComponent(team)}/invites`,
+      {
+        method: "POST",
+        body: JSON.stringify(input),
+      }
+    );
+  },
+
+  revokeTeamInvite(team: string, inviteId: string) {
+    return apiFetch<{ ok: true; id: string }>(
+      `/api/teams/${encodeURIComponent(team)}/invites/${encodeURIComponent(inviteId)}`,
+      { method: "DELETE" }
+    );
+  },
+
+  previewInvite(code: string) {
+    return apiFetch<TeamInvitePreview>(
+      `/api/invites/${encodeURIComponent(code)}`
+    );
+  },
+
+  acceptInvite(code: string) {
+    return apiFetch<{ team: TeamSummary; alreadyMember: boolean }>(
+      `/api/invites/${encodeURIComponent(code)}/accept`,
+      { method: "POST" }
+    );
+  },
 
   listTokens() {
     return apiFetch<{ tokens: ApiTokenSummary[] }>("/api/tokens");
