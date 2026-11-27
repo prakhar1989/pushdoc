@@ -140,7 +140,10 @@ export type ArtifactVisibility = z.infer<typeof ArtifactVisibilitySchema>;
 export const TeamRoleSchema = z.enum(["admin", "editor", "viewer"]);
 export type TeamRole = z.infer<typeof TeamRoleSchema>;
 
-export const EditSourceSchema = z.enum(["web", "cli", "mcp"]);
+export const TeamBotRoleSchema = z.enum(["editor", "viewer"]);
+export type TeamBotRole = z.infer<typeof TeamBotRoleSchema>;
+
+export const EditSourceSchema = z.enum(["web", "cli", "mcp", "ci"]);
 export type EditSource = z.infer<typeof EditSourceSchema>;
 
 export const CommentStatusSchema = z.enum(["open", "resolved"]);
@@ -187,6 +190,12 @@ export const CreateTeamInviteSchema = z.object({
   expiresInDays: z.number().int().min(1).max(365).nullable().optional(),
 });
 export type CreateTeamInviteInput = z.infer<typeof CreateTeamInviteSchema>;
+
+export const CreateTeamTokenSchema = z.object({
+  name: z.string().trim().min(1, "Token name is required").max(80),
+  role: TeamBotRoleSchema.default("editor"),
+});
+export type CreateTeamTokenInput = z.infer<typeof CreateTeamTokenSchema>;
 
 export const MoveArtifactToTeamSchema = z.object({
   teamId: z.string().trim().min(1, "Target team is required"),
@@ -369,6 +378,17 @@ export interface TeamInvitePreview {
   revoked: boolean;
   exhausted: boolean;
   alreadyMember?: boolean;
+}
+
+export interface TeamTokenSummary {
+  id: string;
+  teamId: string;
+  name: string;
+  tokenPrefix: string;
+  role: TeamBotRole;
+  createdBy: string;
+  lastUsedAt: number | null;
+  createdAt: number;
 }
 
 export interface ArtifactSummary {

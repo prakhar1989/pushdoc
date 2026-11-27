@@ -43,6 +43,7 @@ const MIGRATION_FILES = [
   "0004_fts_search.sql",
   "0005_versioning_and_comments.sql",
   "0006_teams.sql",
+  "0007_team_bot_tokens.sql",
 ] as const;
 
 function toSqlParam(v: unknown): SQLInputValue {
@@ -490,7 +491,7 @@ describe("D1 migration 0005 schema constraints", () => {
       sqlite
         .prepare(
           `INSERT INTO artifact_revisions (id, artifact_id, version, title, r2_key, size_bytes, author_id, source, message, created_at)
-           VALUES ('rev2_bad', 'art1', 2, 'Doc', 'user_1/art1/v2.md', 10, 'user_1', 'ci', NULL, ?)`
+           VALUES ('rev2_bad', 'art1', 2, 'Doc', 'user_1/art1/v2.md', 10, 'user_1', 'unknown', NULL, ?)`
         )
         .run(now)
     ).toThrow(/CHECK/i);
@@ -514,7 +515,7 @@ describe("D1 migration 0005 schema constraints", () => {
       sqlite
         .prepare(
           `INSERT INTO artifact_comments (id, artifact_id, parent_id, revision_version, author_id, source, body, status, created_at, updated_at)
-           VALUES ('c_bad_src', 'art1', NULL, 1, 'user_1', 'ci', 'Bad', 'open', ?, ?)`
+           VALUES ('c_bad_src', 'art1', NULL, 1, 'user_1', 'unknown', 'Bad', 'open', ?, ?)`
         )
         .run(now, now)
     ).toThrow(/CHECK/i);

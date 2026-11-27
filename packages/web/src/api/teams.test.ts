@@ -12,15 +12,18 @@ import type {
   TeamInviteSummary,
   TeamMemberSummary,
   TeamSummary,
+  TeamTokenSummary,
   UserSummary,
 } from "@artifacts/shared";
 import { canAccessArtifact } from "./access.js";
+import { authMiddleware } from "./auth.js";
 import type { AppEnv, Env } from "./env.js";
 import { artifactsRoutes } from "./routes/artifacts.js";
 import { foldersRoutes } from "./routes/folders.js";
 import { mcpRoutes } from "./routes/mcp.js";
 import { sandboxRoutes } from "./routes/sandbox.js";
 import { invitesRoutes, teamsRoutes } from "./routes/teams.js";
+import { tokensRoutes } from "./routes/tokens.js";
 
 const MIGRATIONS_DIR = fileURLToPath(
   new URL("../../migrations", import.meta.url)
@@ -32,6 +35,7 @@ const MIGRATION_FILES = [
   "0004_fts_search.sql",
   "0005_versioning_and_comments.sql",
   "0006_teams.sql",
+  "0007_team_bot_tokens.sql",
 ] as const;
 
 function toSqlParam(v: unknown): SQLInputValue {
@@ -220,6 +224,7 @@ interface TestHarness {
       user?: UserSummary | null;
       body?: unknown;
       authSource?: "session" | "token";
+      bearerToken?: string;
     }
   ) => Promise<Response>;
 }
@@ -266,6 +271,9 @@ function createHarness(): TestHarness {
 
   const app = new Hono<AppEnv>();
   app.use("/api/*", async (c, next) => {
+    if (c.req.header("Authorization")) {
+      return authMiddleware(c, next);
+    }
     const uid = c.req.header("X-Test-User");
     const src = c.req.header("X-Test-Auth-Source") as
       | "session"
@@ -273,15 +281,21 @@ function createHarness(): TestHarness {
       | undefined;
     c.set("user", uid ? (userMap.get(uid) ?? null) : null);
     c.set("authSource", uid ? (src ?? "session") : null);
+    c.set("teamTokenScope", null);
     return next();
   });
   app.use("/mcp", async (c, next) => {
+    if (c.req.header("Authorization")) {
+      return authMiddleware(c, next);
+    }
     const uid = c.req.header("X-Test-User");
     c.set("user", uid ? (userMap.get(uid) ?? null) : null);
     c.set("authSource", uid ? "token" : null);
+    c.set("teamTokenScope", null);
     return next();
   });
   app.route("/mcp", mcpRoutes);
+  app.route("/api/tokens", tokensRoutes);
   app.route("/api/teams", teamsRoutes);
   app.route("/api/invites", invitesRoutes);
   app.route("/api/folders", foldersRoutes);
@@ -295,10 +309,13 @@ function createHarness(): TestHarness {
       user?: UserSummary | null;
       body?: unknown;
       authSource?: "session" | "token";
+      bearerToken?: string;
     } = {}
   ): Promise<Response> {
     const headers: Record<string, string> = {};
-    if (options.user) {
+    if (options.bearerToken) {
+      headers["Authorization"] = `Bearer ${options.bearerToken}`;
+    } else if (options.user) {
       headers["X-Test-User"] = options.user.id;
       headers["X-Test-Auth-Source"] = options.authSource ?? "session";
     }
@@ -575,41 +592,42 @@ describe("Teams Phase 1 — Team CRUD, Invites & Members", () => {
   });
 });
 
-describe("Teams Phase 1 — Folders, Artifacts, Comments, Sandbox & FTS5 Isolation", () => {
-  async function setupAcmeTeam(h: TestHarness) {
-    const teamRes = await h.req("/api/teams", {
+async function setupAcmeTeam(h: TestHarness) {
+  const teamRes = await h.req("/api/teams", {
+    method: "POST",
+    user: h.users.alice,
+    body: { name: "Acme Eng", slug: "acme" },
+  });
+  const team = (await teamRes.json()) as TeamSummary;
+
+  const invEditor = (await (
+    await h.req("/api/teams/acme/invites", {
       method: "POST",
       user: h.users.alice,
-      body: { name: "Acme Eng", slug: "acme" },
-    });
-    const team = (await teamRes.json()) as TeamSummary;
+      body: { role: "editor" },
+    })
+  ).json()) as { code: string };
+  await h.req(`/api/invites/${invEditor.code}/accept`, {
+    method: "POST",
+    user: h.users.bob,
+  });
 
-    const invEditor = (await (
-      await h.req("/api/teams/acme/invites", {
-        method: "POST",
-        user: h.users.alice,
-        body: { role: "editor" },
-      })
-    ).json()) as { code: string };
-    await h.req(`/api/invites/${invEditor.code}/accept`, {
+  const invViewer = (await (
+    await h.req("/api/teams/acme/invites", {
       method: "POST",
-      user: h.users.bob,
-    });
+      user: h.users.alice,
+      body: { role: "viewer" },
+    })
+  ).json()) as { code: string };
+  await h.req(`/api/invites/${invViewer.code}/accept`, {
+    method: "POST",
+    user: h.users.carol,
+  });
 
-    const invViewer = (await (
-      await h.req("/api/teams/acme/invites", {
-        method: "POST",
-        user: h.users.alice,
-        body: { role: "viewer" },
-      })
-    ).json()) as { code: string };
-    await h.req(`/api/invites/${invViewer.code}/accept`, {
-      method: "POST",
-      user: h.users.carol,
-    });
+  return team;
+}
 
-    return team;
-  }
+describe("Teams Phase 1 — Folders, Artifacts, Comments, Sandbox & FTS5 Isolation", () => {
 
   it("isolates team folders from personal folders and enforces viewer vs editor permissions", async () => {
     const h = createHarness();
@@ -916,5 +934,309 @@ describe("Teams Phase 1 — Folders, Artifacts, Comments, Sandbox & FTS5 Isolati
     expect(listFolders.isError).toBeFalsy();
     const folders = listFolders.structuredContent?.folders as FolderSummary[];
     expect(folders.map((f) => f.path)).toEqual(["mcp", "mcp/specs"]);
+  });
+});
+
+describe("Teams Phase 4 — Team-Scoped CI / Bot Tokens", () => {
+  it("supports admin CRUD for art_team_ tokens, editor CI publishing, viewer confinement, and strict single-team isolation", async () => {
+    const h = createHarness();
+    const team = await setupAcmeTeam(h);
+
+    // Create a second team (Beta) and a Personal doc for Alice to verify isolation
+    const betaRes = await h.req("/api/teams", {
+      method: "POST",
+      user: h.users.alice,
+      body: { name: "Beta Corp", slug: "beta" },
+    });
+    expect(betaRes.status).toBe(201);
+    const betaTeam = (await betaRes.json()) as TeamSummary;
+
+    const personalDocRes = await h.req("/api/artifacts", {
+      method: "POST",
+      user: h.users.alice,
+      body: {
+        title: "Alice Personal Secret",
+        type: "markdown",
+        visibility: "private",
+        content: "# Personal",
+      },
+    });
+    expect(personalDocRes.status).toBe(201);
+    const personalDoc = (await personalDocRes.json()) as ArtifactSummary;
+
+    const betaDocRes = await h.req("/api/artifacts", {
+      method: "POST",
+      user: h.users.alice,
+      body: {
+        title: "Beta Team Doc",
+        type: "markdown",
+        teamId: betaTeam.id,
+        visibility: "team",
+        content: "# Beta",
+      },
+    });
+    expect(betaDocRes.status).toBe(201);
+    const betaDoc = (await betaDocRes.json()) as ArtifactSummary;
+
+    // A private draft inside Acme (created by Alice) — bot tokens must NOT see it
+    const privateDraftRes = await h.req("/api/artifacts", {
+      method: "POST",
+      user: h.users.alice,
+      body: {
+        title: "Alice Private Team Draft",
+        type: "markdown",
+        teamId: team.id,
+        visibility: "private",
+        content: "# Secret Draft",
+      },
+    });
+    expect(privateDraftRes.status).toBe(201);
+    const privateDraft = (await privateDraftRes.json()) as ArtifactSummary;
+
+    // 1. Non-admins (Bob editor, Carol viewer) cannot create or list team bot tokens
+    const bobCreateTok = await h.req(`/api/teams/${team.slug}/tokens`, {
+      method: "POST",
+      user: h.users.bob,
+      body: { name: "Sneaky Bot", role: "editor" },
+    });
+    expect(bobCreateTok.status).toBe(403);
+
+    const carolListTok = await h.req(`/api/teams/${team.slug}/tokens`, {
+      user: h.users.carol,
+    });
+    expect(carolListTok.status).toBe(403);
+
+    // 2. Admin (Alice) creates Editor and Viewer team bot tokens
+    const editorTokRes = await h.req(`/api/teams/${team.slug}/tokens`, {
+      method: "POST",
+      user: h.users.alice,
+      body: { name: "GitHub Actions", role: "editor" },
+    });
+    expect(editorTokRes.status).toBe(201);
+    const editorTok = (await editorTokRes.json()) as TeamTokenSummary & {
+      token: string;
+    };
+    expect(editorTok.token.startsWith("art_team_")).toBe(true);
+    expect(editorTok.role).toBe("editor");
+    expect(editorTok.teamId).toBe(team.id);
+
+    const viewerTokRes = await h.req(`/api/teams/${team.slug}/tokens`, {
+      method: "POST",
+      user: h.users.alice,
+      body: { name: "Docs Reader Bot", role: "viewer" },
+    });
+    expect(viewerTokRes.status).toBe(201);
+    const viewerTok = (await viewerTokRes.json()) as TeamTokenSummary & {
+      token: string;
+    };
+    expect(viewerTok.token.startsWith("art_team_")).toBe(true);
+    expect(viewerTok.role).toBe("viewer");
+
+    // Personal /api/tokens listing does NOT include team bot tokens
+    const personalTokensRes = await h.req("/api/tokens", {
+      user: h.users.alice,
+    });
+    expect(personalTokensRes.status).toBe(200);
+    const personalTokens = (await personalTokensRes.json()) as {
+      tokens: unknown[];
+    };
+    expect(personalTokens.tokens).toHaveLength(0);
+
+    // Team tokens listing returns both tokens
+    const teamTokensRes = await h.req(`/api/teams/${team.slug}/tokens`, {
+      user: h.users.alice,
+    });
+    expect(teamTokensRes.status).toBe(200);
+    const teamTokens = (await teamTokensRes.json()) as {
+      tokens: TeamTokenSummary[];
+    };
+    expect(teamTokens.tokens).toHaveLength(2);
+
+    // 3. Editor bot token publishes & updates team docs (source="ci", bot_token_id recorded)
+    const ciPushRes = await h.req("/api/artifacts", {
+      method: "POST",
+      bearerToken: editorTok.token,
+      body: {
+        title: "CI Release Notes",
+        type: "markdown",
+        folderPath: "ci/releases",
+        content: "# Release v1.0",
+        message: "Automated CI publish",
+      },
+    });
+    expect(ciPushRes.status).toBe(201);
+    const ciDoc = (await ciPushRes.json()) as ArtifactSummary;
+    expect(ciDoc.teamId).toBe(team.id);
+    expect(ciDoc.visibility).toBe("team");
+    expect(ciDoc.lastEditSource).toBe("ci");
+    expect(ciDoc.canEdit).toBe(true);
+    expect(ciDoc.canAdmin).toBe(false);
+
+    // Verify bot_token_id was recorded in artifact_revisions
+    const revRow = h.sqlite
+      .prepare(
+        `SELECT bot_token_id, source FROM artifact_revisions WHERE artifact_id = ? AND version = 1`
+      )
+      .get(ciDoc.id) as { bot_token_id: string | null; source: string };
+    expect(revRow.bot_token_id).toBe(editorTok.id);
+    expect(revRow.source).toBe("ci");
+
+    // Editor bot token can update the team doc (v2)
+    const ciUpdateRes = await h.req(`/api/artifacts/${ciDoc.id}`, {
+      method: "PUT",
+      bearerToken: editorTok.token,
+      body: {
+        content: "# Release v1.1",
+        expectedVersion: 1,
+        message: "CI bump",
+      },
+    });
+    expect(ciUpdateRes.status).toBe(200);
+    const ciDocV2 = (await ciUpdateRes.json()) as ArtifactSummary;
+    expect(ciDocV2.version).toBe(2);
+    expect(ciDocV2.lastEditSource).toBe("ci");
+
+    // Editor bot token CANNOT delete artifacts (admin-only), CANNOT create private drafts
+    const botDeleteDoc = await h.req(`/api/artifacts/${ciDoc.id}`, {
+      method: "DELETE",
+      bearerToken: editorTok.token,
+    });
+    expect(botDeleteDoc.status).toBe(403);
+
+    const botPrivateDraft = await h.req("/api/artifacts", {
+      method: "POST",
+      bearerToken: editorTok.token,
+      body: {
+        title: "No Private",
+        type: "markdown",
+        visibility: "private",
+        content: "# Nope",
+      },
+    });
+    expect(botPrivateDraft.status).toBe(400);
+
+    // 4. Strict single-team confinement
+    // GET /api/teams returns ONLY Acme with the bot's role
+    const botTeamsRes = await h.req("/api/teams", {
+      bearerToken: editorTok.token,
+    });
+    expect(botTeamsRes.status).toBe(200);
+    const botTeams = (await botTeamsRes.json()) as { teams: TeamSummary[] };
+    expect(botTeams.teams).toHaveLength(1);
+    expect(botTeams.teams[0].id).toBe(team.id);
+    expect(botTeams.teams[0].role).toBe("editor");
+
+    // GET /api/artifacts (no ?team) auto-scopes to Acme and excludes Alice's private draft
+    const botListRes = await h.req("/api/artifacts", {
+      bearerToken: editorTok.token,
+    });
+    expect(botListRes.status).toBe(200);
+    const botList = (await botListRes.json()) as { artifacts: ArtifactSummary[] };
+    expect(botList.artifacts.map((a) => a.id)).toEqual([ciDoc.id]);
+
+    // Blocked on Personal doc, Beta doc, Alice's private draft, other team query, /api/tokens, team admin endpoints
+    expect(
+      (
+        await h.req(`/api/artifacts/${personalDoc.id}`, {
+          bearerToken: editorTok.token,
+        })
+      ).status
+    ).toBe(403);
+    expect(
+      (
+        await h.req(`/api/artifacts/${betaDoc.id}`, {
+          bearerToken: editorTok.token,
+        })
+      ).status
+    ).toBe(403);
+    expect(
+      (
+        await h.req(`/api/artifacts/${privateDraft.id}`, {
+          bearerToken: editorTok.token,
+        })
+      ).status
+    ).toBe(403);
+    expect(
+      (
+        await h.req(`/api/artifacts?team=${betaTeam.slug}`, {
+          bearerToken: editorTok.token,
+        })
+      ).status
+    ).toBe(403);
+    expect(
+      (await h.req("/api/tokens", { bearerToken: editorTok.token })).status
+    ).toBe(403);
+    expect(
+      (
+        await h.req("/api/teams", {
+          method: "POST",
+          bearerToken: editorTok.token,
+          body: { name: "Rogue" },
+        })
+      ).status
+    ).toBe(403);
+    expect(
+      (
+        await h.req(`/api/teams/${team.slug}`, {
+          method: "PATCH",
+          bearerToken: editorTok.token,
+          body: { name: "Hijacked" },
+        })
+      ).status
+    ).toBe(403);
+    expect(
+      (
+        await h.req(`/api/artifacts/${personalDoc.id}/move-to-team`, {
+          method: "POST",
+          bearerToken: editorTok.token,
+          body: { teamId: team.id },
+        })
+      ).status
+    ).toBe(403);
+
+    // 5. Viewer bot token can read & comment on Acme docs, but cannot create/edit docs or folders
+    const viewerRead = await h.req(`/api/artifacts/${ciDoc.id}`, {
+      bearerToken: viewerTok.token,
+    });
+    expect(viewerRead.status).toBe(200);
+    const viewerDetail = (await viewerRead.json()) as ArtifactDetail;
+    expect(viewerDetail.canComment).toBe(true);
+    expect(viewerDetail.canEdit).toBe(false);
+
+    const viewerComment = await h.req(`/api/artifacts/${ciDoc.id}/comments`, {
+      method: "POST",
+      bearerToken: viewerTok.token,
+      body: { body: "CI lint check passed" },
+    });
+    expect(viewerComment.status).toBe(201);
+
+    const viewerPush = await h.req("/api/artifacts", {
+      method: "POST",
+      bearerToken: viewerTok.token,
+      body: { title: "Blocked", type: "markdown", content: "# No" },
+    });
+    expect(viewerPush.status).toBe(403);
+
+    const viewerFolderCreate = await h.req("/api/folders", {
+      method: "POST",
+      bearerToken: viewerTok.token,
+      body: { name: "Blocked Folder" },
+    });
+    expect(viewerFolderCreate.status).toBe(403);
+
+    // 6. Revoking the editor bot token immediately invalidates it
+    const revokeRes = await h.req(
+      `/api/teams/${team.slug}/tokens/${editorTok.id}`,
+      {
+        method: "DELETE",
+        user: h.users.alice,
+      }
+    );
+    expect(revokeRes.status).toBe(200);
+
+    const afterRevoke = await h.req("/api/artifacts", {
+      bearerToken: editorTok.token,
+    });
+    expect(afterRevoke.status).toBe(401);
   });
 });

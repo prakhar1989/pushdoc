@@ -4,7 +4,7 @@ import type {
   TeamRole,
   UserSummary,
 } from "@artifacts/shared";
-import type { AppVariables } from "./env.js";
+import type { AppVariables, TeamTokenScope } from "./env.js";
 
 export type ArtifactAction = "read" | "comment" | "edit" | "admin";
 
@@ -43,27 +43,35 @@ export function canManageTeam(role: TeamRole | null | undefined): boolean {
 /**
  * Single source of truth for artifact authorization across REST, MCP, and services.
  *
- * Personal workspace (`!artifact.team_id`):
- * - "read": allowed on public artifacts or by the owner.
- * - "comment" | "edit" | "admin": owner-only (never exposed to non-owners or guests,
- *   even on public artifacts).
- *
- * Team workspace (`Boolean(artifact.team_id)`):
- * - `visibility === "private"` (personal draft inside a team): creator-only for all actions.
- * - `visibility === "team"`:
- *   - "read" | "comment": any active team member (`viewer` | `editor` | `admin`).
- *   - "edit": `editor` | `admin`.
- *   - "admin" (delete): `admin`, or `editor` who created the artifact.
- * - `visibility === "public"`:
- *   - "read": anyone with the link.
- *   - "comment" | "edit" | "admin": same team-member rules as above (strictly hidden from external guests).
+ * Team Bot Token (`teamTokenScope` present):
+ * - Strictly confined to `teamTokenScope.teamId` and `teamTokenScope.role` (`editor` | `viewer`).
+ * - Never accesses Personal docs, other teams, or `private` drafts.
+ * - On `team` or `public` docs within its own team: `read`/`comment` for `viewer`/`editor`,
+ *   `edit` for `editor`, never `admin`.
  */
 export function canAccessArtifact(
   actor: AccessActor,
   artifact: AccessArtifact,
   action: ArtifactAction,
-  teamRole?: TeamRole | null
+  teamRole?: TeamRole | null,
+  teamTokenScope?: TeamTokenScope | null
 ): boolean {
+  if (teamTokenScope) {
+    if (artifact.team_id !== teamTokenScope.teamId) {
+      return action === "read" && artifact.visibility === "public";
+    }
+    if (artifact.visibility === "private") {
+      return false;
+    }
+    if (action === "read" || action === "comment") {
+      return true;
+    }
+    if (action === "edit") {
+      return teamTokenScope.role === "editor";
+    }
+    return false;
+  }
+
   const owner = isArtifactOwner(actor, artifact);
 
   if (!artifact.team_id) {
@@ -108,9 +116,10 @@ export function getArtifactAccessDenial(
   actor: AccessActor,
   artifact: AccessArtifact,
   action: ArtifactAction,
-  teamRole?: TeamRole | null
+  teamRole?: TeamRole | null,
+  teamTokenScope?: TeamTokenScope | null
 ): AccessDenial | null {
-  if (canAccessArtifact(actor, artifact, action, teamRole)) {
+  if (canAccessArtifact(actor, artifact, action, teamRole, teamTokenScope)) {
     return null;
   }
   if (!actor) {
@@ -148,12 +157,13 @@ export function getArtifactAccessDenial(
 
 /**
  * Maps request authentication source to Pushdoc edit/comment source.
- * REST session cookie -> "web", REST Bearer token -> "cli", MCP -> explicit "mcp".
+ * REST session cookie -> "web", REST Bearer token -> "cli", Team bot token -> "ci", MCP -> explicit "mcp".
  */
 export function inferEditSource(
   authSource: AppVariables["authSource"],
   explicit?: EditSource
 ): EditSource {
   if (explicit) return explicit;
+  if (authSource === "team_token") return "ci";
   return authSource === "token" ? "cli" : "web";
 }

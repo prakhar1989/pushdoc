@@ -10,6 +10,7 @@ import type {
   CreateFolderInput,
   CreateTeamInput,
   CreateTeamInviteInput,
+  CreateTeamTokenInput,
   EditSource,
   FolderSummary,
   MoveArtifactToTeamInput,
@@ -19,6 +20,7 @@ import type {
   TeamMemberSummary,
   TeamRole,
   TeamSummary,
+  TeamTokenSummary,
   UpdateArtifactInput,
   UpdateCommentInput,
   UpdateFolderInput,
@@ -35,15 +37,18 @@ export interface AuthProviders {
 
 export interface MeResponse {
   user: UserSummary | null;
-  authSource: "session" | "token" | null;
+  authSource: "session" | "token" | "team_token" | null;
   providers: AuthProviders;
 }
 
 export type CommentStatusFilter = "open" | "resolved" | "all";
 
-export function formatSourceLabel(source?: EditSource): "Web" | "CLI" | "MCP" {
+export function formatSourceLabel(
+  source?: EditSource
+): "Web" | "CLI" | "MCP" | "CI" {
   if (source === "cli") return "CLI";
   if (source === "mcp") return "MCP";
+  if (source === "ci") return "CI";
   return "Web";
 }
 
@@ -82,7 +87,8 @@ export function getVersionConflict(err: unknown): VersionConflictResponse | null
     !Number.isFinite(d.latestUpdatedAt) ||
     (d.latestSource !== "web" &&
       d.latestSource !== "cli" &&
-      d.latestSource !== "mcp")
+      d.latestSource !== "mcp" &&
+      d.latestSource !== "ci")
   ) {
     return null;
   }
@@ -409,6 +415,29 @@ export const api = {
   revokeTeamInvite(team: string, inviteId: string) {
     return apiFetch<{ ok: true; id: string }>(
       `/api/teams/${encodeURIComponent(team)}/invites/${encodeURIComponent(inviteId)}`,
+      { method: "DELETE" }
+    );
+  },
+
+  listTeamTokens(team: string) {
+    return apiFetch<{ tokens: TeamTokenSummary[] }>(
+      `/api/teams/${encodeURIComponent(team)}/tokens`
+    );
+  },
+
+  createTeamToken(team: string, input: CreateTeamTokenInput) {
+    return apiFetch<TeamTokenSummary & { token: string }>(
+      `/api/teams/${encodeURIComponent(team)}/tokens`,
+      {
+        method: "POST",
+        body: JSON.stringify(input),
+      }
+    );
+  },
+
+  revokeTeamToken(team: string, tokenId: string) {
+    return apiFetch<{ ok: true; id: string }>(
+      `/api/teams/${encodeURIComponent(team)}/tokens/${encodeURIComponent(tokenId)}`,
       { method: "DELETE" }
     );
   },

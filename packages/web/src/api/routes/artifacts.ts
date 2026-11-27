@@ -55,6 +55,7 @@ export const artifactsRoutes = new Hono<AppEnv>();
 // 1. GET /api/artifacts — list or full-text search signed-in user's Personal or Team artifacts
 artifactsRoutes.get("/", requireAuth, async (c) => {
   const user = c.get("user")!;
+  const teamTokenScope = c.get("teamTokenScope");
   const q = c.req.query("q")?.trim();
   const rawType = c.req.query("type");
   const rawVisibility = c.req.query("visibility");
@@ -83,6 +84,7 @@ artifactsRoutes.get("/", requireAuth, async (c) => {
       folderId,
       folderPath,
       team,
+      teamTokenScope,
       unfiled,
       limit:
         parsedLimit !== undefined && Number.isFinite(parsedLimit)
@@ -97,6 +99,12 @@ artifactsRoutes.get("/", requireAuth, async (c) => {
 
 // 2. POST /api/artifacts/reindex — rebuild FTS5 index for signed-in user (must stay before /:id)
 artifactsRoutes.post("/reindex", requireAuth, async (c) => {
+  if (c.get("teamTokenScope")) {
+    return c.json(
+      { error: "Team bot tokens cannot reindex personal artifacts" },
+      403
+    );
+  }
   const user = c.get("user")!;
   const indexed = await reindexUserArtifacts(c.env.DB, c.env.BUCKET, user.id);
   return c.json({ ok: true, indexed });
@@ -105,15 +113,17 @@ artifactsRoutes.post("/reindex", requireAuth, async (c) => {
 // 3. POST /api/artifacts — create new artifact (creates immutable v1 revision)
 artifactsRoutes.post("/", requireAuth, async (c) => {
   const user = c.get("user")!;
+  const teamTokenScope = c.get("teamTokenScope");
   const rawBody = await c.req.json().catch(() => null);
   const teamFromQuery = c.req.query("team")?.trim();
+  const fallbackTeam = teamFromQuery || teamTokenScope?.teamId;
   const body =
     rawBody &&
     typeof rawBody === "object" &&
     !Array.isArray(rawBody) &&
     !("teamId" in rawBody) &&
-    teamFromQuery
-      ? { ...(rawBody as Record<string, unknown>), teamId: teamFromQuery }
+    fallbackTeam
+      ? { ...(rawBody as Record<string, unknown>), teamId: fallbackTeam }
       : rawBody;
   const parsed = CreateArtifactSchema.safeParse(body);
   if (!parsed.success) {
@@ -132,7 +142,8 @@ artifactsRoutes.post("/", requireAuth, async (c) => {
       appOrigin,
       user,
       parsed.data,
-      source
+      source,
+      teamTokenScope
     );
     return c.json(summary, 201);
   } catch (err) {
@@ -142,6 +153,12 @@ artifactsRoutes.post("/", requireAuth, async (c) => {
 
 // 3b. POST /api/artifacts/:id/move-to-team — transfer a Personal artifact into a Team workspace
 artifactsRoutes.post("/:id/move-to-team", requireAuth, async (c) => {
+  if (c.get("teamTokenScope")) {
+    return c.json(
+      { error: "Team bot tokens cannot move personal artifacts" },
+      403
+    );
+  }
   const user = c.get("user")!;
   const id = c.req.param("id");
   const body = await c.req.json().catch(() => null);
@@ -168,24 +185,26 @@ artifactsRoutes.post("/:id/move-to-team", requireAuth, async (c) => {
   }
 });
 
-// 4. GET /api/artifacts/:id/revisions — list revision timeline (owner only)
+// 4. GET /api/artifacts/:id/revisions — list revision timeline (owner/member only)
 artifactsRoutes.get("/:id/revisions", requireAuth, async (c) => {
   c.header("X-Robots-Tag", "noindex, nofollow");
   const user = c.get("user")!;
+  const teamTokenScope = c.get("teamTokenScope");
   const id = c.req.param("id");
 
   try {
-    const result = await listRevisionsService(c.env, user, id);
+    const result = await listRevisionsService(c.env, user, id, teamTokenScope);
     return c.json(result);
   } catch (err) {
     return handleServiceError(c, err);
   }
 });
 
-// 5. GET /api/artifacts/:id/revisions/:version — preview specific revision (owner only)
+// 5. GET /api/artifacts/:id/revisions/:version — preview specific revision (owner/member only)
 artifactsRoutes.get("/:id/revisions/:version", requireAuth, async (c) => {
   c.header("X-Robots-Tag", "noindex, nofollow");
   const user = c.get("user")!;
+  const teamTokenScope = c.get("teamTokenScope");
   const id = c.req.param("id");
   const version = parseVersionParam(c.req.param("version"));
   if (version === null) {
@@ -202,7 +221,7 @@ artifactsRoutes.get("/:id/revisions/:version", requireAuth, async (c) => {
       user,
       id,
       version,
-      { includeContent }
+      { includeContent, teamTokenScope }
     );
     return c.json(detail);
   } catch (err) {
@@ -210,12 +229,13 @@ artifactsRoutes.get("/:id/revisions/:version", requireAuth, async (c) => {
   }
 });
 
-// 6. POST /api/artifacts/:id/revisions/:version/restore — restore historical revision as v(N+1) (owner only)
+// 6. POST /api/artifacts/:id/revisions/:version/restore — restore historical revision as v(N+1)
 artifactsRoutes.post(
   "/:id/revisions/:version/restore",
   requireAuth,
   async (c) => {
     const user = c.get("user")!;
+    const teamTokenScope = c.get("teamTokenScope");
     const id = c.req.param("id");
     const version = parseVersionParam(c.req.param("version"));
     if (version === null) {
@@ -253,7 +273,7 @@ artifactsRoutes.post(
         id,
         version,
         source,
-        { message: parsed.data.message }
+        { message: parsed.data.message, teamTokenScope }
       );
       return c.json(detail);
     } catch (err) {
@@ -262,10 +282,11 @@ artifactsRoutes.post(
   }
 );
 
-// 7. GET /api/artifacts/:id/comments — list threaded comments (owner only)
+// 7. GET /api/artifacts/:id/comments — list threaded comments
 artifactsRoutes.get("/:id/comments", requireAuth, async (c) => {
   c.header("X-Robots-Tag", "noindex, nofollow");
   const user = c.get("user")!;
+  const teamTokenScope = c.get("teamTokenScope");
   const id = c.req.param("id");
   const rawStatus = c.req.query("status")?.trim();
   const status: CommentStatusFilter = !rawStatus
@@ -280,16 +301,23 @@ artifactsRoutes.get("/:id/comments", requireAuth, async (c) => {
   }
 
   try {
-    const result = await listCommentsService(c.env, user, id, status);
+    const result = await listCommentsService(
+      c.env,
+      user,
+      id,
+      status,
+      teamTokenScope
+    );
     return c.json(result);
   } catch (err) {
     return handleServiceError(c, err);
   }
 });
 
-// 8. POST /api/artifacts/:id/comments — create top-level comment or reply (owner only)
+// 8. POST /api/artifacts/:id/comments — create top-level comment or reply
 artifactsRoutes.post("/:id/comments", requireAuth, async (c) => {
   const user = c.get("user")!;
+  const teamTokenScope = c.get("teamTokenScope");
   const id = c.req.param("id");
   const body = await c.req.json().catch(() => null);
   const parsed = CreateCommentSchema.safeParse(body);
@@ -307,7 +335,8 @@ artifactsRoutes.post("/:id/comments", requireAuth, async (c) => {
       user,
       id,
       parsed.data,
-      source
+      source,
+      teamTokenScope
     );
     return c.json(comment, 201);
   } catch (err) {
@@ -315,9 +344,10 @@ artifactsRoutes.post("/:id/comments", requireAuth, async (c) => {
   }
 });
 
-// 9. PATCH /api/artifacts/:id/comments/:commentId — edit body and/or resolve/reopen (owner only)
+// 9. PATCH /api/artifacts/:id/comments/:commentId — edit body and/or resolve/reopen
 artifactsRoutes.patch("/:id/comments/:commentId", requireAuth, async (c) => {
   const user = c.get("user")!;
+  const teamTokenScope = c.get("teamTokenScope");
   const id = c.req.param("id");
   const commentId = c.req.param("commentId");
   const body = await c.req.json().catch(() => null);
@@ -335,7 +365,8 @@ artifactsRoutes.patch("/:id/comments/:commentId", requireAuth, async (c) => {
       user,
       id,
       commentId,
-      parsed.data
+      parsed.data,
+      teamTokenScope
     );
     return c.json(comment);
   } catch (err) {
@@ -343,25 +374,33 @@ artifactsRoutes.patch("/:id/comments/:commentId", requireAuth, async (c) => {
   }
 });
 
-// 10. DELETE /api/artifacts/:id/comments/:commentId — delete comment and replies (owner only)
+// 10. DELETE /api/artifacts/:id/comments/:commentId — delete comment and replies
 artifactsRoutes.delete("/:id/comments/:commentId", requireAuth, async (c) => {
   const user = c.get("user")!;
+  const teamTokenScope = c.get("teamTokenScope");
   const id = c.req.param("id");
   const commentId = c.req.param("commentId");
 
   try {
-    const result = await deleteCommentService(c.env, user, id, commentId);
+    const result = await deleteCommentService(
+      c.env,
+      user,
+      id,
+      commentId,
+      teamTokenScope
+    );
     return c.json(result);
   } catch (err) {
     return handleServiceError(c, err);
   }
 });
 
-// 11. GET /api/artifacts/:id — view public artifact or owner's private artifact
+// 11. GET /api/artifacts/:id — view public artifact or owner/team artifact
 artifactsRoutes.get("/:id", async (c) => {
   c.header("X-Robots-Tag", "noindex, nofollow");
   const id = c.req.param("id");
   const user = c.get("user");
+  const teamTokenScope = c.get("teamTokenScope");
   const includeContent = c.req.query("includeContent") === "1";
   const includeCommentsParam = c.req.query("includeComments");
   const includeComments =
@@ -377,7 +416,7 @@ artifactsRoutes.get("/:id", async (c) => {
       sandboxOrigin,
       user,
       id,
-      { includeContent, includeComments }
+      { includeContent, includeComments, teamTokenScope }
     );
     return c.json(detail);
   } catch (err) {
@@ -385,9 +424,10 @@ artifactsRoutes.get("/:id", async (c) => {
   }
 });
 
-// 12. PUT /api/artifacts/:id — update artifact with optimistic concurrency & immutable revisions (owner only)
+// 12. PUT /api/artifacts/:id — update artifact with optimistic concurrency & immutable revisions
 artifactsRoutes.put("/:id", requireAuth, async (c) => {
   const user = c.get("user")!;
+  const teamTokenScope = c.get("teamTokenScope");
   const id = c.req.param("id");
   const body = await c.req.json().catch(() => null);
   const parsed = UpdateArtifactSchema.safeParse(body);
@@ -408,7 +448,8 @@ artifactsRoutes.put("/:id", requireAuth, async (c) => {
       user,
       id,
       parsed.data,
-      source
+      source,
+      teamTokenScope
     );
     return c.json(summary);
   } catch (err) {
@@ -416,13 +457,14 @@ artifactsRoutes.put("/:id", requireAuth, async (c) => {
   }
 });
 
-// 13. DELETE /api/artifacts/:id — delete artifact, all revision R2 blobs, comments, and FTS5 entry (owner only)
+// 13. DELETE /api/artifacts/:id — delete artifact, all revision R2 blobs, comments, and FTS5 entry
 artifactsRoutes.delete("/:id", requireAuth, async (c) => {
   const user = c.get("user")!;
+  const teamTokenScope = c.get("teamTokenScope");
   const id = c.req.param("id");
 
   try {
-    const result = await deleteArtifactService(c.env, user, id);
+    const result = await deleteArtifactService(c.env, user, id, teamTokenScope);
     return c.json(result);
   } catch (err) {
     return handleServiceError(c, err);

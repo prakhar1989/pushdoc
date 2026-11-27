@@ -30,6 +30,7 @@ import {
   getSandboxOrigin,
   type AppEnv,
   type Env,
+  type TeamTokenScope,
 } from "../env.js";
 import {
   resolveFolderByPath,
@@ -633,13 +634,15 @@ async function callTool(
   args: Record<string, unknown>,
   user: UserSummary,
   env: Env,
-  rawRequest: Request
+  rawRequest: Request,
+  teamTokenScope: TeamTokenScope | null
 ) {
   const appOrigin = getAppOrigin(env, rawRequest);
+  const editSource = teamTokenScope ? "ci" : "mcp";
 
   if (name === "list_teams") {
     try {
-      const teams = await listTeamsService(env.DB, user);
+      const teams = await listTeamsService(env.DB, user, teamTokenScope);
       return toolOk({ teams });
     } catch (err) {
       return handleToolServiceError(err);
@@ -651,11 +654,12 @@ async function callTool(
       typeof args.team === "string" && args.team.trim()
         ? args.team.trim()
         : undefined;
+    const effectiveTeam = rawTeam || teamTokenScope?.teamId;
     const candidate = {
       ...args,
-      ...(rawTeam ? { teamId: rawTeam } : {}),
+      ...(effectiveTeam ? { teamId: effectiveTeam } : {}),
       ...(args.visibility === undefined
-        ? { visibility: rawTeam ? "team" : "private" }
+        ? { visibility: effectiveTeam ? "team" : "private" }
         : {}),
     };
     const parsed = CreateArtifactSchema.safeParse(candidate);
@@ -671,7 +675,8 @@ async function callTool(
         appOrigin,
         user,
         parsed.data,
-        "mcp"
+        editSource,
+        teamTokenScope
       );
       return toolOk({ ...summary });
     } catch (err) {
@@ -700,7 +705,8 @@ async function callTool(
         user,
         id,
         parsed.data,
-        "mcp"
+        editSource,
+        teamTokenScope
       );
       return toolOk({ ...summary });
     } catch (err) {
@@ -719,6 +725,7 @@ async function callTool(
     try {
       const artifacts = await listArtifactsService(env, appOrigin, user, {
         team: parsed.data.team,
+        teamTokenScope,
         q: parsed.data.q,
         type: parsed.data.type,
         visibility: parsed.data.visibility,
@@ -752,6 +759,7 @@ async function callTool(
           includeContent: true,
           includeComments: parsed.data.includeComments,
           version: parsed.data.version,
+          teamTokenScope,
         }
       );
       return toolOk({ ...detail });
@@ -767,7 +775,12 @@ async function callTool(
     }
 
     try {
-      const result = await deleteArtifactService(env, user, idParsed.data.id);
+      const result = await deleteArtifactService(
+        env,
+        user,
+        idParsed.data.id,
+        teamTokenScope
+      );
       return toolOk({ ...result });
     } catch (err) {
       return handleToolServiceError(err);
@@ -779,10 +792,16 @@ async function callTool(
       typeof args.team === "string" && args.team.trim()
         ? args.team.trim()
         : undefined;
+    const requestedTeam = rawTeam || teamTokenScope?.teamId;
     let targetTeamId: string | null = null;
-    if (rawTeam) {
+    if (requestedTeam) {
       try {
-        const resolved = await resolveTeamForUser(env.DB, rawTeam, user.id);
+        const resolved = await resolveTeamForUser(
+          env.DB,
+          requestedTeam,
+          user.id,
+          teamTokenScope
+        );
         targetTeamId = resolved.team.id;
       } catch (err) {
         return handleToolServiceError(err);
@@ -790,22 +809,39 @@ async function callTool(
     }
 
     const rowsRes = targetTeamId
-      ? await env.DB.prepare(
-          `SELECT f.*,
-                  pf.slug AS parent_slug,
-                  COUNT(a.id) AS artifact_count
-           FROM folders f
-           LEFT JOIN folders pf ON pf.id = f.parent_id
-           LEFT JOIN artifacts a
-             ON a.folder_id = f.id
-            AND a.team_id = f.team_id
-            AND (a.visibility != 'private' OR a.user_id = ?)
-           WHERE f.team_id = ?
-           GROUP BY f.id
-           ORDER BY f.depth ASC, LOWER(f.name) ASC`
-        )
-          .bind(user.id, targetTeamId)
-          .all<FolderRow>()
+      ? teamTokenScope
+        ? await env.DB.prepare(
+            `SELECT f.*,
+                    pf.slug AS parent_slug,
+                    COUNT(a.id) AS artifact_count
+             FROM folders f
+             LEFT JOIN folders pf ON pf.id = f.parent_id
+             LEFT JOIN artifacts a
+               ON a.folder_id = f.id
+              AND a.team_id = f.team_id
+              AND a.visibility != 'private'
+             WHERE f.team_id = ?
+             GROUP BY f.id
+             ORDER BY f.depth ASC, LOWER(f.name) ASC`
+          )
+            .bind(targetTeamId)
+            .all<FolderRow>()
+        : await env.DB.prepare(
+            `SELECT f.*,
+                    pf.slug AS parent_slug,
+                    COUNT(a.id) AS artifact_count
+             FROM folders f
+             LEFT JOIN folders pf ON pf.id = f.parent_id
+             LEFT JOIN artifacts a
+               ON a.folder_id = f.id
+              AND a.team_id = f.team_id
+              AND (a.visibility != 'private' OR a.user_id = ?)
+             WHERE f.team_id = ?
+             GROUP BY f.id
+             ORDER BY f.depth ASC, LOWER(f.name) ASC`
+          )
+            .bind(user.id, targetTeamId)
+            .all<FolderRow>()
       : await env.DB.prepare(
           `SELECT f.*,
                   pf.slug AS parent_slug,
@@ -824,12 +860,19 @@ async function callTool(
           .all<FolderRow>();
 
     const unfiledRes = targetTeamId
-      ? await env.DB.prepare(
-          `SELECT COUNT(*) AS cnt FROM artifacts
-           WHERE team_id = ? AND folder_id IS NULL AND (visibility != 'private' OR user_id = ?)`
-        )
-          .bind(targetTeamId, user.id)
-          .first<{ cnt: number }>()
+      ? teamTokenScope
+        ? await env.DB.prepare(
+            `SELECT COUNT(*) AS cnt FROM artifacts
+             WHERE team_id = ? AND folder_id IS NULL AND visibility != 'private'`
+          )
+            .bind(targetTeamId)
+            .first<{ cnt: number }>()
+        : await env.DB.prepare(
+            `SELECT COUNT(*) AS cnt FROM artifacts
+             WHERE team_id = ? AND folder_id IS NULL AND (visibility != 'private' OR user_id = ?)`
+          )
+            .bind(targetTeamId, user.id)
+            .first<{ cnt: number }>()
       : await env.DB.prepare(
           `SELECT COUNT(*) AS cnt FROM artifacts
            WHERE user_id = ? AND team_id IS NULL AND folder_id IS NULL`
@@ -876,6 +919,9 @@ async function callTool(
   }
 
   if (name === "create_folder") {
+    if (teamTokenScope && teamTokenScope.role !== "editor") {
+      return toolErr("Only team editors and admins can create folders");
+    }
     const parsed = CreateFolderToolSchema.safeParse(args);
     if (!parsed.success) {
       return toolErr(
@@ -884,18 +930,28 @@ async function callTool(
     }
 
     try {
+      const targetTeamId = teamTokenScope?.teamId ?? null;
       const folderPath = parseFolderPath(parsed.data.path);
       const created = await resolveOrCreateFolderPath(
         env.DB,
         user.id,
-        parsed.data.path
+        parsed.data.path,
+        targetTeamId
       );
       if (folderPath.segments.length === 1 && parsed.data.color) {
-        await env.DB.prepare(
-          `UPDATE folders SET color = ?, updated_at = ? WHERE id = ? AND user_id = ?`
-        )
-          .bind(parsed.data.color, Date.now(), created.id, user.id)
-          .run();
+        if (targetTeamId) {
+          await env.DB.prepare(
+            `UPDATE folders SET color = ?, updated_at = ? WHERE id = ? AND team_id = ?`
+          )
+            .bind(parsed.data.color, Date.now(), created.id, targetTeamId)
+            .run();
+        } else {
+          await env.DB.prepare(
+            `UPDATE folders SET color = ?, updated_at = ? WHERE id = ? AND user_id = ? AND team_id IS NULL`
+          )
+            .bind(parsed.data.color, Date.now(), created.id, user.id)
+            .run();
+        }
       }
       return toolOk({
         id: created.id,
@@ -910,6 +966,9 @@ async function callTool(
   }
 
   if (name === "rename_folder") {
+    if (teamTokenScope && teamTokenScope.role !== "editor") {
+      return toolErr("Only team editors and admins can rename folders");
+    }
     const parsed = RenameFolderToolSchema.safeParse(args);
     if (!parsed.success) {
       return toolErr(
@@ -917,9 +976,15 @@ async function callTool(
       );
     }
 
+    const targetTeamId = teamTokenScope?.teamId ?? null;
     let resolved: { id: string; path: string; depth: 1 | 2 } | null;
     try {
-      resolved = await resolveFolderByPath(env.DB, user.id, parsed.data.path);
+      resolved = await resolveFolderByPath(
+        env.DB,
+        user.id,
+        parsed.data.path,
+        targetTeamId
+      );
     } catch (err) {
       return toolErr(
         err instanceof Error ? err.message : "Invalid folder path"
@@ -934,25 +999,43 @@ async function callTool(
       return toolErr("Folder name must include at least one letter or number");
     }
 
-    const existing = await env.DB.prepare(
-      `SELECT f.*, pf.slug AS parent_slug
-       FROM folders f
-       LEFT JOIN folders pf ON pf.id = f.parent_id
-       WHERE f.id = ? AND f.user_id = ?`
-    )
-      .bind(resolved.id, user.id)
-      .first<FolderRow>();
+    const existing = targetTeamId
+      ? await env.DB.prepare(
+          `SELECT f.*, pf.slug AS parent_slug
+           FROM folders f
+           LEFT JOIN folders pf ON pf.id = f.parent_id
+           WHERE f.id = ? AND f.team_id = ?`
+        )
+          .bind(resolved.id, targetTeamId)
+          .first<FolderRow>()
+      : await env.DB.prepare(
+          `SELECT f.*, pf.slug AS parent_slug
+           FROM folders f
+           LEFT JOIN folders pf ON pf.id = f.parent_id
+           WHERE f.id = ? AND f.user_id = ? AND f.team_id IS NULL`
+        )
+          .bind(resolved.id, user.id)
+          .first<FolderRow>();
 
     if (!existing) return toolErr("Folder not found");
 
     const now = Date.now();
     try {
-      await env.DB.prepare(
-        `UPDATE folders SET name = ?, slug = ?, updated_at = ?
-         WHERE id = ? AND user_id = ?`
-      )
-        .bind(parsed.data.name, nextSlug, now, resolved.id, user.id)
-        .run();
+      if (targetTeamId) {
+        await env.DB.prepare(
+          `UPDATE folders SET name = ?, slug = ?, updated_at = ?
+           WHERE id = ? AND team_id = ?`
+        )
+          .bind(parsed.data.name, nextSlug, now, resolved.id, targetTeamId)
+          .run();
+      } else {
+        await env.DB.prepare(
+          `UPDATE folders SET name = ?, slug = ?, updated_at = ?
+           WHERE id = ? AND user_id = ? AND team_id IS NULL`
+        )
+          .bind(parsed.data.name, nextSlug, now, resolved.id, user.id)
+          .run();
+      }
     } catch {
       return toolErr(`A folder named "${nextSlug}" already exists here`);
     }
@@ -970,6 +1053,9 @@ async function callTool(
   }
 
   if (name === "delete_folder") {
+    if (teamTokenScope && teamTokenScope.role !== "editor") {
+      return toolErr("Only team editors and admins can delete folders");
+    }
     const parsed = DeleteFolderToolSchema.safeParse(args);
     if (!parsed.success) {
       return toolErr(
@@ -977,9 +1063,15 @@ async function callTool(
       );
     }
 
+    const targetTeamId = teamTokenScope?.teamId ?? null;
     let resolved: { id: string; path: string; depth: 1 | 2 } | null;
     try {
-      resolved = await resolveFolderByPath(env.DB, user.id, parsed.data.path);
+      resolved = await resolveFolderByPath(
+        env.DB,
+        user.id,
+        parsed.data.path,
+        targetTeamId
+      );
     } catch (err) {
       return toolErr(
         err instanceof Error ? err.message : "Invalid folder path"
@@ -989,26 +1081,47 @@ async function callTool(
       return toolErr(`Folder not found: ${parsed.data.path}`);
     }
 
-    await env.DB.prepare(
-      `UPDATE artifacts
-       SET folder_id = NULL
-       WHERE user_id = ?
-         AND (folder_id = ? OR folder_id IN (SELECT id FROM folders WHERE parent_id = ? AND user_id = ?))`
-    )
-      .bind(user.id, resolved.id, resolved.id, user.id)
-      .run();
+    if (targetTeamId) {
+      await env.DB.prepare(
+        `UPDATE artifacts
+         SET folder_id = NULL
+         WHERE team_id = ?
+           AND (folder_id = ? OR folder_id IN (SELECT id FROM folders WHERE parent_id = ? AND team_id = ?))`
+      )
+        .bind(targetTeamId, resolved.id, resolved.id, targetTeamId)
+        .run();
 
-    await env.DB.prepare(
-      `DELETE FROM folders WHERE parent_id = ? AND user_id = ?`
-    )
-      .bind(resolved.id, user.id)
-      .run();
+      await env.DB.prepare(
+        `DELETE FROM folders WHERE parent_id = ? AND team_id = ?`
+      )
+        .bind(resolved.id, targetTeamId)
+        .run();
 
-    await env.DB.prepare(
-      `DELETE FROM folders WHERE id = ? AND user_id = ?`
-    )
-      .bind(resolved.id, user.id)
-      .run();
+      await env.DB.prepare(`DELETE FROM folders WHERE id = ? AND team_id = ?`)
+        .bind(resolved.id, targetTeamId)
+        .run();
+    } else {
+      await env.DB.prepare(
+        `UPDATE artifacts
+         SET folder_id = NULL
+         WHERE user_id = ? AND team_id IS NULL
+           AND (folder_id = ? OR folder_id IN (SELECT id FROM folders WHERE parent_id = ? AND user_id = ? AND team_id IS NULL))`
+      )
+        .bind(user.id, resolved.id, resolved.id, user.id)
+        .run();
+
+      await env.DB.prepare(
+        `DELETE FROM folders WHERE parent_id = ? AND user_id = ? AND team_id IS NULL`
+      )
+        .bind(resolved.id, user.id)
+        .run();
+
+      await env.DB.prepare(
+        `DELETE FROM folders WHERE id = ? AND user_id = ? AND team_id IS NULL`
+      )
+        .bind(resolved.id, user.id)
+        .run();
+    }
 
     return toolOk({ ok: true, id: resolved.id, path: resolved.path });
   }
@@ -1020,7 +1133,12 @@ async function callTool(
     }
 
     try {
-      const result = await listRevisionsService(env, user, parsed.data.id);
+      const result = await listRevisionsService(
+        env,
+        user,
+        parsed.data.id,
+        teamTokenScope
+      );
       return toolOk({
         artifactId: parsed.data.id,
         currentVersion: result.currentVersion,
@@ -1048,8 +1166,8 @@ async function callTool(
         user,
         parsed.data.id,
         parsed.data.version,
-        "mcp",
-        { message: parsed.data.message }
+        editSource,
+        { message: parsed.data.message, teamTokenScope }
       );
       return toolOk({ ...detail });
     } catch (err) {
@@ -1070,7 +1188,8 @@ async function callTool(
         env,
         user,
         parsed.data.id,
-        parsed.data.status ?? "all"
+        parsed.data.status ?? "all",
+        teamTokenScope
       );
       return toolOk({
         artifactId: parsed.data.id,
@@ -1098,7 +1217,8 @@ async function callTool(
         user,
         id,
         { body, parentId, anchorHeading, anchorQuote },
-        "mcp"
+        editSource,
+        teamTokenScope
       );
       return toolOk({ comment });
     } catch (err) {
@@ -1124,12 +1244,18 @@ async function callTool(
           user,
           id,
           { body: trimmedReply, parentId: commentId },
-          "mcp"
+          editSource,
+          teamTokenScope
         );
       }
-      const updated = await updateCommentService(env, user, id, commentId, {
-        status,
-      });
+      const updated = await updateCommentService(
+        env,
+        user,
+        id,
+        commentId,
+        { status },
+        teamTokenScope
+      );
       return toolOk({
         comment: updated,
         ...(createdReply ? { reply: createdReply } : {}),
@@ -1382,7 +1508,8 @@ async function handleRpcMessage(
   msg: JsonRpcRequest,
   user: UserSummary,
   env: Env,
-  rawRequest: Request
+  rawRequest: Request,
+  teamTokenScope: TeamTokenScope | null
 ): Promise<RpcOutcome | null> {
   if (!msg || typeof msg !== "object" || msg.jsonrpc !== "2.0" || !msg.method) {
     return rpcErr(400, msg?.id ?? null, -32600, "Invalid Request");
@@ -1492,7 +1619,14 @@ async function handleRpcMessage(
     const rawArgs = params.arguments;
     const args = isPlainObject(rawArgs) ? rawArgs : {};
 
-    const result = await callTool(toolName, args, user, env, rawRequest);
+    const result = await callTool(
+      toolName,
+      args,
+      user,
+      env,
+      rawRequest,
+      teamTokenScope
+    );
     if (!result) {
       return rpcErr(200, msg.id, -32602, `Unknown tool: ${toolName}`);
     }
@@ -1635,6 +1769,7 @@ function unauthorizedMcpResponse(origin: string) {
 
 mcpRoutes.post("/", async (c) => {
   const user = c.get("user");
+  const teamTokenScope = c.get("teamTokenScope");
   const origin = getAppOrigin(c.env, c.req.raw);
 
   if (!isAllowedOrigin(c.req.header("Origin") ?? null, origin)) {
@@ -1679,7 +1814,13 @@ mcpRoutes.post("/", async (c) => {
     const outcomes = (
       await Promise.all(
         payload.map((item) =>
-          handleRpcMessage(item as JsonRpcRequest, user, c.env, c.req.raw)
+          handleRpcMessage(
+            item as JsonRpcRequest,
+            user,
+            c.env,
+            c.req.raw,
+            teamTokenScope
+          )
         )
       )
     ).filter((r): r is RpcOutcome => r !== null);
@@ -1697,7 +1838,8 @@ mcpRoutes.post("/", async (c) => {
     payload as JsonRpcRequest,
     user,
     c.env,
-    c.req.raw
+    c.req.raw,
+    teamTokenScope
   );
   if (outcome === null) {
     return c.body(null, 202);

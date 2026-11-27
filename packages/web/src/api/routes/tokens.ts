@@ -18,12 +18,22 @@ interface ApiTokenRow {
 
 export const tokensRoutes = new Hono<AppEnv>();
 
-tokensRoutes.get("/", requireAuth, async (c) => {
+tokensRoutes.use("*", requireAuth, async (c, next) => {
+  if (c.get("teamTokenScope")) {
+    return c.json(
+      { error: "Team bot tokens cannot manage personal API tokens" },
+      403
+    );
+  }
+  return next();
+});
+
+tokensRoutes.get("/", async (c) => {
   const user = c.get("user")!;
   const result = await c.env.DB.prepare(
     `SELECT id, name, token_prefix, last_used_at, created_at
      FROM api_tokens
-     WHERE user_id = ?
+     WHERE user_id = ? AND team_id IS NULL
      ORDER BY created_at DESC`
   )
     .bind(user.id)
@@ -40,7 +50,7 @@ tokensRoutes.get("/", requireAuth, async (c) => {
   return c.json({ tokens });
 });
 
-tokensRoutes.post("/", requireAuth, async (c) => {
+tokensRoutes.post("/", async (c) => {
   const user = c.get("user")!;
   const body = await c.req.json().catch(() => null);
   const parsed = CreateApiTokenSchema.safeParse(body);
@@ -58,8 +68,8 @@ tokensRoutes.post("/", requireAuth, async (c) => {
   const now = Date.now();
 
   await c.env.DB.prepare(
-    `INSERT INTO api_tokens (id, user_id, token_hash, token_prefix, name, created_at)
-     VALUES (?, ?, ?, ?, ?, ?)`
+    `INSERT INTO api_tokens (id, user_id, team_id, team_role, token_hash, token_prefix, name, created_at)
+     VALUES (?, ?, NULL, NULL, ?, ?, ?, ?)`
   )
     .bind(id, user.id, tokenHash, tokenPrefix, parsed.data.name, now)
     .run();
@@ -77,11 +87,11 @@ tokensRoutes.post("/", requireAuth, async (c) => {
   );
 });
 
-tokensRoutes.delete("/:id", requireAuth, async (c) => {
+tokensRoutes.delete("/:id", async (c) => {
   const user = c.get("user")!;
   const id = c.req.param("id");
   const res = await c.env.DB.prepare(
-    `DELETE FROM api_tokens WHERE id = ? AND user_id = ?`
+    `DELETE FROM api_tokens WHERE id = ? AND user_id = ? AND team_id IS NULL`
   )
     .bind(id, user.id)
     .run();

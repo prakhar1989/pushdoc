@@ -1,4 +1,4 @@
-import type { UserSummary } from "@artifacts/shared";
+import type { TeamBotRole, UserSummary } from "@artifacts/shared";
 
 export interface Env {
   DB: D1Database;
@@ -14,9 +14,18 @@ export interface Env {
   SANDBOX_ORIGIN?: string;
 }
 
+export interface TeamTokenScope {
+  tokenId: string;
+  teamId: string;
+  teamSlug: string;
+  role: TeamBotRole;
+  name: string;
+}
+
 export interface AppVariables {
   user: UserSummary | null;
-  authSource: "session" | "token" | null;
+  authSource: "session" | "token" | "team_token" | null;
+  teamTokenScope: TeamTokenScope | null;
 }
 
 export type AppEnv = {

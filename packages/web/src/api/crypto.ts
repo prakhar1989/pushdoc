@@ -41,6 +41,12 @@ export function generateBearerToken(): string {
   return `art_${toBase64Url(bytes)}`;
 }
 
+export function generateTeamBearerToken(): string {
+  const bytes = new Uint8Array(24);
+  crypto.getRandomValues(bytes);
+  return `art_team_${toBase64Url(bytes)}`;
+}
+
 export function generateDeviceCode(): string {
   const bytes = new Uint8Array(24);
   crypto.getRandomValues(bytes);

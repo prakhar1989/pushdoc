@@ -29,7 +29,7 @@ import {
   type ArtifactAction,
 } from "./access.js";
 import { signSandboxToken } from "./crypto.js";
-import { getSigningSecret, type Env } from "./env.js";
+import { getSigningSecret, type Env, type TeamTokenScope } from "./env.js";
 import { ServiceError, type ServiceErrorCode } from "./errors.js";
 import {
   resolveFolderById,
@@ -195,9 +195,16 @@ function assertArtifactAccess(
     team_id?: string | null;
   },
   action: ArtifactAction,
-  teamRole?: TeamRole | null
+  teamRole?: TeamRole | null,
+  teamTokenScope?: TeamTokenScope | null
 ): void {
-  const denial = getArtifactAccessDenial(actor, artifact, action, teamRole);
+  const denial = getArtifactAccessDenial(
+    actor,
+    artifact,
+    action,
+    teamRole,
+    teamTokenScope
+  );
   if (!denial) return;
   if (denial.status === 401) {
     throw new ServiceError(401, "AUTH_REQUIRED", denial.body.error);
@@ -209,13 +216,34 @@ function serializeArtifactSummary(
   row: ArtifactRow,
   appOrigin: string,
   currentUserId?: string | null,
-  teamRole?: TeamRole | null
+  teamRole?: TeamRole | null,
+  teamTokenScope?: TeamTokenScope | null
 ): ArtifactSummary {
   const actor = currentUserId ? { id: currentUserId } : null;
-  const isOwner = Boolean(currentUserId && row.user_id === currentUserId);
-  const canComment = canAccessArtifact(actor, row, "comment", teamRole);
-  const canEdit = canAccessArtifact(actor, row, "edit", teamRole);
-  const canAdmin = canAccessArtifact(actor, row, "admin", teamRole);
+  const isOwner = Boolean(
+    !teamTokenScope && currentUserId && row.user_id === currentUserId
+  );
+  const canComment = canAccessArtifact(
+    actor,
+    row,
+    "comment",
+    teamRole,
+    teamTokenScope
+  );
+  const canEdit = canAccessArtifact(
+    actor,
+    row,
+    "edit",
+    teamRole,
+    teamTokenScope
+  );
+  const canAdmin = canAccessArtifact(
+    actor,
+    row,
+    "admin",
+    teamRole,
+    teamTokenScope
+  );
   const snippet = normalizeSearchSnippet(row.match_snippet);
   const summary: ArtifactSummary = {
     id: row.id,
@@ -613,6 +641,7 @@ export interface ListArtifactsOptions {
   folderPath?: string;
   unfiled?: boolean;
   team?: string;
+  teamTokenScope?: TeamTokenScope | null;
   limit?: number;
 }
 
@@ -631,12 +660,15 @@ export async function listArtifactsService(
 
   let targetTeamId: string | null = null;
   let targetTeamRole: TeamRole | null = null;
+  const teamTokenScope = options.teamTokenScope ?? null;
+  const requestedTeam = options.team?.trim() || teamTokenScope?.teamId;
 
-  if (options.team?.trim()) {
+  if (requestedTeam) {
     const resolved = await resolveTeamForUser(
       env.DB,
-      options.team.trim(),
-      actor.id
+      requestedTeam,
+      actor.id,
+      teamTokenScope
     );
     targetTeamId = resolved.team.id;
     targetTeamRole = resolved.role;
@@ -648,8 +680,12 @@ export async function listArtifactsService(
   if (targetTeamId) {
     conditions.push("a.team_id = ?");
     params.push(targetTeamId);
-    conditions.push("(a.visibility != 'private' OR a.user_id = ?)");
-    params.push(actor.id);
+    if (teamTokenScope) {
+      conditions.push("a.visibility != 'private'");
+    } else {
+      conditions.push("(a.visibility != 'private' OR a.user_id = ?)");
+      params.push(actor.id);
+    }
   } else {
     conditions.push("a.user_id = ?");
     params.push(actor.id);
@@ -810,7 +846,13 @@ export async function listArtifactsService(
         .all<ArtifactRow>();
 
       return (result.results ?? []).map((row) =>
-        serializeArtifactSummary(row, appOrigin, actor.id, targetTeamRole)
+        serializeArtifactSummary(
+          row,
+          appOrigin,
+          actor.id,
+          targetTeamRole,
+          teamTokenScope
+        )
       );
     }
 
@@ -836,7 +878,13 @@ export async function listArtifactsService(
     .all<ArtifactRow>();
 
   return (result.results ?? []).map((row) =>
-    serializeArtifactSummary(row, appOrigin, actor.id, targetTeamRole)
+    serializeArtifactSummary(
+      row,
+      appOrigin,
+      actor.id,
+      targetTeamRole,
+      teamTokenScope
+    )
   );
 }
 
@@ -845,7 +893,8 @@ export async function createArtifactService(
   appOrigin: string,
   actor: UserSummary,
   input: CreateArtifactInput,
-  source: EditSource
+  source: EditSource,
+  teamTokenScope?: TeamTokenScope | null
 ): Promise<ArtifactSummary> {
   const { title, type, content } = input;
   const sizeBytes = utf8ByteLength(content);
@@ -859,12 +908,14 @@ export async function createArtifactService(
 
   let targetTeamId: string | null = null;
   let targetTeamRole: TeamRole | null = null;
+  const requestedTeam = input.teamId?.trim() || teamTokenScope?.teamId;
 
-  if (input.teamId?.trim()) {
+  if (requestedTeam) {
     const resolved = await resolveTeamForUser(
       env.DB,
-      input.teamId.trim(),
-      actor.id
+      requestedTeam,
+      actor.id,
+      teamTokenScope
     );
     if (!canEditTeamContent(resolved.role)) {
       throw new ServiceError(
@@ -879,6 +930,14 @@ export async function createArtifactService(
 
   const visibility: ArtifactVisibility =
     input.visibility ?? (targetTeamId ? "team" : "public");
+
+  if (teamTokenScope && visibility === "private") {
+    throw new ServiceError(
+      400,
+      "VALIDATION_ERROR",
+      "Team bot tokens cannot create personal private drafts; use 'team' or 'public'"
+    );
+  }
 
   if (!targetTeamId && visibility === "team") {
     throw new ServiceError(
@@ -957,8 +1016,8 @@ export async function createArtifactService(
       ),
       env.DB.prepare(
         `INSERT INTO artifact_revisions
-           (id, artifact_id, version, title, r2_key, size_bytes, author_id, source, message, created_at)
-         VALUES (?, ?, 1, ?, ?, ?, ?, ?, ?, ?)`
+           (id, artifact_id, version, title, r2_key, size_bytes, author_id, bot_token_id, source, message, created_at)
+         VALUES (?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?)`
       ).bind(
         revId,
         id,
@@ -966,6 +1025,7 @@ export async function createArtifactService(
         r2Key,
         sizeBytes,
         actor.id,
+        teamTokenScope?.tokenId ?? null,
         source,
         message,
         now
@@ -1001,12 +1061,14 @@ export async function createArtifactService(
     createdAt: now,
     updatedAt: now,
     url: `${appOrigin}/a/${id}`,
-    isOwner: true,
+    isOwner: !teamTokenScope,
     canComment: true,
     canEdit: true,
-    canAdmin: targetTeamId
-      ? targetTeamRole === "admin" || targetTeamRole === "editor"
-      : true,
+    canAdmin: teamTokenScope
+      ? false
+      : targetTeamId
+        ? targetTeamRole === "admin" || targetTeamRole === "editor"
+        : true,
     authorName: actor.name,
   };
 }
@@ -1015,6 +1077,7 @@ export interface GetArtifactOptions {
   includeContent?: boolean;
   includeComments?: boolean;
   version?: number;
+  teamTokenScope?: TeamTokenScope | null;
 }
 
 export async function getArtifactService(
@@ -1039,16 +1102,35 @@ export async function getArtifactService(
     throw new ServiceError(404, "NOT_FOUND", "Artifact not found");
   }
 
+  const teamTokenScope = options.teamTokenScope ?? null;
   const teamRole = await getUserTeamRole(env.DB, row.team_id, actor?.id);
-  assertArtifactAccess(actor, row, "read", teamRole);
+  assertArtifactAccess(actor, row, "read", teamRole, teamTokenScope);
 
-  const canComment = canAccessArtifact(actor, row, "comment", teamRole);
-  const canEdit = canAccessArtifact(actor, row, "edit", teamRole);
-  const canAdmin = canAccessArtifact(actor, row, "admin", teamRole);
-  const isOwner = Boolean(actor && row.user_id === actor.id);
+  const canComment = canAccessArtifact(
+    actor,
+    row,
+    "comment",
+    teamRole,
+    teamTokenScope
+  );
+  const canEdit = canAccessArtifact(
+    actor,
+    row,
+    "edit",
+    teamRole,
+    teamTokenScope
+  );
+  const canAdmin = canAccessArtifact(
+    actor,
+    row,
+    "admin",
+    teamRole,
+    teamTokenScope
+  );
+  const isOwner = Boolean(!teamTokenScope && actor && row.user_id === actor.id);
 
   if (options.version !== undefined) {
-    assertArtifactAccess(actor, row, "comment", teamRole);
+    assertArtifactAccess(actor, row, "comment", teamRole, teamTokenScope);
 
     if (!Number.isSafeInteger(options.version) || options.version < 1) {
       throw new ServiceError(400, "VALIDATION_ERROR", "Invalid revision version");
@@ -1146,7 +1228,13 @@ export async function getArtifactService(
     } else {
       row.open_comment_count = await getOpenCommentCount(env.DB, row.id);
     }
-    const summary = serializeArtifactSummary(row, appOrigin, actor?.id, teamRole);
+    const summary = serializeArtifactSummary(
+      row,
+      appOrigin,
+      actor?.id,
+      teamRole,
+      teamTokenScope
+    );
     return {
       ...summary,
       rawUrl,
@@ -1155,7 +1243,13 @@ export async function getArtifactService(
     };
   }
 
-  const summary = serializeArtifactSummary(row, appOrigin, actor?.id, teamRole);
+  const summary = serializeArtifactSummary(
+    row,
+    appOrigin,
+    actor?.id,
+    teamRole,
+    teamTokenScope
+  );
   return {
     ...summary,
     rawUrl,
@@ -1169,7 +1263,8 @@ export async function updateArtifactService(
   actor: UserSummary,
   id: string,
   input: UpdateArtifactInput,
-  source: EditSource
+  source: EditSource,
+  teamTokenScope?: TeamTokenScope | null
 ): Promise<ArtifactSummary> {
   const existing = await env.DB.prepare(
     `SELECT a.*, u.name AS author_name, ${FOLDER_PATH_EXPR}
@@ -1185,7 +1280,7 @@ export async function updateArtifactService(
     throw new ServiceError(404, "NOT_FOUND", "Artifact not found");
   }
   const teamRole = await getUserTeamRole(env.DB, existing.team_id, actor.id);
-  assertArtifactAccess(actor, existing, "edit", teamRole);
+  assertArtifactAccess(actor, existing, "edit", teamRole, teamTokenScope);
 
   // Pre-write optimistic concurrency check BEFORE any side effects (folder creation or R2 writes)
   const currentVersion = Number(existing.version ?? 1);
@@ -1208,6 +1303,13 @@ export async function updateArtifactService(
   }
 
   const nextVisibility = input.visibility ?? existing.visibility;
+  if (teamTokenScope && nextVisibility === "private") {
+    throw new ServiceError(
+      400,
+      "VALIDATION_ERROR",
+      "Team bot tokens cannot set visibility to 'private'; use 'team' or 'public'"
+    );
+  }
   if (!existing.team_id && nextVisibility === "team") {
     throw new ServiceError(
       400,
@@ -1266,6 +1368,14 @@ export async function updateArtifactService(
   const typeChanged = nextType !== existing.type;
   const contentProvided = input.content !== undefined;
   const shouldCreateRevision = contentProvided || titleChanged || typeChanged;
+  const canAdmin = canAccessArtifact(
+    actor,
+    existing,
+    "admin",
+    teamRole,
+    teamTokenScope
+  );
+  const isOwner = Boolean(!teamTokenScope && existing.user_id === actor.id);
 
   // Branch A: Metadata-only update (visibility / folderId / folderPath) — do NOT bump version or touch R2
   if (!shouldCreateRevision) {
@@ -1319,6 +1429,7 @@ export async function updateArtifactService(
     return {
       id,
       userId: existing.user_id,
+      teamId: existing.team_id ?? null,
       title: existing.title,
       type: existing.type,
       visibility: nextVisibility,
@@ -1327,11 +1438,15 @@ export async function updateArtifactService(
       sizeBytes: Number(existing.size_bytes),
       version: currentVersion,
       lastEditSource: (existing.last_edit_source ?? "web") as EditSource,
+      lastEditedBy: existing.last_edited_by ?? existing.user_id,
       openCommentCount,
       createdAt: Number(existing.created_at),
       updatedAt: now,
       url: `${appOrigin}/a/${id}`,
-      isOwner: true,
+      isOwner,
+      canComment: true,
+      canEdit: true,
+      canAdmin,
       authorName: existing.author_name ?? actor.name,
     };
   }
@@ -1433,8 +1548,8 @@ export async function updateArtifactService(
   stmts.push(
     env.DB.prepare(
       `INSERT INTO artifact_revisions
-         (id, artifact_id, version, title, r2_key, size_bytes, author_id, source, message, created_at)
-       SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+         (id, artifact_id, version, title, r2_key, size_bytes, author_id, bot_token_id, source, message, created_at)
+       SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
        WHERE EXISTS (
          SELECT 1 FROM artifacts
          WHERE id = ? AND user_id = ? AND version = ? AND r2_key = ? AND updated_at = ?
@@ -1447,6 +1562,7 @@ export async function updateArtifactService(
       nextR2Key,
       nextSizeBytes,
       actor.id,
+      teamTokenScope?.tokenId ?? null,
       source,
       normalizedMessage,
       now,
@@ -1514,6 +1630,7 @@ export async function updateArtifactService(
   return {
     id,
     userId: existing.user_id,
+    teamId: existing.team_id ?? null,
     title: nextTitle,
     type: nextType,
     visibility: nextVisibility,
@@ -1522,11 +1639,15 @@ export async function updateArtifactService(
     sizeBytes: nextSizeBytes,
     version: nextVersion,
     lastEditSource: source,
+    lastEditedBy: actor.id,
     openCommentCount,
     createdAt: Number(existing.created_at),
     updatedAt: now,
     url: `${appOrigin}/a/${id}`,
-    isOwner: true,
+    isOwner,
+    canComment: true,
+    canEdit: true,
+    canAdmin,
     authorName: existing.author_name ?? actor.name,
   };
 }
@@ -1534,7 +1655,8 @@ export async function updateArtifactService(
 export async function deleteArtifactService(
   env: Env,
   actor: UserSummary,
-  id: string
+  id: string,
+  teamTokenScope?: TeamTokenScope | null
 ): Promise<{ ok: true; id: string }> {
   const existing = await env.DB.prepare(
     `SELECT id, user_id, team_id, visibility, r2_key FROM artifacts WHERE id = ?`
@@ -1548,7 +1670,7 @@ export async function deleteArtifactService(
     throw new ServiceError(404, "NOT_FOUND", "Artifact not found");
   }
   const teamRole = await getUserTeamRole(env.DB, existing.team_id, actor.id);
-  assertArtifactAccess(actor, existing, "admin", teamRole);
+  assertArtifactAccess(actor, existing, "admin", teamRole, teamTokenScope);
 
   // Collect ALL distinct R2 keys BEFORE deleting the artifact row (cascade wipes artifact_revisions)
   const revKeysResult = await env.DB.prepare(
@@ -1591,7 +1713,8 @@ export async function deleteArtifactService(
 export async function listRevisionsService(
   env: Env,
   actor: UserSummary,
-  artifactId: string
+  artifactId: string,
+  teamTokenScope?: TeamTokenScope | null
 ): Promise<{ revisions: ArtifactRevisionSummary[]; currentVersion: number }> {
   const artifact = await env.DB.prepare(
     `SELECT a.*, u.name AS author_name
@@ -1606,7 +1729,7 @@ export async function listRevisionsService(
     throw new ServiceError(404, "NOT_FOUND", "Artifact not found");
   }
   const teamRole = await getUserTeamRole(env.DB, artifact.team_id, actor.id);
-  assertArtifactAccess(actor, artifact, "comment", teamRole);
+  assertArtifactAccess(actor, artifact, "comment", teamRole, teamTokenScope);
 
   const res = await env.DB.prepare(
     `SELECT r.id, r.artifact_id, r.version, r.title, r.r2_key, r.size_bytes,
@@ -1638,7 +1761,10 @@ export async function getRevisionService(
   actor: UserSummary,
   artifactId: string,
   version: number,
-  options: { includeContent?: boolean } = {}
+  options: {
+    includeContent?: boolean;
+    teamTokenScope?: TeamTokenScope | null;
+  } = {}
 ): Promise<ArtifactRevisionDetail> {
   if (!Number.isSafeInteger(version) || version < 1) {
     throw new ServiceError(400, "VALIDATION_ERROR", "Invalid revision version");
@@ -1657,7 +1783,13 @@ export async function getRevisionService(
     throw new ServiceError(404, "NOT_FOUND", "Artifact not found");
   }
   const teamRole = await getUserTeamRole(env.DB, artifact.team_id, actor.id);
-  assertArtifactAccess(actor, artifact, "comment", teamRole);
+  assertArtifactAccess(
+    actor,
+    artifact,
+    "comment",
+    teamRole,
+    options.teamTokenScope
+  );
 
   const revRow = await resolveRevisionRow(env.DB, artifact, version);
   if (!revRow) {
@@ -1700,7 +1832,10 @@ export async function restoreRevisionService(
   artifactId: string,
   targetVersion: number,
   source: EditSource,
-  options: { message?: string | null } = {}
+  options: {
+    message?: string | null;
+    teamTokenScope?: TeamTokenScope | null;
+  } = {}
 ): Promise<ArtifactDetail> {
   if (!Number.isSafeInteger(targetVersion) || targetVersion < 1) {
     throw new ServiceError(400, "VALIDATION_ERROR", "Invalid revision version");
@@ -1719,8 +1854,9 @@ export async function restoreRevisionService(
   if (!existing) {
     throw new ServiceError(404, "NOT_FOUND", "Artifact not found");
   }
+  const teamTokenScope = options.teamTokenScope ?? null;
   const teamRole = await getUserTeamRole(env.DB, existing.team_id, actor.id);
-  assertArtifactAccess(actor, existing, "edit", teamRole);
+  assertArtifactAccess(actor, existing, "edit", teamRole, teamTokenScope);
 
   const targetRev = await resolveRevisionRow(env.DB, existing, targetVersion);
   if (!targetRev) {
@@ -1799,7 +1935,7 @@ export async function restoreRevisionService(
   stmts.push(
     env.DB.prepare(
       `UPDATE artifacts
-       SET title = ?, type = ?, r2_key = ?, size_bytes = ?, version = ?, last_edit_source = ?, updated_at = ?
+       SET title = ?, type = ?, r2_key = ?, size_bytes = ?, version = ?, last_edit_source = ?, last_edited_by = ?, updated_at = ?
        WHERE id = ? AND user_id = ? AND version = ?`
     ).bind(
       targetRev.title,
@@ -1808,6 +1944,7 @@ export async function restoreRevisionService(
       restoredSizeBytes,
       nextVersion,
       source,
+      actor.id,
       now,
       existing.id,
       existing.user_id,
@@ -1818,8 +1955,8 @@ export async function restoreRevisionService(
   stmts.push(
     env.DB.prepare(
       `INSERT INTO artifact_revisions
-         (id, artifact_id, version, title, r2_key, size_bytes, author_id, source, message, created_at)
-       SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+         (id, artifact_id, version, title, r2_key, size_bytes, author_id, bot_token_id, source, message, created_at)
+       SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
        WHERE EXISTS (
          SELECT 1 FROM artifacts
          WHERE id = ? AND user_id = ? AND version = ? AND r2_key = ? AND updated_at = ?
@@ -1832,6 +1969,7 @@ export async function restoreRevisionService(
       nextR2Key,
       restoredSizeBytes,
       actor.id,
+      teamTokenScope?.tokenId ?? null,
       source,
       restoreMessage,
       now,
@@ -1890,10 +2028,19 @@ export async function restoreRevisionService(
     visibility: existing.visibility,
   });
   const openCommentCount = await getOpenCommentCount(env.DB, existing.id);
+  const canAdmin = canAccessArtifact(
+    actor,
+    existing,
+    "admin",
+    teamRole,
+    teamTokenScope
+  );
+  const isOwner = Boolean(!teamTokenScope && existing.user_id === actor.id);
 
   return {
     id: existing.id,
     userId: existing.user_id,
+    teamId: existing.team_id ?? null,
     title: targetRev.title,
     type: restoredType,
     visibility: existing.visibility,
@@ -1902,11 +2049,15 @@ export async function restoreRevisionService(
     sizeBytes: restoredSizeBytes,
     version: nextVersion,
     lastEditSource: source,
+    lastEditedBy: actor.id,
     openCommentCount,
     createdAt: Number(existing.created_at),
     updatedAt: now,
     url: `${appOrigin}/a/${existing.id}`,
-    isOwner: true,
+    isOwner,
+    canComment: true,
+    canEdit: true,
+    canAdmin,
     authorName: existing.author_name ?? actor.name,
     rawUrl,
     ...(restoredType === "markdown" ? { content: restoredContent } : {}),
@@ -1917,7 +2068,8 @@ export async function listCommentsService(
   env: Env,
   actor: UserSummary,
   artifactId: string,
-  statusFilter: CommentStatusFilter = "all"
+  statusFilter: CommentStatusFilter = "all",
+  teamTokenScope?: TeamTokenScope | null
 ): Promise<{
   comments: ArtifactComment[];
   openCount: number;
@@ -1933,7 +2085,7 @@ export async function listCommentsService(
     throw new ServiceError(404, "NOT_FOUND", "Artifact not found");
   }
   const teamRole = await getUserTeamRole(env.DB, artifact.team_id, actor.id);
-  assertArtifactAccess(actor, artifact, "comment", teamRole);
+  assertArtifactAccess(actor, artifact, "comment", teamRole, teamTokenScope);
 
   return fetchArtifactComments(env.DB, artifactId, statusFilter);
 }
@@ -1943,7 +2095,8 @@ export async function createCommentService(
   actor: UserSummary,
   artifactId: string,
   input: CreateCommentInput,
-  source: EditSource
+  source: EditSource,
+  teamTokenScope?: TeamTokenScope | null
 ): Promise<ArtifactComment> {
   const artifact = await env.DB.prepare(
     `SELECT id, user_id, team_id, visibility, version FROM artifacts WHERE id = ?`
@@ -1957,7 +2110,7 @@ export async function createCommentService(
     throw new ServiceError(404, "NOT_FOUND", "Artifact not found");
   }
   const teamRole = await getUserTeamRole(env.DB, artifact.team_id, actor.id);
-  assertArtifactAccess(actor, artifact, "comment", teamRole);
+  assertArtifactAccess(actor, artifact, "comment", teamRole, teamTokenScope);
 
   const parentId = input.parentId?.trim() || null;
   if (parentId) {
@@ -2030,7 +2183,8 @@ export async function updateCommentService(
   actor: UserSummary,
   artifactId: string,
   commentId: string,
-  input: UpdateCommentInput
+  input: UpdateCommentInput,
+  teamTokenScope?: TeamTokenScope | null
 ): Promise<ArtifactComment> {
   const artifact = await env.DB.prepare(
     `SELECT id, user_id, team_id, visibility FROM artifacts WHERE id = ?`
@@ -2042,7 +2196,7 @@ export async function updateCommentService(
     throw new ServiceError(404, "NOT_FOUND", "Artifact not found");
   }
   const teamRole = await getUserTeamRole(env.DB, artifact.team_id, actor.id);
-  assertArtifactAccess(actor, artifact, "comment", teamRole);
+  assertArtifactAccess(actor, artifact, "comment", teamRole, teamTokenScope);
 
   const existing = await env.DB.prepare(
     `SELECT c.*, u.name AS author_name
@@ -2060,8 +2214,7 @@ export async function updateCommentService(
   if (
     input.body !== undefined &&
     existing.author_id !== actor.id &&
-    teamRole !== "admin" &&
-    artifact.user_id !== actor.id
+    (teamTokenScope || (teamRole !== "admin" && artifact.user_id !== actor.id))
   ) {
     throw new ServiceError(
       403,
@@ -2119,7 +2272,8 @@ export async function deleteCommentService(
   env: Env,
   actor: UserSummary,
   artifactId: string,
-  commentId: string
+  commentId: string,
+  teamTokenScope?: TeamTokenScope | null
 ): Promise<{ ok: true; id: string }> {
   const artifact = await env.DB.prepare(
     `SELECT id, user_id, team_id, visibility FROM artifacts WHERE id = ?`
@@ -2131,7 +2285,7 @@ export async function deleteCommentService(
     throw new ServiceError(404, "NOT_FOUND", "Artifact not found");
   }
   const teamRole = await getUserTeamRole(env.DB, artifact.team_id, actor.id);
-  assertArtifactAccess(actor, artifact, "comment", teamRole);
+  assertArtifactAccess(actor, artifact, "comment", teamRole, teamTokenScope);
 
   const existing = await env.DB.prepare(
     `SELECT id, author_id FROM artifact_comments WHERE id = ? AND artifact_id = ?`
@@ -2145,8 +2299,7 @@ export async function deleteCommentService(
 
   if (
     existing.author_id !== actor.id &&
-    teamRole !== "admin" &&
-    artifact.user_id !== actor.id
+    (teamTokenScope || (teamRole !== "admin" && artifact.user_id !== actor.id))
   ) {
     throw new ServiceError(
       403,

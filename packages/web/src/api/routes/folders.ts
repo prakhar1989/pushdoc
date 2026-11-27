@@ -280,12 +280,18 @@ export const foldersRoutes = new Hono<AppEnv>();
 // GET /api/folders — list Personal or Team n=2 folders with live artifact counts
 foldersRoutes.get("/", requireAuth, async (c) => {
   const user = c.get("user")!;
-  const teamParam = c.req.query("team")?.trim();
+  const teamTokenScope = c.get("teamTokenScope");
+  const teamParam = c.req.query("team")?.trim() || teamTokenScope?.teamId;
 
   let targetTeamId: string | null = null;
   if (teamParam) {
     try {
-      const resolved = await resolveTeamForUser(c.env.DB, teamParam, user.id);
+      const resolved = await resolveTeamForUser(
+        c.env.DB,
+        teamParam,
+        user.id,
+        teamTokenScope
+      );
       targetTeamId = resolved.team.id;
     } catch (err) {
       return handleFolderError(c, err);
@@ -392,11 +398,21 @@ foldersRoutes.post("/", requireAuth, async (c) => {
     );
   }
 
-  const rawTeam = parsed.data.teamId ?? c.req.query("team")?.trim() ?? null;
+  const teamTokenScope = c.get("teamTokenScope");
+  const rawTeam =
+    parsed.data.teamId ??
+    c.req.query("team")?.trim() ??
+    teamTokenScope?.teamId ??
+    null;
   let targetTeamId: string | null = null;
   if (rawTeam) {
     try {
-      const resolved = await resolveTeamForUser(c.env.DB, rawTeam, user.id);
+      const resolved = await resolveTeamForUser(
+        c.env.DB,
+        rawTeam,
+        user.id,
+        teamTokenScope
+      );
       if (!canEditTeamContent(resolved.role)) {
         return c.json(
           { error: "Only team editors and admins can create folders" },
@@ -554,7 +570,18 @@ foldersRoutes.put("/:id", requireAuth, async (c) => {
     return c.json({ error: "Folder not found" }, 404);
   }
 
-  if (existing.team_id) {
+  const teamTokenScope = c.get("teamTokenScope");
+  if (teamTokenScope) {
+    if (existing.team_id !== teamTokenScope.teamId) {
+      return c.json({ error: "Forbidden" }, 403);
+    }
+    if (!canEditTeamContent(teamTokenScope.role)) {
+      return c.json(
+        { error: "Only team editors and admins can rename folders" },
+        403
+      );
+    }
+  } else if (existing.team_id) {
     const role = await getUserTeamRole(c.env.DB, existing.team_id, user.id);
     if (!role) {
       return c.json({ error: "Folder not found" }, 404);
@@ -664,16 +691,31 @@ foldersRoutes.delete("/:id", requireAuth, async (c) => {
     return c.json({ error: "Folder not found" }, 404);
   }
 
-  if (existing.team_id) {
-    const role = await getUserTeamRole(c.env.DB, existing.team_id, user.id);
-    if (!role) {
-      return c.json({ error: "Folder not found" }, 404);
+  const teamTokenScope = c.get("teamTokenScope");
+  if (teamTokenScope) {
+    if (existing.team_id !== teamTokenScope.teamId) {
+      return c.json({ error: "Forbidden" }, 403);
     }
-    if (!canEditTeamContent(role)) {
+    if (!canEditTeamContent(teamTokenScope.role)) {
       return c.json(
         { error: "Only team editors and admins can delete folders" },
         403
       );
+    }
+  }
+
+  if (existing.team_id) {
+    if (!teamTokenScope) {
+      const role = await getUserTeamRole(c.env.DB, existing.team_id, user.id);
+      if (!role) {
+        return c.json({ error: "Folder not found" }, 404);
+      }
+      if (!canEditTeamContent(role)) {
+        return c.json(
+          { error: "Only team editors and admins can delete folders" },
+          403
+        );
+      }
     }
 
     await c.env.DB.prepare(

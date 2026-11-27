@@ -1,21 +1,30 @@
 import {
   FOLDER_COLORS,
   RESERVED_TEAM_SLUGS,
+  generateArtifactId,
   generateTeamId,
   generateTeamInviteId,
   normalizeTeamSlug,
   type CreateTeamInput,
   type CreateTeamInviteInput,
+  type CreateTeamTokenInput,
+  type TeamBotRole,
   type TeamInvitePreview,
   type TeamInviteSummary,
   type TeamMemberSummary,
   type TeamRole,
   type TeamSummary,
+  type TeamTokenSummary,
   type UpdateTeamInput,
   type UserSummary,
 } from "@artifacts/shared";
 import { canManageTeam } from "./access.js";
-import { generateInviteToken, sha256Hex } from "./crypto.js";
+import {
+  generateInviteToken,
+  generateTeamBearerToken,
+  sha256Hex,
+} from "./crypto.js";
+import type { TeamTokenScope } from "./env.js";
 import { ServiceError } from "./errors.js";
 
 export interface TeamRow {
@@ -153,7 +162,8 @@ export async function getUserTeamRole(
 export async function resolveTeamForUser(
   db: D1Database,
   teamIdOrSlug: string,
-  userId: string
+  userId: string,
+  teamTokenScope?: TeamTokenScope | null
 ): Promise<ResolvedTeamContext> {
   const key = teamIdOrSlug.trim();
   if (!key) {
@@ -169,6 +179,17 @@ export async function resolveTeamForUser(
     throw new ServiceError(404, "NOT_FOUND", "Team not found");
   }
 
+  if (teamTokenScope) {
+    if (team.id !== teamTokenScope.teamId) {
+      throw new ServiceError(
+        403,
+        "FORBIDDEN",
+        "Team bot token is confined to its assigned team"
+      );
+    }
+    return { team, role: teamTokenScope.role };
+  }
+
   const role = await getUserTeamRole(db, team.id, userId);
   if (!role) {
     throw new ServiceError(403, "FORBIDDEN", "You are not a member of this team");
@@ -179,8 +200,25 @@ export async function resolveTeamForUser(
 
 export async function listTeamsService(
   db: D1Database,
-  actor: UserSummary
+  actor: UserSummary,
+  teamTokenScope?: TeamTokenScope | null
 ): Promise<TeamSummary[]> {
+  if (teamTokenScope) {
+    const team = await db
+      .prepare(
+        `SELECT t.*,
+                (SELECT COUNT(*) FROM team_members m WHERE m.team_id = t.id) AS member_count,
+                (SELECT COUNT(*) FROM artifacts a
+                 WHERE a.team_id = t.id AND a.visibility != 'private') AS artifact_count
+         FROM teams t
+         WHERE t.id = ?`
+      )
+      .bind(teamTokenScope.teamId)
+      .first<Omit<TeamListRow, "role">>();
+    if (!team) return [];
+    return [serializeTeamSummary({ ...team, role: teamTokenScope.role })];
+  }
+
   const res = await db
     .prepare(
       `SELECT t.*,
@@ -794,4 +832,147 @@ export async function acceptTeamInviteService(
 
   const team = await getTeamService(db, actor, invite.team_id);
   return { team, alreadyMember: false };
+}
+
+interface TeamTokenRow {
+  id: string;
+  team_id: string;
+  user_id: string;
+  name: string;
+  token_prefix: string;
+  team_role: TeamBotRole;
+  last_used_at: number | null;
+  created_at: number;
+}
+
+export async function listTeamTokensService(
+  db: D1Database,
+  actor: UserSummary,
+  teamIdOrSlug: string,
+  teamTokenScope?: TeamTokenScope | null
+): Promise<TeamTokenSummary[]> {
+  const { team, role } = await resolveTeamForUser(
+    db,
+    teamIdOrSlug,
+    actor.id,
+    teamTokenScope
+  );
+  if (!canManageTeam(role)) {
+    throw new ServiceError(
+      403,
+      "FORBIDDEN",
+      "Only team admins can view CI / bot tokens"
+    );
+  }
+
+  const res = await db
+    .prepare(
+      `SELECT id, team_id, user_id, name, token_prefix, team_role, last_used_at, created_at
+       FROM api_tokens
+       WHERE team_id = ?
+       ORDER BY created_at DESC`
+    )
+    .bind(team.id)
+    .all<TeamTokenRow>();
+
+  return (res.results ?? []).map((row) => ({
+    id: row.id,
+    teamId: row.team_id,
+    name: row.name,
+    tokenPrefix: row.token_prefix,
+    role: row.team_role,
+    createdBy: row.user_id,
+    lastUsedAt: row.last_used_at === null ? null : Number(row.last_used_at),
+    createdAt: Number(row.created_at),
+  }));
+}
+
+export async function createTeamTokenService(
+  db: D1Database,
+  actor: UserSummary,
+  teamIdOrSlug: string,
+  input: CreateTeamTokenInput,
+  teamTokenScope?: TeamTokenScope | null
+): Promise<TeamTokenSummary & { token: string }> {
+  const { team, role } = await resolveTeamForUser(
+    db,
+    teamIdOrSlug,
+    actor.id,
+    teamTokenScope
+  );
+  if (!canManageTeam(role)) {
+    throw new ServiceError(
+      403,
+      "FORBIDDEN",
+      "Only team admins can create CI / bot tokens"
+    );
+  }
+
+  const id = generateArtifactId();
+  const rawToken = generateTeamBearerToken();
+  const tokenHash = await sha256Hex(rawToken);
+  const tokenPrefix = rawToken.slice(0, 16);
+  const now = Date.now();
+
+  await db
+    .prepare(
+      `INSERT INTO api_tokens (id, user_id, team_id, team_role, token_hash, token_prefix, name, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+    )
+    .bind(
+      id,
+      actor.id,
+      team.id,
+      input.role,
+      tokenHash,
+      tokenPrefix,
+      input.name,
+      now
+    )
+    .run();
+
+  return {
+    token: rawToken,
+    id,
+    teamId: team.id,
+    name: input.name,
+    tokenPrefix,
+    role: input.role,
+    createdBy: actor.id,
+    lastUsedAt: null,
+    createdAt: now,
+  };
+}
+
+export async function revokeTeamTokenService(
+  db: D1Database,
+  actor: UserSummary,
+  teamIdOrSlug: string,
+  tokenId: string,
+  teamTokenScope?: TeamTokenScope | null
+): Promise<{ ok: true; id: string }> {
+  const { team, role } = await resolveTeamForUser(
+    db,
+    teamIdOrSlug,
+    actor.id,
+    teamTokenScope
+  );
+  if (!canManageTeam(role)) {
+    throw new ServiceError(
+      403,
+      "FORBIDDEN",
+      "Only team admins can revoke CI / bot tokens"
+    );
+  }
+
+  const res = await db
+    .prepare(`DELETE FROM api_tokens WHERE id = ? AND team_id = ?`)
+    .bind(tokenId, team.id)
+    .run();
+
+  if ((res.meta?.changes ?? 0) === 0) {
+    throw new ServiceError(404, "NOT_FOUND", "Team token not found");
+  }
+
+  return { ok: true, id: tokenId };
 }

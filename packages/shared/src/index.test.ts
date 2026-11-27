@@ -101,7 +101,7 @@ describe("@artifacts/shared", () => {
     expect(EditSourceSchema.parse("web")).toBe("web");
     expect(EditSourceSchema.parse("cli")).toBe("cli");
     expect(EditSourceSchema.parse("mcp")).toBe("mcp");
-    expect(EditSourceSchema.safeParse("ci").success).toBe(false);
+    expect(EditSourceSchema.parse("ci")).toBe("ci");
     expect(EditSourceSchema.safeParse("unknown").success).toBe(false);
 
     expect(CommentStatusSchema.parse("open")).toBe("open");
