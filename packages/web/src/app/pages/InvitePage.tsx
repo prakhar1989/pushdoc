@@ -9,6 +9,7 @@ export interface InvitePageProps {
   code: string;
   user: UserSummary | null;
   providers: AuthProviders;
+  onSwitchAccount?: () => void;
 }
 
 export function InvitePage(props: InvitePageProps) {
@@ -104,6 +105,17 @@ export function InvitePage(props: InvitePageProps) {
             <div class="rounded-xl border border-[var(--danger)]/30 bg-[var(--danger-soft)] p-3.5 text-sm text-[var(--danger)]">
               {error()}
             </div>
+            <Show when={props.user}>
+              {(signedIn) => (
+                <p class="text-xs text-[var(--text-secondary)]">
+                  Signed in as{" "}
+                  <span class="font-medium text-[var(--text)]">
+                    {signedIn().email}
+                  </span>
+                  . Ask your team admin to share a fresh invite link.
+                </p>
+              )}
+            </Show>
             <button
               type="button"
               class="art-btn w-full justify-center"
@@ -139,8 +151,10 @@ export function InvitePage(props: InvitePageProps) {
                       {(em) => (
                         <>
                           {" "}
-                          · restricted to{" "}
-                          <span class="font-mono">{em()}</span>
+                          · invite created for{" "}
+                          <span class="font-mono text-[var(--text)]">
+                            {em()}
+                          </span>
                         </>
                       )}
                     </Show>
@@ -220,44 +234,94 @@ export function InvitePage(props: InvitePageProps) {
                     </div>
                   }
                 >
-                  {(signedIn) => (
-                    <div class="space-y-3">
-                      <p class="text-xs text-[var(--text-secondary)]">
-                        Signed in as{" "}
-                        <span class="font-medium text-[var(--text)]">
-                          {signedIn().email}
-                        </span>
-                      </p>
-                      <Show
-                        when={!inv().alreadyMember}
-                        fallback={
+                  {(signedIn) => {
+                    const hasEmailMismatch = () =>
+                      Boolean(
+                        inv().email &&
+                          inv().emailMatches === false &&
+                          !inv().alreadyMember
+                      );
+                    const extraCheckedCount = () =>
+                      Math.max(0, (inv().checkedEmails?.length ?? 1) - 1);
+
+                    return (
+                      <div class="space-y-3">
+                        <div class="flex items-center justify-between gap-2 text-xs text-[var(--text-secondary)]">
+                          <span class="truncate">
+                            Joining as{" "}
+                            <span class="font-medium text-[var(--text)]">
+                              {signedIn().email}
+                            </span>
+                          </span>
+                          <Show when={props.onSwitchAccount}>
+                            <button
+                              type="button"
+                              class="text-xs text-[var(--accent)] hover:underline bg-transparent border-0 p-0 cursor-pointer shrink-0"
+                              onClick={() => props.onSwitchAccount?.()}
+                            >
+                              Switch account
+                            </button>
+                          </Show>
+                        </div>
+
+                        <Show when={hasEmailMismatch()}>
+                          <div class="rounded-lg border border-[var(--border-strong)] bg-[var(--bg-subtle)] p-3 text-xs text-[var(--text-secondary)] space-y-1">
+                            <p class="text-[var(--text)] font-medium">
+                              Different email than the invite
+                            </p>
+                            <p>
+                              This invite was created for{" "}
+                              <span class="font-mono text-[var(--text)]">
+                                {inv().email}
+                              </span>
+                              , while you&apos;re signed in as{" "}
+                              <span class="font-mono text-[var(--text)]">
+                                {signedIn().email}
+                              </span>
+                              <Show when={extraCheckedCount() > 0}>
+                                {" "}
+                                (+{extraCheckedCount()} verified email
+                                {extraCheckedCount() === 1 ? "" : "s"} checked)
+                              </Show>
+                              . You can still join with this account using this
+                              one-time link, or switch accounts first.
+                            </p>
+                          </div>
+                        </Show>
+
+                        <Show
+                          when={!inv().alreadyMember}
+                          fallback={
+                            <button
+                              type="button"
+                              class="art-btn art-btn-primary w-full justify-center"
+                              onClick={() =>
+                                navigate(
+                                  buildWorkspaceUrl({
+                                    teamSlug: inv().teamSlug,
+                                  }),
+                                  { replace: true }
+                                )
+                              }
+                            >
+                              Open {inv().teamName}
+                            </button>
+                          }
+                        >
                           <button
                             type="button"
                             class="art-btn art-btn-primary w-full justify-center"
-                            onClick={() =>
-                              navigate(
-                                buildWorkspaceUrl({ teamSlug: inv().teamSlug }),
-                                { replace: true }
-                              )
-                            }
+                            disabled={joining()}
+                            onClick={() => void handleAccept()}
                           >
-                            Open {inv().teamName}
+                            {joining()
+                              ? "Joining…"
+                              : `Accept & Join ${inv().teamName}`}
                           </button>
-                        }
-                      >
-                        <button
-                          type="button"
-                          class="art-btn art-btn-primary w-full justify-center"
-                          disabled={joining()}
-                          onClick={() => void handleAccept()}
-                        >
-                          {joining()
-                            ? "Joining…"
-                            : `Join ${inv().teamName}`}
-                        </button>
-                      </Show>
-                    </div>
-                  )}
+                        </Show>
+                      </div>
+                    );
+                  }}
                 </Show>
               </Show>
             </div>

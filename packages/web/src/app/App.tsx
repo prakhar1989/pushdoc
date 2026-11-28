@@ -155,14 +155,16 @@ export function App() {
     return () => window.removeEventListener("keydown", onKeyDown);
   });
 
-  async function handleSignOut() {
+  async function handleSignOut(options?: { stayOnPage?: boolean }) {
     await api.signOut();
     writeCachedUser(null);
     clearDataCaches();
     setOwnershipById({});
     setUser(null);
     notify("Signed out");
-    navigate("/");
+    if (!options?.stayOnPage) {
+      navigate("/");
+    }
   }
 
   const artifactId = createMemo(() => matchArtifactRoute(location().pathname));
@@ -269,6 +271,7 @@ export function App() {
                 code={code()}
                 user={user()}
                 providers={providers()}
+                onSwitchAccount={() => void handleSignOut({ stayOnPage: true })}
               />
             )}
           </Match>

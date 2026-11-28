@@ -37,6 +37,7 @@ import type {
   ArtifactVisibility,
   EditSource,
   FolderSummary,
+  PendingTeamInvite,
   TeamSummary,
   UserSummary,
   VersionConflictResponse,
@@ -328,6 +329,15 @@ export function DashboardPage(props: DashboardPageProps) {
   const [teamSettingsOpen, setTeamSettingsOpen] = createSignal(false);
   const [moveToTeamArtifact, setMoveToTeamArtifact] =
     createSignal<ArtifactSummary | null>(null);
+  const [pendingInvites, setPendingInvites] = createSignal<PendingTeamInvite[]>(
+    []
+  );
+  const [checkedEmails, setCheckedEmails] = createSignal<string[]>([]);
+  const [acceptingInviteId, setAcceptingInviteId] = createSignal<string | null>(
+    null
+  );
+  const [showPasteInvite, setShowPasteInvite] = createSignal(false);
+  const [inviteLinkInput, setInviteLinkInput] = createSignal("");
 
   // Drawer, revision history, comments, and 409 conflict state
   const [drawerOpen, setDrawerOpen] = createSignal(false);
@@ -619,7 +629,7 @@ export function DashboardPage(props: DashboardPageProps) {
     try {
       const targetTeam =
         teamOverride !== undefined ? teamOverride : activeTeamSlug();
-      const [artList, folderRes, teamsRes] = await Promise.all([
+      const [artList, folderRes, teamsRes, pendingRes] = await Promise.all([
         targetTeam
           ? api
               .listArtifacts({ team: targetTeam })
@@ -629,10 +639,19 @@ export function DashboardPage(props: DashboardPageProps) {
         options?.skipTeams
           ? Promise.resolve(null)
           : api.listTeams().catch(() => ({ teams: [] })),
+        options?.skipTeams
+          ? Promise.resolve(null)
+          : api
+              .listPendingInvites()
+              .catch(() => ({ invites: [], checkedEmails: [] })),
       ]);
 
       if (teamsRes) {
         setTeams(teamsRes.teams);
+      }
+      if (pendingRes) {
+        setPendingInvites(pendingRes.invites);
+        setCheckedEmails(pendingRes.checkedEmails);
       }
 
       props.onOwnedIds?.(artList.map((a) => a.id));
@@ -688,6 +707,58 @@ export function DashboardPage(props: DashboardPageProps) {
       scrollToTop: false,
     });
     void loadWorkspace(nextTeamSlug, { skipTeams: true });
+  }
+
+  async function handleAcceptPendingInvite(inv: PendingTeamInvite) {
+    if (acceptingInviteId()) return;
+    setAcceptingInviteId(inv.id);
+    try {
+      const res = await api.acceptPendingInvite(inv.id);
+      setPendingInvites((prev) => prev.filter((item) => item.id !== inv.id));
+      setTeams((prev) =>
+        prev.some((t) => t.id === res.team.id) ? prev : [...prev, res.team]
+      );
+      notify(
+        res.alreadyMember
+          ? `You're already in ${res.team.name}`
+          : `Joined ${res.team.name}`
+      );
+      switchWorkspace(res.team.slug);
+    } catch (err) {
+      notify(
+        err instanceof Error ? err.message : "Unable to accept team invite"
+      );
+    } finally {
+      setAcceptingInviteId(null);
+    }
+  }
+
+  function handleOpenInviteLink(e: SubmitEvent) {
+    e.preventDefault();
+    const raw = inviteLinkInput().trim();
+    if (!raw) return;
+    let code = raw;
+    try {
+      const url = new URL(raw);
+      const match = url.pathname.match(/^\/invite\/([^/]+)/);
+      if (match?.[1]) {
+        code = decodeURIComponent(match[1]);
+      }
+    } catch {
+      const match = raw.match(/\/invite\/([^/?#]+)/);
+      if (match?.[1]) {
+        code = decodeURIComponent(match[1]);
+      }
+    }
+    code = code.trim();
+    if (!code) {
+      notify("Paste a valid invite link or code");
+      return;
+    }
+    setWorkspaceMenuOpen(false);
+    setShowPasteInvite(false);
+    setInviteLinkInput("");
+    navigate(`/invite/${encodeURIComponent(code)}`);
   }
 
   onSettled(() => {
@@ -2027,11 +2098,21 @@ export function DashboardPage(props: DashboardPageProps) {
                   </span>
                 </span>
               </span>
-              <ChevronDownIcon class="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
+              <span class="flex items-center gap-1.5 shrink-0">
+                <Show when={pendingInvites().length > 0}>
+                  <span
+                    class="px-1.5 py-0.5 rounded-full bg-[var(--accent)] text-white text-[10px] font-semibold leading-none"
+                    title={`${pendingInvites().length} pending team invite${pendingInvites().length === 1 ? "" : "s"}`}
+                  >
+                    {pendingInvites().length}
+                  </span>
+                </Show>
+                <ChevronDownIcon class="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
+              </span>
             </PopoverTrigger>
 
             <PopoverContent
-              class="art-popover-content w-60 p-1.5"
+              class="art-popover-content w-64 p-1.5"
               side="bottom"
               align="start"
               sideOffset={6}
@@ -2098,6 +2179,38 @@ export function DashboardPage(props: DashboardPageProps) {
                 }}
               </For>
 
+              <Show when={pendingInvites().length > 0}>
+                <div class="my-1.5 border-t border-[var(--border)]" />
+                <div class="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                  Pending invites
+                </div>
+                <div class="space-y-1 px-1">
+                  <For each={pendingInvites()}>
+                    {(inv) => (
+                      <div class="flex items-center justify-between gap-2 rounded-md border border-[var(--accent)]/25 bg-[var(--accent-soft)]/50 px-2 py-1.5 text-xs">
+                        <div class="min-w-0">
+                          <div class="font-medium text-[var(--text)] truncate">
+                            {inv.teamName}
+                          </div>
+                          <div class="text-[10px] text-[var(--text-muted)] truncate">
+                            <span class="capitalize">{inv.role}</span> ·{" "}
+                            {inv.email}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          class="art-btn art-btn-sm art-btn-primary shrink-0 text-[11px] py-0.5 px-2"
+                          disabled={acceptingInviteId() === inv.id}
+                          onClick={() => void handleAcceptPendingInvite(inv)}
+                        >
+                          {acceptingInviteId() === inv.id ? "Joining…" : "Join"}
+                        </button>
+                      </div>
+                    )}
+                  </For>
+                </div>
+              </Show>
+
               <div class="my-1.5 border-t border-[var(--border)]" />
 
               <Show when={activeTeam()}>
@@ -2125,8 +2238,83 @@ export function DashboardPage(props: DashboardPageProps) {
                 <PlusIcon class="w-3.5 h-3.5" />
                 <span>Create team workspace</span>
               </button>
+
+              <button
+                type="button"
+                class="w-full px-2 py-1.5 rounded-md flex items-center gap-2 text-xs text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text)] bg-transparent border-0 cursor-pointer text-left"
+                onClick={() => setShowPasteInvite((v) => !v)}
+              >
+                <UsersIcon class="w-3.5 h-3.5" />
+                <span>Join with invite link</span>
+              </button>
+
+              <Show when={showPasteInvite()}>
+                <form
+                  onSubmit={(e) => handleOpenInviteLink(e)}
+                  class="px-1.5 pt-1.5 pb-1 space-y-1.5"
+                >
+                  <div class="flex items-center gap-1">
+                    <input
+                      type="text"
+                      class="art-input flex-1 text-[11px] py-1 px-2"
+                      placeholder="Paste invite link or code"
+                      value={inviteLinkInput()}
+                      onInput={(e) => setInviteLinkInput(e.currentTarget.value)}
+                    />
+                    <button
+                      type="submit"
+                      class="art-btn art-btn-sm art-btn-primary text-[11px] py-1 px-2 shrink-0"
+                    >
+                      Open
+                    </button>
+                  </div>
+                  <Show when={pendingInvites().length === 0}>
+                    <p class="text-[10px] text-[var(--text-muted)] leading-snug">
+                      Signed in as{" "}
+                      <span class="font-mono text-[var(--text-secondary)]">
+                        {props.user.email}
+                      </span>
+                      <Show when={checkedEmails().length > 1}>
+                        {" "}
+                        (+{checkedEmails().length - 1} verified GitHub email
+                        {checkedEmails().length - 1 === 1 ? "" : "s"} checked)
+                      </Show>
+                      . No pending team invite matches these emails.
+                    </p>
+                  </Show>
+                </form>
+              </Show>
             </PopoverContent>
           </Popover>
+
+          <Show when={pendingInvites().length > 0}>
+            <div class="pt-1 space-y-1.5">
+              <For each={pendingInvites()}>
+                {(inv) => (
+                  <div class="rounded-lg border border-[var(--accent)]/30 bg-[var(--accent-soft)]/50 px-2.5 py-2 space-y-1.5">
+                    <div class="text-[11px] leading-snug text-[var(--text)]">
+                      Invited to join{" "}
+                      <strong class="font-semibold">{inv.teamName}</strong> as{" "}
+                      <span class="capitalize">{inv.role}</span>
+                    </div>
+                    <div class="text-[10px] font-mono text-[var(--text-muted)] truncate">
+                      Matched {inv.email}
+                    </div>
+                    <button
+                      type="button"
+                      class="art-btn art-btn-sm art-btn-primary w-full justify-center text-[11px] py-1"
+                      disabled={acceptingInviteId() === inv.id}
+                      onClick={() => void handleAcceptPendingInvite(inv)}
+                    >
+                      {acceptingInviteId() === inv.id
+                        ? "Joining…"
+                        : `Join ${inv.teamName}`}
+                    </button>
+                  </div>
+                )}
+              </For>
+            </div>
+          </Show>
         </div>
 
         {/* Projects & Nested Subfolders */}

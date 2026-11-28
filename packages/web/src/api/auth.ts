@@ -3,6 +3,10 @@ import type { MiddlewareHandler } from "hono";
 import type { UserSummary } from "@artifacts/shared";
 import { sha256Hex } from "./crypto.js";
 import { getAppOrigin, type AppEnv, type Env } from "./env.js";
+import {
+  ensurePrimaryUserEmail,
+  syncGitHubUserEmails,
+} from "./user-emails.js";
 
 export function getAuthProviders(env: Env) {
   const github = Boolean(env.GITHUB_CLIENT_ID && env.GITHUB_CLIENT_SECRET);
@@ -65,6 +69,48 @@ function buildAuth(env: Env, origin: string) {
             },
           }
         : {}),
+    },
+    databaseHooks: {
+      user: {
+        create: {
+          after: async (user) => {
+            await ensurePrimaryUserEmail(env.DB, user.id, user.email).catch(
+              () => undefined
+            );
+          },
+        },
+        update: {
+          after: async (user) => {
+            await ensurePrimaryUserEmail(env.DB, user.id, user.email).catch(
+              () => undefined
+            );
+          },
+        },
+      },
+      account: {
+        create: {
+          after: async (account) => {
+            if (account.providerId === "github" && account.accessToken) {
+              await syncGitHubUserEmails(
+                env.DB,
+                account.userId,
+                account.accessToken
+              ).catch(() => undefined);
+            }
+          },
+        },
+        update: {
+          after: async (account) => {
+            if (account.providerId === "github" && account.accessToken) {
+              await syncGitHubUserEmails(
+                env.DB,
+                account.userId,
+                account.accessToken
+              ).catch(() => undefined);
+            }
+          },
+        },
+      },
     },
     session: {
       expiresIn: 60 * 60 * 24 * 30, // 30 days

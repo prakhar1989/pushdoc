@@ -8,6 +8,7 @@ import {
   type CreateTeamInput,
   type CreateTeamInviteInput,
   type CreateTeamTokenInput,
+  type PendingTeamInvite,
   type TeamBotRole,
   type TeamInvitePreview,
   type TeamInviteSummary,
@@ -26,6 +27,14 @@ import {
 } from "./crypto.js";
 import type { TeamTokenScope } from "./env.js";
 import { ServiceError } from "./errors.js";
+import {
+  ensurePrimaryUserEmail,
+  listUserEmails,
+  maybeRefreshGitHubEmailsForUser,
+  normalizeEmail,
+} from "./user-emails.js";
+
+const DEFAULT_EMAIL_INVITE_EXPIRY_DAYS = 7;
 
 export interface TeamRow {
   id: string;
@@ -612,13 +621,19 @@ export async function createTeamInviteService(
   const id = generateTeamInviteId();
   const code = generateInviteToken();
   const tokenHash = await sha256Hex(code);
-  const email = input.email ? input.email.trim().toLowerCase() : null;
+  const email = input.email ? normalizeEmail(input.email) : null;
   const maxUses =
     input.maxUses !== undefined ? input.maxUses : email ? 1 : null;
   const now = Date.now();
+  const effectiveExpiryDays =
+    input.expiresInDays !== undefined
+      ? input.expiresInDays
+      : email
+        ? DEFAULT_EMAIL_INVITE_EXPIRY_DAYS
+        : null;
   const expiresAt =
-    input.expiresInDays !== undefined && input.expiresInDays !== null
-      ? now + input.expiresInDays * 24 * 60 * 60 * 1000
+    effectiveExpiryDays !== null
+      ? now + effectiveExpiryDays * 24 * 60 * 60 * 1000
       : null;
 
   await db
@@ -658,6 +673,74 @@ export async function createTeamInviteService(
   };
 }
 
+export async function regenerateTeamInviteService(
+  db: D1Database,
+  appOrigin: string,
+  actor: UserSummary,
+  teamIdOrSlug: string,
+  inviteId: string
+): Promise<TeamInviteSummary & { code: string; inviteUrl: string }> {
+  const { team, role } = await resolveTeamForUser(db, teamIdOrSlug, actor.id);
+  if (!canManageTeam(role)) {
+    throw new ServiceError(
+      403,
+      "FORBIDDEN",
+      "Only team admins can regenerate invite links"
+    );
+  }
+
+  const existing = await db
+    .prepare(
+      `SELECT * FROM team_invites
+       WHERE id = ? AND team_id = ? AND revoked_at IS NULL`
+    )
+    .bind(inviteId, team.id)
+    .first<TeamInviteRow>();
+
+  if (!existing) {
+    throw new ServiceError(404, "NOT_FOUND", "Invite not found");
+  }
+  if (
+    existing.max_uses !== null &&
+    existing.max_uses !== undefined &&
+    Number(existing.use_count ?? 0) >= Number(existing.max_uses)
+  ) {
+    throw new ServiceError(
+      400,
+      "VALIDATION_ERROR",
+      "This invite has already been used"
+    );
+  }
+
+  const now = Date.now();
+  const code = generateInviteToken();
+  const tokenHash = await sha256Hex(code);
+  const minExpiry = now + DEFAULT_EMAIL_INVITE_EXPIRY_DAYS * 24 * 60 * 60 * 1000;
+  const nextExpiresAt =
+    existing.email || existing.expires_at !== null
+      ? Math.max(Number(existing.expires_at ?? 0), minExpiry)
+      : null;
+
+  await db
+    .prepare(
+      `UPDATE team_invites
+       SET token_hash = ?, expires_at = ?
+       WHERE id = ? AND team_id = ? AND revoked_at IS NULL`
+    )
+    .bind(tokenHash, nextExpiresAt, inviteId, team.id)
+    .run();
+
+  const inviteUrl = `${appOrigin}/invite/${code}`;
+  return {
+    ...serializeTeamInvite(
+      { ...existing, token_hash: tokenHash, expires_at: nextExpiresAt },
+      inviteUrl
+    ),
+    code,
+    inviteUrl,
+  };
+}
+
 export async function revokeTeamInviteService(
   db: D1Database,
   actor: UserSummary,
@@ -687,6 +770,164 @@ export async function revokeTeamInviteService(
   }
 
   return { ok: true, id: inviteId };
+}
+
+export async function listPendingTeamInvitesService(
+  db: D1Database,
+  actor: UserSummary,
+  options?: { fetchImpl?: typeof fetch }
+): Promise<{ invites: PendingTeamInvite[]; checkedEmails: string[] }> {
+  await ensurePrimaryUserEmail(db, actor.id, actor.email);
+  await maybeRefreshGitHubEmailsForUser(
+    db,
+    actor.id,
+    actor.email,
+    options?.fetchImpl
+  );
+
+  const now = Date.now();
+  const [rows, checkedEmails] = await Promise.all([
+    db
+      .prepare(
+        `SELECT ti.*, t.slug AS team_slug, t.name AS team_name, t.color AS team_color
+         FROM team_invites ti
+         INNER JOIN teams t ON t.id = ti.team_id
+         WHERE ti.revoked_at IS NULL
+           AND ti.email IS NOT NULL
+           AND (ti.expires_at IS NULL OR ti.expires_at > ?)
+           AND (ti.max_uses IS NULL OR ti.use_count < ti.max_uses)
+           AND LOWER(ti.email) IN (
+             SELECT email FROM user_emails WHERE user_id = ?
+           )
+           AND NOT EXISTS (
+             SELECT 1 FROM team_members tm
+             WHERE tm.team_id = ti.team_id AND tm.user_id = ?
+           )
+         ORDER BY ti.created_at DESC`
+      )
+      .bind(now, actor.id, actor.id)
+      .all<TeamInviteWithTeamRow>(),
+    listUserEmails(db, actor.id, actor.email),
+  ]);
+
+  const invites: PendingTeamInvite[] = (rows.results ?? []).map((row) => ({
+    id: row.id,
+    teamId: row.team_id,
+    teamSlug: row.team_slug,
+    teamName: row.team_name,
+    teamColor: row.team_color ?? null,
+    role: row.role,
+    email: row.email!,
+    expiresAt:
+      row.expires_at === null || row.expires_at === undefined
+        ? null
+        : Number(row.expires_at),
+    createdAt: Number(row.created_at),
+  }));
+
+  return { invites, checkedEmails };
+}
+
+export async function acceptPendingTeamInviteService(
+  db: D1Database,
+  actor: UserSummary,
+  inviteId: string
+): Promise<{ team: TeamSummary; alreadyMember: boolean }> {
+  const invite = await db
+    .prepare(
+      `SELECT i.*, t.slug AS team_slug, t.name AS team_name, t.color AS team_color
+       FROM team_invites i
+       INNER JOIN teams t ON t.id = i.team_id
+       WHERE i.id = ?`
+    )
+    .bind(inviteId)
+    .first<TeamInviteWithTeamRow>();
+
+  if (!invite || !invite.email) {
+    throw new ServiceError(404, "NOT_FOUND", "Pending invite not found");
+  }
+
+  const existingRole = await getUserTeamRole(db, invite.team_id, actor.id);
+  if (existingRole) {
+    const team = await getTeamService(db, actor, invite.team_id);
+    return { team, alreadyMember: true };
+  }
+
+  const now = Date.now();
+  if (invite.revoked_at !== null && invite.revoked_at !== undefined) {
+    throw new ServiceError(
+      400,
+      "VALIDATION_ERROR",
+      "This invite has been revoked"
+    );
+  }
+  if (
+    invite.expires_at !== null &&
+    invite.expires_at !== undefined &&
+    Number(invite.expires_at) <= now
+  ) {
+    throw new ServiceError(400, "VALIDATION_ERROR", "This invite has expired");
+  }
+  if (
+    invite.max_uses !== null &&
+    invite.max_uses !== undefined &&
+    Number(invite.use_count ?? 0) >= Number(invite.max_uses)
+  ) {
+    throw new ServiceError(
+      400,
+      "VALIDATION_ERROR",
+      "This invite has already been used"
+    );
+  }
+
+  await ensurePrimaryUserEmail(db, actor.id, actor.email);
+  const checkedEmails = await listUserEmails(db, actor.id, actor.email);
+  const targetEmail = normalizeEmail(invite.email);
+  if (!checkedEmails.includes(targetEmail)) {
+    const extraCount = Math.max(0, checkedEmails.length - 1);
+    const extraNote =
+      extraCount > 0
+        ? ` (+${extraCount} verified email${extraCount === 1 ? "" : "s"} checked)`
+        : "";
+    throw new ServiceError(
+      403,
+      "FORBIDDEN",
+      `Signed in as ${actor.email}${extraNote}. No verified email matches this invite for ${invite.email}. Ask your team admin for the direct invite link.`
+    );
+  }
+
+  const updateRes = await db
+    .prepare(
+      `UPDATE team_invites
+       SET use_count = use_count + 1,
+           accepted_by_user_id = ?,
+           accepted_at = ?
+       WHERE id = ?
+         AND revoked_at IS NULL
+         AND (expires_at IS NULL OR expires_at > ?)
+         AND (max_uses IS NULL OR use_count < max_uses)`
+    )
+    .bind(actor.id, now, invite.id, now)
+    .run();
+
+  if ((updateRes.meta?.changes ?? 0) === 0) {
+    throw new ServiceError(
+      400,
+      "VALIDATION_ERROR",
+      "This invite is no longer valid"
+    );
+  }
+
+  await db
+    .prepare(
+      `INSERT OR IGNORE INTO team_members (team_id, user_id, role, joined_at)
+       VALUES (?, ?, ?, ?)`
+    )
+    .bind(invite.team_id, actor.id, invite.role, now)
+    .run();
+
+  const team = await getTeamService(db, actor, invite.team_id);
+  return { team, alreadyMember: false };
 }
 
 async function lookupInviteByCode(
@@ -729,9 +970,19 @@ export async function previewTeamInviteService(
     Number(invite.use_count ?? 0) >= Number(invite.max_uses);
 
   let alreadyMember: boolean | undefined;
+  let emailMatches: boolean | undefined;
+  let checkedEmails: string[] | undefined;
+
   if (actor) {
-    const existingRole = await getUserTeamRole(db, invite.team_id, actor.id);
+    const [existingRole, emails] = await Promise.all([
+      getUserTeamRole(db, invite.team_id, actor.id),
+      listUserEmails(db, actor.id, actor.email),
+    ]);
     alreadyMember = Boolean(existingRole);
+    checkedEmails = emails;
+    emailMatches = invite.email
+      ? emails.includes(normalizeEmail(invite.email))
+      : true;
   }
 
   return {
@@ -749,6 +1000,8 @@ export async function previewTeamInviteService(
     revoked,
     exhausted,
     ...(alreadyMember !== undefined ? { alreadyMember } : {}),
+    ...(emailMatches !== undefined ? { emailMatches } : {}),
+    ...(checkedEmails !== undefined ? { checkedEmails } : {}),
   };
 }
 
@@ -770,14 +1023,22 @@ export async function acceptTeamInviteService(
 
   const now = Date.now();
   if (invite.revoked_at !== null && invite.revoked_at !== undefined) {
-    throw new ServiceError(400, "VALIDATION_ERROR", "This invite link has been revoked");
+    throw new ServiceError(
+      400,
+      "VALIDATION_ERROR",
+      "This invite link has been revoked"
+    );
   }
   if (
     invite.expires_at !== null &&
     invite.expires_at !== undefined &&
     Number(invite.expires_at) <= now
   ) {
-    throw new ServiceError(400, "VALIDATION_ERROR", "This invite link has expired");
+    throw new ServiceError(
+      400,
+      "VALIDATION_ERROR",
+      "This invite link has expired"
+    );
   }
   if (
     invite.max_uses !== null &&
@@ -790,28 +1051,21 @@ export async function acceptTeamInviteService(
       "This invite link has reached its maximum uses"
     );
   }
-  if (
-    invite.email &&
-    invite.email.trim().toLowerCase() !== actor.email.trim().toLowerCase()
-  ) {
-    throw new ServiceError(
-      403,
-      "FORBIDDEN",
-      `This invite is restricted to ${invite.email}`
-    );
-  }
 
-  // Atomically increment use_count with guard, then insert membership
+  // Possession of the high-entropy, single-use, expiring token authorizes
+  // joining even if the signed-in account's email differs from invite.email.
   const updateRes = await db
     .prepare(
       `UPDATE team_invites
-       SET use_count = use_count + 1
+       SET use_count = use_count + 1,
+           accepted_by_user_id = ?,
+           accepted_at = ?
        WHERE id = ?
          AND revoked_at IS NULL
          AND (expires_at IS NULL OR expires_at > ?)
          AND (max_uses IS NULL OR use_count < max_uses)`
     )
-    .bind(invite.id, now)
+    .bind(actor.id, now, invite.id, now)
     .run();
 
   if ((updateRes.meta?.changes ?? 0) === 0) {

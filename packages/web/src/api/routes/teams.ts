@@ -10,17 +10,20 @@ import { requireAuth } from "../auth.js";
 import { getAppOrigin, type AppEnv } from "../env.js";
 import { ServiceError } from "../errors.js";
 import {
+  acceptPendingTeamInviteService,
   acceptTeamInviteService,
   createTeamInviteService,
   createTeamService,
   createTeamTokenService,
   deleteTeamService,
   getTeamService,
+  listPendingTeamInvitesService,
   listTeamInvitesService,
   listTeamMembersService,
   listTeamTokensService,
   listTeamsService,
   previewTeamInviteService,
+  regenerateTeamInviteService,
   removeTeamMemberService,
   revokeTeamInviteService,
   revokeTeamTokenService,
@@ -262,6 +265,31 @@ teamsRoutes.post("/:team/invites", requireAuth, async (c) => {
   }
 });
 
+// POST /api/teams/:team/invites/:inviteId/regenerate — rotate token and return fresh link (admin only)
+teamsRoutes.post(
+  "/:team/invites/:inviteId/regenerate",
+  requireAuth,
+  async (c) => {
+    if (c.get("teamTokenScope")) {
+      return c.json({ error: "Team bot tokens cannot manage invites" }, 403);
+    }
+    const user = c.get("user")!;
+    const appOrigin = getAppOrigin(c.env, c.req.raw);
+    try {
+      const invite = await regenerateTeamInviteService(
+        c.env.DB,
+        appOrigin,
+        user,
+        c.req.param("team"),
+        c.req.param("inviteId")
+      );
+      return c.json(invite);
+    } catch (err) {
+      return handleTeamError(c, err);
+    }
+  }
+);
+
 // DELETE /api/teams/:team/invites/:inviteId — revoke an invite (admin only)
 teamsRoutes.delete("/:team/invites/:inviteId", requireAuth, async (c) => {
   if (c.get("teamTokenScope")) {
@@ -341,6 +369,40 @@ teamsRoutes.delete("/:team/tokens/:tokenId", requireAuth, async (c) => {
 });
 
 export const invitesRoutes = new Hono<AppEnv>();
+
+// GET /api/invites/pending — list pending email invites matching any of the user's verified emails
+invitesRoutes.get("/pending", requireAuth, async (c) => {
+  c.header("X-Robots-Tag", "noindex, nofollow");
+  if (c.get("teamTokenScope")) {
+    return c.json({ invites: [], checkedEmails: [] });
+  }
+  const user = c.get("user")!;
+  try {
+    const result = await listPendingTeamInvitesService(c.env.DB, user);
+    return c.json(result);
+  } catch (err) {
+    return handleTeamError(c, err);
+  }
+});
+
+// POST /api/invites/pending/:inviteId/accept — accept an email-matched pending invite
+invitesRoutes.post("/pending/:inviteId/accept", requireAuth, async (c) => {
+  c.header("X-Robots-Tag", "noindex, nofollow");
+  if (c.get("teamTokenScope")) {
+    return c.json({ error: "Team bot tokens cannot accept team invites" }, 403);
+  }
+  const user = c.get("user")!;
+  try {
+    const result = await acceptPendingTeamInviteService(
+      c.env.DB,
+      user,
+      c.req.param("inviteId")
+    );
+    return c.json(result);
+  } catch (err) {
+    return handleTeamError(c, err);
+  }
+});
 
 // GET /api/invites/:code — preview invite metadata (works before or after sign-in)
 invitesRoutes.get("/:code", async (c) => {

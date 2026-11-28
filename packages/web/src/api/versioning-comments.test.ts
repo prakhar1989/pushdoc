@@ -44,6 +44,7 @@ const MIGRATION_FILES = [
   "0005_versioning_and_comments.sql",
   "0006_teams.sql",
   "0007_team_bot_tokens.sql",
+  "0008_user_emails.sql",
 ] as const;
 
 function toSqlParam(v: unknown): SQLInputValue {

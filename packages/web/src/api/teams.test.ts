@@ -8,6 +8,7 @@ import type {
   ArtifactDetail,
   ArtifactSummary,
   FolderSummary,
+  PendingTeamInvite,
   TeamInvitePreview,
   TeamInviteSummary,
   TeamMemberSummary,
@@ -24,6 +25,7 @@ import { mcpRoutes } from "./routes/mcp.js";
 import { sandboxRoutes } from "./routes/sandbox.js";
 import { invitesRoutes, teamsRoutes } from "./routes/teams.js";
 import { tokensRoutes } from "./routes/tokens.js";
+import { syncGitHubUserEmails } from "./user-emails.js";
 
 const MIGRATIONS_DIR = fileURLToPath(
   new URL("../../migrations", import.meta.url)
@@ -36,6 +38,7 @@ const MIGRATION_FILES = [
   "0005_versioning_and_comments.sql",
   "0006_teams.sql",
   "0007_team_bot_tokens.sql",
+  "0008_user_emails.sql",
 ] as const;
 
 function toSqlParam(v: unknown): SQLInputValue {
@@ -538,20 +541,31 @@ describe("Teams Phase 1 — Team CRUD, Invites & Members", () => {
       body: { role: "viewer", email: "carol@acme.dev" },
     });
     expect(emailInvRes.status).toBe(201);
-    const emailInv = (await emailInvRes.json()) as { id: string; code: string };
+    const emailInv = (await emailInvRes.json()) as {
+      id: string;
+      code: string;
+      expiresAt: number | null;
+    };
+    expect(emailInv.expiresAt).toBeTypeOf("number");
 
-    // Dave (wrong email) rejected
-    const wrongEmailRes = await h.req(`/api/invites/${emailInv.code}/accept`, {
-      method: "POST",
-      user: h.users.dave,
-    });
+    // Dave (wrong email) cannot accept Carol's pending invite by ID without the token
+    const wrongEmailRes = await h.req(
+      `/api/invites/pending/${emailInv.id}/accept`,
+      {
+        method: "POST",
+        user: h.users.dave,
+      }
+    );
     expect(wrongEmailRes.status).toBe(403);
 
-    // Carol accepts email-bound invite
-    const acceptCarol = await h.req(`/api/invites/${emailInv.code}/accept`, {
-      method: "POST",
-      user: h.users.carol,
-    });
+    // Carol sees and accepts her pending invite automatically
+    const acceptCarol = await h.req(
+      `/api/invites/pending/${emailInv.id}/accept`,
+      {
+        method: "POST",
+        user: h.users.carol,
+      }
+    );
     expect(acceptCarol.status).toBe(200);
 
     // Non-admin (Bob) cannot update team or revoke invites
@@ -1238,5 +1252,287 @@ describe("Teams Phase 4 — Team-Scoped CI / Bot Tokens", () => {
       bearerToken: editorTok.token,
     });
     expect(afterRevoke.status).toBe(401);
+  });
+});
+
+describe("Multi-Email GitHub Auth & Team Invites", () => {
+  function mockGitHubEmailsFetch(
+    emails: Array<{ email: string; primary: boolean; verified: boolean }>
+  ): typeof fetch {
+    return (async () =>
+      new Response(JSON.stringify(emails), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      })) as typeof fetch;
+  }
+
+  it("matches pending invites via verified secondary GitHub email and rejects unverified emails", async () => {
+    const h = createHarness();
+
+    const createTeam = await h.req("/api/teams", {
+      method: "POST",
+      user: h.users.alice,
+      body: { name: "Platform", slug: "platform" },
+    });
+    expect(createTeam.status).toBe(201);
+
+    // Admin invites Bob's secondary Gmail and an unverified spoofed address
+    const gmailInviteRes = await h.req("/api/teams/platform/invites", {
+      method: "POST",
+      user: h.users.alice,
+      body: { role: "editor", email: "Bob.Personal@Gmail.com" },
+    });
+    expect(gmailInviteRes.status).toBe(201);
+    const gmailInvite = (await gmailInviteRes.json()) as TeamInviteSummary & {
+      code: string;
+      inviteUrl: string;
+    };
+    expect(gmailInvite.email).toBe("bob.personal@gmail.com");
+    expect(gmailInvite.maxUses).toBe(1);
+    expect(gmailInvite.expiresAt).toBeTypeOf("number");
+
+    const spoofInviteRes = await h.req("/api/teams/platform/invites", {
+      method: "POST",
+      user: h.users.alice,
+      body: { role: "admin", email: "ceo@acme.dev" },
+    });
+    expect(spoofInviteRes.status).toBe(201);
+    const spoofInvite = (await spoofInviteRes.json()) as { id: string };
+
+    // Sync Bob's GitHub emails: primary (bob@acme.dev), verified secondary (bob.personal@gmail.com),
+    // and unverified spoofed email (ceo@acme.dev)
+    await syncGitHubUserEmails(h.env.DB, h.users.bob.id, "gho_test_token", {
+      primaryEmail: h.users.bob.email,
+      fetchImpl: mockGitHubEmailsFetch([
+        { email: "bob@acme.dev", primary: true, verified: true },
+        { email: "Bob.Personal@gmail.com", primary: false, verified: true },
+        { email: "ceo@acme.dev", primary: false, verified: false },
+      ]),
+    });
+
+    // Pending invite lookup matches ONLY the verified secondary email, NOT the unverified one
+    const pendingRes = await h.req("/api/invites/pending", {
+      user: h.users.bob,
+    });
+    expect(pendingRes.status).toBe(200);
+    const pendingBody = (await pendingRes.json()) as {
+      invites: PendingTeamInvite[];
+      checkedEmails: string[];
+    };
+    expect(pendingBody.invites).toHaveLength(1);
+    expect(pendingBody.invites[0].id).toBe(gmailInvite.id);
+    expect(pendingBody.invites[0].teamSlug).toBe("platform");
+    expect(pendingBody.checkedEmails).toContain("bob@acme.dev");
+    expect(pendingBody.checkedEmails).toContain("bob.personal@gmail.com");
+    expect(pendingBody.checkedEmails).not.toContain("ceo@acme.dev");
+
+    // Attempting to accept the unverified-email invite by ID is strictly rejected (403)
+    const spoofAccept = await h.req(
+      `/api/invites/pending/${spoofInvite.id}/accept`,
+      {
+        method: "POST",
+        user: h.users.bob,
+      }
+    );
+    expect(spoofAccept.status).toBe(403);
+
+    // Accepting the verified secondary-email invite succeeds
+    const acceptRes = await h.req(
+      `/api/invites/pending/${gmailInvite.id}/accept`,
+      {
+        method: "POST",
+        user: h.users.bob,
+      }
+    );
+    expect(acceptRes.status).toBe(200);
+    const accepted = (await acceptRes.json()) as {
+      team: TeamSummary;
+      alreadyMember: boolean;
+    };
+    expect(accepted.alreadyMember).toBe(false);
+    expect(accepted.team.slug).toBe("platform");
+    expect(accepted.team.role).toBe("editor");
+
+    // Once accepted, pending list is empty
+    const pendingAfter = await h.req("/api/invites/pending", {
+      user: h.users.bob,
+    });
+    const pendingAfterBody = (await pendingAfter.json()) as {
+      invites: PendingTeamInvite[];
+    };
+    expect(pendingAfterBody.invites).toHaveLength(0);
+  });
+
+  it("stops matching a removed GitHub email after re-login sync", async () => {
+    const h = createHarness();
+
+    await h.req("/api/teams", {
+      method: "POST",
+      user: h.users.alice,
+      body: { name: "Design", slug: "design" },
+    });
+
+    const invRes = await h.req("/api/teams/design/invites", {
+      method: "POST",
+      user: h.users.alice,
+      body: { role: "viewer", email: "carol.old@gmail.com" },
+    });
+    expect(invRes.status).toBe(201);
+    const inv = (await invRes.json()) as { id: string };
+
+    // First sign-in: carol.old@gmail.com is verified on GitHub
+    await syncGitHubUserEmails(h.env.DB, h.users.carol.id, "gho_carol_1", {
+      primaryEmail: h.users.carol.email,
+      fetchImpl: mockGitHubEmailsFetch([
+        { email: "carol@acme.dev", primary: true, verified: true },
+        { email: "carol.old@gmail.com", primary: false, verified: true },
+      ]),
+    });
+
+    const beforeRemove = await h.req("/api/invites/pending", {
+      user: h.users.carol,
+    });
+    const beforeBody = (await beforeRemove.json()) as {
+      invites: PendingTeamInvite[];
+    };
+    expect(beforeBody.invites.map((i) => i.id)).toContain(inv.id);
+
+    // Re-login after Carol removes carol.old@gmail.com from GitHub
+    await syncGitHubUserEmails(h.env.DB, h.users.carol.id, "gho_carol_2", {
+      primaryEmail: h.users.carol.email,
+      fetchImpl: mockGitHubEmailsFetch([
+        { email: "carol@acme.dev", primary: true, verified: true },
+      ]),
+    });
+
+    const afterRemove = await h.req("/api/invites/pending", {
+      user: h.users.carol,
+    });
+    const afterBody = (await afterRemove.json()) as {
+      invites: PendingTeamInvite[];
+      checkedEmails: string[];
+    };
+    expect(afterBody.invites).toHaveLength(0);
+    expect(afterBody.checkedEmails).toEqual(["carol@acme.dev"]);
+
+    // Direct accept by ID now fails with 403
+    const acceptRemoved = await h.req(
+      `/api/invites/pending/${inv.id}/accept`,
+      {
+        method: "POST",
+        user: h.users.carol,
+      }
+    );
+    expect(acceptRemoved.status).toBe(403);
+  });
+
+  it("allows a single-use tokenized email invite to be accepted by a different account and prevents reuse", async () => {
+    const h = createHarness();
+
+    await h.req("/api/teams", {
+      method: "POST",
+      user: h.users.alice,
+      body: { name: "Infra", slug: "infra" },
+    });
+
+    // Admin invites alex@company.com, but Dave signs in with dave@external.dev
+    const invRes = await h.req("/api/teams/infra/invites", {
+      method: "POST",
+      user: h.users.alice,
+      body: { role: "editor", email: "alex@company.com" },
+    });
+    expect(invRes.status).toBe(201);
+    const inv = (await invRes.json()) as TeamInviteSummary & {
+      code: string;
+      inviteUrl: string;
+    };
+
+    // Preview shows emailMatches: false so UI can display mismatch transparency banner
+    const previewRes = await h.req(`/api/invites/${inv.code}`, {
+      user: h.users.dave,
+    });
+    expect(previewRes.status).toBe(200);
+    const preview = (await previewRes.json()) as TeamInvitePreview;
+    expect(preview.email).toBe("alex@company.com");
+    expect(preview.emailMatches).toBe(false);
+    expect(preview.checkedEmails).toContain("dave@external.dev");
+
+    // Dave accepts using the high-entropy single-use token
+    const acceptDave = await h.req(`/api/invites/${inv.code}/accept`, {
+      method: "POST",
+      user: h.users.dave,
+    });
+    expect(acceptDave.status).toBe(200);
+    const joined = (await acceptDave.json()) as {
+      team: TeamSummary;
+      alreadyMember: boolean;
+    };
+    expect(joined.alreadyMember).toBe(false);
+    expect(joined.team.slug).toBe("infra");
+    expect(joined.team.role).toBe("editor");
+
+    // Audit columns recorded
+    const row = h.sqlite
+      .prepare(
+        `SELECT use_count, accepted_by_user_id, accepted_at FROM team_invites WHERE id = ?`
+      )
+      .get(inv.id) as {
+      use_count: number;
+      accepted_by_user_id: string | null;
+      accepted_at: number | null;
+    };
+    expect(row.use_count).toBe(1);
+    expect(row.accepted_by_user_id).toBe(h.users.dave.id);
+    expect(row.accepted_at).toBeTypeOf("number");
+
+    // Token cannot be reused by another user (Carol)
+    const reuseCarol = await h.req(`/api/invites/${inv.code}/accept`, {
+      method: "POST",
+      user: h.users.carol,
+    });
+    expect(reuseCarol.status).toBe(400);
+  });
+
+  it("regenerates a pending invite link and invalidates the previous code", async () => {
+    const h = createHarness();
+
+    await h.req("/api/teams", {
+      method: "POST",
+      user: h.users.alice,
+      body: { name: "Growth", slug: "growth" },
+    });
+
+    const invRes = await h.req("/api/teams/growth/invites", {
+      method: "POST",
+      user: h.users.alice,
+      body: { role: "viewer", email: "newbie@growth.dev" },
+    });
+    expect(invRes.status).toBe(201);
+    const inv = (await invRes.json()) as { id: string; code: string };
+
+    const regenRes = await h.req(
+      `/api/teams/growth/invites/${inv.id}/regenerate`,
+      {
+        method: "POST",
+        user: h.users.alice,
+      }
+    );
+    expect(regenRes.status).toBe(200);
+    const regenerated = (await regenRes.json()) as {
+      code: string;
+      inviteUrl: string;
+    };
+    expect(regenerated.code).not.toBe(inv.code);
+    expect(regenerated.inviteUrl).toBe(
+      `https://pushdoc.dev/invite/${regenerated.code}`
+    );
+
+    // Old code is now invalid
+    const oldPreview = await h.req(`/api/invites/${inv.code}`);
+    expect(oldPreview.status).toBe(404);
+
+    // New code works
+    const newPreview = await h.req(`/api/invites/${regenerated.code}`);
+    expect(newPreview.status).toBe(200);
   });
 });

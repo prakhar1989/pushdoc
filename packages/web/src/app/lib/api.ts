@@ -14,6 +14,7 @@ import type {
   EditSource,
   FolderSummary,
   MoveArtifactToTeamInput,
+  PendingTeamInvite,
   RestoreRevisionInput,
   TeamInvitePreview,
   TeamInviteSummary,
@@ -412,6 +413,13 @@ export const api = {
     );
   },
 
+  regenerateTeamInvite(team: string, inviteId: string) {
+    return apiFetch<TeamInviteSummary & { code: string; inviteUrl: string }>(
+      `/api/teams/${encodeURIComponent(team)}/invites/${encodeURIComponent(inviteId)}/regenerate`,
+      { method: "POST" }
+    );
+  },
+
   revokeTeamInvite(team: string, inviteId: string) {
     return apiFetch<{ ok: true; id: string }>(
       `/api/teams/${encodeURIComponent(team)}/invites/${encodeURIComponent(inviteId)}`,
@@ -439,6 +447,20 @@ export const api = {
     return apiFetch<{ ok: true; id: string }>(
       `/api/teams/${encodeURIComponent(team)}/tokens/${encodeURIComponent(tokenId)}`,
       { method: "DELETE" }
+    );
+  },
+
+  listPendingInvites() {
+    return apiFetch<{
+      invites: PendingTeamInvite[];
+      checkedEmails: string[];
+    }>("/api/invites/pending");
+  },
+
+  acceptPendingInvite(inviteId: string) {
+    return apiFetch<{ team: TeamSummary; alreadyMember: boolean }>(
+      `/api/invites/pending/${encodeURIComponent(inviteId)}/accept`,
+      { method: "POST" }
     );
   },
 

@@ -60,6 +60,10 @@ function TeamSettingsBody(props: {
     null
   );
   const [copiedInvite, setCopiedInvite] = createSignal(false);
+  const [copyingInviteId, setCopyingInviteId] = createSignal<string | null>(
+    null
+  );
+  const [copiedInviteId, setCopiedInviteId] = createSignal<string | null>(null);
 
   // Bot Tokens state
   const [tokens, setTokens] = createSignal<TeamTokenSummary[]>([]);
@@ -225,6 +229,43 @@ function TeamSettingsBody(props: {
       setTimeout(() => setCopiedInvite(false), 1800);
     } catch {
       notify("Unable to copy invite link");
+    }
+  }
+
+  async function handleCopyRowInvite(inv: TeamInviteSummary) {
+    setError(null);
+    let url = inv.inviteUrl;
+    if (!url) {
+      setCopyingInviteId(inv.id);
+      try {
+        const refreshed = await api.regenerateTeamInvite(props.team.id, inv.id);
+        url = refreshed.inviteUrl;
+        setInvites((prev) =>
+          prev.map((item) =>
+            item.id === inv.id
+              ? { ...item, expiresAt: refreshed.expiresAt, inviteUrl: url }
+              : item
+          )
+        );
+        setLatestInviteUrl(url);
+      } catch (err) {
+        setError(
+          err instanceof Error ? err.message : "Failed to generate invite link"
+        );
+        return;
+      } finally {
+        setCopyingInviteId(null);
+      }
+    }
+    try {
+      await navigator.clipboard.writeText(url);
+      setCopiedInviteId(inv.id);
+      notify(inv.inviteUrl ? "Invite link copied" : "Fresh invite link copied");
+      setTimeout(() => {
+        setCopiedInviteId((curr) => (curr === inv.id ? null : curr));
+      }, 1800);
+    } catch {
+      notify("Invite link ready — copy from box above");
     }
   }
 
@@ -489,11 +530,16 @@ function TeamSettingsBody(props: {
               <input
                 type="email"
                 class="art-input text-xs sm:col-span-2"
-                placeholder="Optional: lock to email@company.com"
+                placeholder="Optional: invite by email@company.com"
                 value={inviteEmail()}
                 onInput={(e) => setInviteEmail(e.currentTarget.value)}
               />
             </div>
+            <p class="text-[11px] text-[var(--text-muted)]">
+              Email invites match automatically on sign-in (including verified
+              secondary GitHub emails) and also create a one-time shareable
+              link.
+            </p>
             <button
               type="submit"
               class="art-btn art-btn-sm art-btn-primary"
@@ -507,7 +553,7 @@ function TeamSettingsBody(props: {
             {(url) => (
               <div class="rounded-lg border border-[var(--accent)]/30 bg-[var(--accent-soft)] p-2.5 space-y-1.5">
                 <div class="text-[11px] font-medium text-[var(--text)]">
-                  Share this invite link (shown once):
+                  Share this invite link:
                 </div>
                 <div class="flex items-center gap-1.5">
                   <input
@@ -537,28 +583,61 @@ function TeamSettingsBody(props: {
           <Show when={!loadingInvites() && invites().length > 0}>
             <div class="space-y-1.5 max-h-44 overflow-y-auto art-thin-scroll">
               <For each={invites()}>
-                {(inv) => (
-                  <div class="flex items-center justify-between gap-2 rounded-lg border border-[var(--border)] px-3 py-2 text-xs">
-                    <div class="min-w-0">
-                      <span class="font-medium capitalize">{inv.role}</span>
-                      <span class="text-[var(--text-muted)]">
-                        {inv.email ? ` · ${inv.email}` : " · Anyone with link"}
-                      </span>
-                      <div class="text-[11px] text-[var(--text-muted)]">
-                        Used {inv.useCount}
-                        {inv.maxUses ? `/${inv.maxUses}` : ""} · created{" "}
-                        {formatRelativeTime(inv.createdAt)}
+                {(inv) => {
+                  const isExhausted = () =>
+                    inv.maxUses !== null && inv.useCount >= inv.maxUses;
+                  return (
+                    <div class="flex items-center justify-between gap-2 rounded-lg border border-[var(--border)] px-3 py-2 text-xs">
+                      <div class="min-w-0">
+                        <span class="font-medium capitalize">{inv.role}</span>
+                        <span class="text-[var(--text-muted)]">
+                          {inv.email ? ` · ${inv.email}` : " · Anyone with link"}
+                        </span>
+                        <div class="text-[11px] text-[var(--text-muted)]">
+                          Used {inv.useCount}
+                          {inv.maxUses ? `/${inv.maxUses}` : ""} · created{" "}
+                          {formatRelativeTime(inv.createdAt)}
+                        </div>
+                      </div>
+                      <div class="flex items-center gap-1.5 shrink-0">
+                        <Show when={!isExhausted()}>
+                          <button
+                            type="button"
+                            class="art-btn art-btn-sm"
+                            disabled={copyingInviteId() === inv.id}
+                            title={
+                              inv.inviteUrl
+                                ? "Copy invite link"
+                                : "Generate and copy a fresh invite link"
+                            }
+                            onClick={() => void handleCopyRowInvite(inv)}
+                          >
+                            <Show
+                              when={copiedInviteId() === inv.id}
+                              fallback={<CopyIcon class="w-3 h-3" />}
+                            >
+                              <CheckIcon class="w-3 h-3 text-[var(--success)]" />
+                            </Show>
+                            <span>
+                              {copyingInviteId() === inv.id
+                                ? "Copying…"
+                                : copiedInviteId() === inv.id
+                                  ? "Copied"
+                                  : "Copy link"}
+                            </span>
+                          </button>
+                        </Show>
+                        <button
+                          type="button"
+                          class="art-btn art-btn-sm text-[var(--danger)]"
+                          onClick={() => void handleRevokeInvite(inv.id)}
+                        >
+                          Revoke
+                        </button>
                       </div>
                     </div>
-                    <button
-                      type="button"
-                      class="art-btn art-btn-sm text-[var(--danger)]"
-                      onClick={() => void handleRevokeInvite(inv.id)}
-                    >
-                      Revoke
-                    </button>
-                  </div>
-                )}
+                  );
+                }}
               </For>
             </div>
           </Show>

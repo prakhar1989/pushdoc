@@ -398,6 +398,20 @@ export interface TeamInvitePreview {
   revoked: boolean;
   exhausted: boolean;
   alreadyMember?: boolean;
+  emailMatches?: boolean;
+  checkedEmails?: string[];
+}
+
+export interface PendingTeamInvite {
+  id: string;
+  teamId: string;
+  teamSlug: string;
+  teamName: string;
+  teamColor: string | null;
+  role: TeamRole;
+  email: string;
+  expiresAt: number | null;
+  createdAt: number;
 }
 
 export interface TeamTokenSummary {
