@@ -2149,19 +2149,29 @@ export function DashboardPage(props: DashboardPageProps) {
           <Show
             when={rootFolders().length > 0}
             fallback={
-              <div class="rounded-lg border border-dashed border-[var(--border-strong)] p-3.5 text-center space-y-2.5">
-                <p class="text-xs text-[var(--text-secondary)] leading-relaxed m-0">
-                  Organize agent docs into projects and subfolders.
-                </p>
-                <button
-                  type="button"
-                  class="art-btn art-btn-sm w-full"
-                  onClick={() => openNewFolderModal(null)}
-                >
-                  <FolderPlusIcon class="w-3.5 h-3.5" />
-                  <span>New project folder</span>
-                </button>
-              </div>
+              <Show
+                when={!loading()}
+                fallback={
+                  <div class="space-y-1.5 px-1">
+                    <div class="h-7 rounded-md bg-[var(--surface)] border border-[var(--border)] animate-pulse" />
+                    <div class="h-7 rounded-md bg-[var(--surface)] border border-[var(--border)] animate-pulse opacity-75" />
+                  </div>
+                }
+              >
+                <div class="rounded-lg border border-dashed border-[var(--border-strong)] p-3.5 text-center space-y-2.5">
+                  <p class="text-xs text-[var(--text-secondary)] leading-relaxed m-0">
+                    Organize agent docs into projects and subfolders.
+                  </p>
+                  <button
+                    type="button"
+                    class="art-btn art-btn-sm w-full"
+                    onClick={() => openNewFolderModal(null)}
+                  >
+                    <FolderPlusIcon class="w-3.5 h-3.5" />
+                    <span>New project folder</span>
+                  </button>
+                </div>
+              </Show>
             }
           >
             <For each={rootFolders()}>
@@ -3851,21 +3861,56 @@ export function DashboardPage(props: DashboardPageProps) {
                     <Show
                       when={selectedSummary()}
                       fallback={
-                        <div class="flex-1 overflow-y-auto art-thin-scroll p-6 sm:p-10">
-                          <div class="max-w-2xl mx-auto space-y-6">
-                            <div class="space-y-1.5">
-                              <h1 class="text-xl font-semibold tracking-tight m-0">
-                                Welcome to your Pushdoc workbench
-                              </h1>
-                              <p class="text-sm text-[var(--text-secondary)] m-0">
-                                Organize agent-generated HTML prototypes and
-                                Markdown docs across projects and folders, or
-                                drag any divider to read at full width.
-                              </p>
+                        <Show
+                          when={!loading() && !loadingDetail()}
+                          fallback={
+                            <div
+                              class="flex-1 flex flex-col items-center justify-center gap-3 p-8 text-[var(--text-muted)]"
+                              role="status"
+                              aria-live="polite"
+                            >
+                              <svg
+                                class="w-5 h-5 animate-spin text-[var(--accent)]"
+                                viewBox="0 0 24 24"
+                                fill="none"
+                                aria-hidden="true"
+                              >
+                                <circle
+                                  class="opacity-25"
+                                  cx="12"
+                                  cy="12"
+                                  r="10"
+                                  stroke="currentColor"
+                                  stroke-width="3"
+                                />
+                                <path
+                                  class="opacity-85"
+                                  fill="currentColor"
+                                  d="M4 12a8 8 0 018-8v3a5 5 0 00-5 5H4z"
+                                />
+                              </svg>
+                              <span class="text-xs font-medium">
+                                Loading workspace…
+                              </span>
                             </div>
-                            <AgentOnboardingCard onDismiss={() => {}} />
+                          }
+                        >
+                          <div class="flex-1 overflow-y-auto art-thin-scroll p-6 sm:p-10">
+                            <div class="max-w-2xl mx-auto space-y-6">
+                              <div class="space-y-1.5">
+                                <h1 class="text-xl font-semibold tracking-tight m-0">
+                                  Welcome to your Pushdoc workbench
+                                </h1>
+                                <p class="text-sm text-[var(--text-secondary)] m-0">
+                                  Organize agent-generated HTML prototypes and
+                                  Markdown docs across projects and folders, or
+                                  drag any divider to read at full width.
+                                </p>
+                              </div>
+                              <AgentOnboardingCard onDismiss={() => {}} />
+                            </div>
                           </div>
-                        </div>
+                        </Show>
                       }
                     >
                       {(summary) => (
