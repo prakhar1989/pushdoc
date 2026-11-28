@@ -100,12 +100,12 @@ export function LandingPage(props: LandingPageProps) {
           <div class="lg:col-span-5 flex flex-col gap-6 min-w-0">
             <div class="space-y-4">
               <h1
-                class="text-[2.3rem] sm:text-[3.4rem] leading-[1.02] tracking-tight font-semibold text-[var(--text)]"
+                class="text-[2.3rem] sm:text-[3.4rem] lg:text-[2.75rem] leading-[1.02] tracking-tight font-semibold text-[var(--text)]"
                 style={{ "font-family": "var(--font-serif)" }}
               >
-                Your agent wrote it.
+                Your agents build it.
                 <br />
-                <em class="text-[var(--accent)]">Now share it.</em>
+                <em class="text-[var(--accent)]">Your team shapes it.</em>
               </h1>
               <p class="text-[15.5px] leading-relaxed text-[var(--text-secondary)]">
                 Pushdoc turns the Markdown specs, Mermaid diagrams, and HTML prototypes your
@@ -254,7 +254,7 @@ export function LandingPage(props: LandingPageProps) {
 
       <footer class="border-t border-[var(--border)]">
         <div class="max-w-5xl mx-auto px-5 py-6 flex flex-wrap items-center justify-between gap-3 text-[13px] text-[var(--text-muted)]">
-          <span>pushdoc — share what your coding agent builds.</span>
+          <span>pushdoc — where your team reviews what your agents build.</span>
           <span class="flex gap-5">
             <a class="hover:text-[var(--text)] no-underline" href="/privacy">Privacy</a>
             <a class="hover:text-[var(--text)] no-underline" href="/terms">Terms</a>
