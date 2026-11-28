@@ -197,10 +197,15 @@ function readInitialQuery() {
   const params = new URLSearchParams(window.location.search);
   const pathDoc = matchArtifactRoute(window.location.pathname);
   const pathTeam = matchTeamRoute(window.location.pathname);
+  const doc = pathDoc ?? params.get("doc") ?? "";
+  const storedLayout = readStoredLayout();
+  const layout =
+    params.get("layout") ??
+    (!doc && isFullWidthCode(storedLayout) ? "" : storedLayout);
   return {
     folder: params.get("folder") ?? "",
-    doc: pathDoc ?? params.get("doc") ?? "",
-    layout: params.get("layout") ?? readStoredLayout(),
+    doc,
+    layout,
     team: pathTeam ?? params.get("team") ?? "",
   };
 }
@@ -676,11 +681,9 @@ export function DashboardPage(props: DashboardPageProps) {
       const existingSelected = selectedId();
       if (
         existingSelected &&
-        artList.some((a) => a.id === existingSelected)
+        (artList.some((a) => a.id === existingSelected) || docUrlSynced())
       ) {
         setSelectedId(existingSelected);
-      } else if (artList.length > 0) {
-        setSelectedId(artList[0].id);
       } else {
         setSelectedId(null);
       }
@@ -807,6 +810,11 @@ export function DashboardPage(props: DashboardPageProps) {
       }
 
       setDocUrlSynced(false);
+      setSelectedId(null);
+      setSelectedDetail(null);
+      if (!isMobile() && isFullWidth()) {
+        applySplit(DEFAULT_SPLIT);
+      }
       if (nextTeamSlug !== activeTeamSlug()) {
         setActiveTeamSlug(nextTeamSlug);
         setSearch("");
@@ -1148,12 +1156,19 @@ export function DashboardPage(props: DashboardPageProps) {
   createEffect(
     () => ({
       title: selectedSummary()?.title ?? selectedDetail()?.title ?? null,
+      teamName: activeTeam()?.name ?? null,
       showing:
         !draftDoc() && (isMobile() ? mobilePane() === "preview" : true),
     }),
-    ({ title, showing }) => {
+    ({ title, teamName, showing }) => {
       if (typeof document === "undefined") return;
-      document.title = showing && title ? `${title} — Pushdoc` : "Pushdoc";
+      if (showing && title) {
+        document.title = `${title} — Pushdoc`;
+      } else if (teamName) {
+        document.title = `${teamName} — Pushdoc`;
+      } else {
+        document.title = "Pushdoc";
+      }
     }
   );
 
@@ -1771,6 +1786,8 @@ export function DashboardPage(props: DashboardPageProps) {
     nextUrlNavMode = "push";
     writeStoredLayout("");
     setDraftDoc(null);
+    setSelectedId(null);
+    setSelectedDetail(null);
     setDocUrlSynced(false);
     setSelection({ kind: "all" });
     setSearch("");
@@ -3841,7 +3858,7 @@ export function DashboardPage(props: DashboardPageProps) {
             }}
           >
             <MenuTrigger
-              class="art-sash-header-btn w-8 px-0 hidden lg:inline-flex"
+              class="art-sash-header-btn w-8 px-0 hidden md:inline-flex"
               aria-label="Pane layout"
               title="Pane layout (1 / 2 / 3)"
             >
@@ -4083,21 +4100,76 @@ export function DashboardPage(props: DashboardPageProps) {
                             </div>
                           }
                         >
-                          <div class="flex-1 overflow-y-auto art-thin-scroll p-6 sm:p-10">
-                            <div class="max-w-2xl mx-auto space-y-6">
-                              <div class="space-y-1.5">
-                                <h1 class="text-xl font-semibold tracking-tight m-0">
-                                  Welcome to your Pushdoc workbench
-                                </h1>
-                                <p class="text-sm text-[var(--text-secondary)] m-0">
-                                  Organize agent-generated HTML prototypes and
-                                  Markdown docs across projects and folders, or
-                                  drag any divider to read at full width.
+                          <Show
+                            when={artifacts().length > 0}
+                            fallback={
+                              <div class="flex-1 overflow-y-auto art-thin-scroll p-6 sm:p-10">
+                                <div class="max-w-2xl mx-auto space-y-6">
+                                  <div class="space-y-1.5">
+                                    <h1 class="text-xl font-semibold tracking-tight m-0">
+                                      Welcome to your Pushdoc workbench
+                                    </h1>
+                                    <p class="text-sm text-[var(--text-secondary)] m-0">
+                                      Organize agent-generated HTML prototypes and
+                                      Markdown docs across projects and folders, or
+                                      drag any divider to read at full width.
+                                    </p>
+                                  </div>
+                                  <AgentOnboardingCard onDismiss={() => {}} />
+                                </div>
+                              </div>
+                            }
+                          >
+                            <div class="flex-1 flex flex-col items-center justify-center p-8 text-center">
+                              <div class="max-w-sm space-y-4">
+                                <div class="w-10 h-10 rounded-xl bg-[var(--surface-raised)] border border-[var(--border)] flex items-center justify-center mx-auto text-[var(--text-muted)]">
+                                  <LogoIcon class="w-5 h-5 opacity-70" />
+                                </div>
+                                <div class="space-y-1">
+                                  <h2 class="text-sm font-medium text-[var(--text)] m-0">
+                                    Select a doc to preview
+                                  </h2>
+                                  <p class="text-xs text-[var(--text-muted)] m-0">
+                                    Choose a document from the list, or create a new one.
+                                  </p>
+                                </div>
+                                <Show when={canEditWorkspace()}>
+                                  <div class="flex items-center justify-center gap-2 pt-1">
+                                    <button
+                                      type="button"
+                                      class="art-btn art-btn-primary h-8 px-3 text-xs gap-1.5"
+                                      onClick={() => void startNewDraftDoc()}
+                                    >
+                                      <FilePlusIcon class="w-3.5 h-3.5" />
+                                      <span>New Doc</span>
+                                      <kbd class="art-kbd opacity-75">D</kbd>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      class="art-btn art-btn-ghost h-8 px-3 text-xs gap-1.5"
+                                      onClick={() => {
+                                        setEditing(null);
+                                        openForm();
+                                      }}
+                                    >
+                                      <UploadIcon class="w-3.5 h-3.5" />
+                                      <span>Upload</span>
+                                      <kbd class="art-kbd">N</kbd>
+                                    </button>
+                                  </div>
+                                </Show>
+                                <p class="text-[11px] text-[var(--text-muted)] pt-2 m-0 flex items-center justify-center gap-2 flex-wrap">
+                                  <span>
+                                    <kbd class="art-kbd">J</kbd> / <kbd class="art-kbd">K</kbd> browse
+                                  </span>
+                                  <span class="opacity-40">·</span>
+                                  <span>
+                                    <kbd class="art-kbd">/</kbd> search
+                                  </span>
                                 </p>
                               </div>
-                              <AgentOnboardingCard onDismiss={() => {}} />
                             </div>
-                          </div>
+                          </Show>
                         </Show>
                       }
                     >
