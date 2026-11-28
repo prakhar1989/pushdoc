@@ -127,11 +127,10 @@ const INFO_CONTENT: Record<
       {
         heading: "Report a Bug or Request a Feature",
         paragraphs: [
-          "The fastest way to get help or report an issue is on GitHub:",
+          "Need help, found a bug, or have a feature request? Reach out to us by email:",
         ],
         bullets: [
-          "GitHub Issues: github.com/prakhar1989/pushdoc/issues",
-          "Email: prakhar1989@gmail.com",
+          "Email: support@pushdoc.dev",
         ],
       },
       {
@@ -276,15 +275,6 @@ export function InfoPage(props: InfoPageProps) {
               </>
             )}
           </For>
-          <span class="text-[var(--text-muted)]">·</span>
-          <a
-            href="https://github.com/prakhar1989/pushdoc/issues"
-            target="_blank"
-            rel="noopener noreferrer"
-            class="text-[var(--text-secondary)] hover:text-[var(--text)] hover:underline"
-          >
-            GitHub Issues
-          </a>
         </div>
       </main>
     </div>
