@@ -256,6 +256,8 @@ export function LandingPage(props: LandingPageProps) {
         <div class="max-w-5xl mx-auto px-5 py-6 flex flex-wrap items-center justify-between gap-3 text-[13px] text-[var(--text-muted)]">
           <span>pushdoc — share what your coding agent builds.</span>
           <span class="flex gap-5">
+            <a class="hover:text-[var(--text)] no-underline" href="/privacy">Privacy</a>
+            <a class="hover:text-[var(--text)] no-underline" href="/support">Support</a>
             <a class="hover:text-[var(--text)] no-underline" href="/llms.txt">llms.txt</a>
             <a class="hover:text-[var(--text)] no-underline" href="/install.sh">install.sh</a>
           </span>

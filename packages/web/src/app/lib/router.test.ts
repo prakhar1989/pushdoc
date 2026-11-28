@@ -5,6 +5,7 @@ import {
   buildWorkspaceUrl,
   isStandaloneView,
   matchArtifactRoute,
+  matchInfoRoute,
   matchTeamRoute,
 } from "./router.js";
 
@@ -26,6 +27,15 @@ describe("router helpers", () => {
     expect(matchTeamRoute("/")).toBeNull();
     expect(matchTeamRoute("/t/")).toBeNull();
     expect(matchTeamRoute("/t/a/b")).toBeNull();
+  });
+
+  it("matches /privacy and /support info routes", () => {
+    expect(matchInfoRoute("/privacy")).toBe("privacy");
+    expect(matchInfoRoute("/privacy/")).toBe("privacy");
+    expect(matchInfoRoute("/support")).toBe("support");
+    expect(matchInfoRoute("/support/")).toBe("support");
+    expect(matchInfoRoute("/")).toBeNull();
+    expect(matchInfoRoute("/privacy/foo")).toBeNull();
   });
 
   it("detects standalone viewer query flag", () => {

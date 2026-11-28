@@ -76,6 +76,13 @@ export function matchTeamRoute(pathname: string): string | null {
   return match ? match[1].toLowerCase() : null;
 }
 
+export function matchInfoRoute(pathname: string): "privacy" | "support" | null {
+  const normalized = pathname.replace(/\/+$/, "") || "/";
+  if (normalized === "/privacy") return "privacy";
+  if (normalized === "/support") return "support";
+  return null;
+}
+
 export function isStandaloneView(search: string): boolean {
   const params = new URLSearchParams(search);
   return params.get("view") === "standalone";
