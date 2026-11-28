@@ -1,4 +1,12 @@
-import { For, Match, Show, Switch, createSignal, onSettled } from "solid-js";
+import {
+  For,
+  Match,
+  Show,
+  Switch,
+  createMemo,
+  createSignal,
+  onSettled,
+} from "solid-js";
 import {
   Dialog,
   DialogBackdrop,
@@ -13,7 +21,10 @@ import {
   SegmentedControlItem,
 } from "@ui-sdk/solid/segmented-control";
 import type { ApiTokenSummary } from "@artifacts/shared";
-import { formatRelativeTime } from "@artifacts/shared/utils";
+import {
+  formatRelativeTime,
+  formatTimeRemaining,
+} from "@artifacts/shared/utils";
 import { api } from "../lib/api.js";
 import { notify } from "../lib/toast.js";
 import { AgentOnboardingCard } from "./AgentOnboardingCard.js";
@@ -35,6 +46,11 @@ function TokensDialogBody() {
   const [creating, setCreating] = createSignal(false);
   const [createdToken, setCreatedToken] = createSignal<string | null>(null);
   const [copiedToken, setCopiedToken] = createSignal(false);
+  const [revokingEphemeral, setRevokingEphemeral] = createSignal(false);
+
+  const ephemeralCount = createMemo(
+    () => tokens().filter((t) => t.expiresAt !== null).length
+  );
 
   async function refresh() {
     setLoading(true);
@@ -77,6 +93,23 @@ function TokensDialogBody() {
       notify("Token revoked");
     } catch {
       notify("Failed to revoke token");
+    }
+  }
+
+  async function handleRevokeEphemeral() {
+    setRevokingEphemeral(true);
+    try {
+      const res = await api.deleteEphemeralTokens();
+      setTokens((prev) => prev.filter((t) => t.expiresAt === null));
+      notify(
+        res.deleted === 1
+          ? "Revoked 1 ephemeral token"
+          : `Revoked ${res.deleted} ephemeral tokens`
+      );
+    } catch {
+      notify("Failed to revoke ephemeral tokens");
+    } finally {
+      setRevokingEphemeral(false);
     }
   }
 
@@ -184,8 +217,22 @@ function TokensDialogBody() {
               </Show>
 
               <div class="space-y-2">
-                <div class="text-xs font-medium text-[var(--text-secondary)]">
-                  Active Tokens
+                <div class="flex items-center justify-between gap-2">
+                  <div class="text-xs font-medium text-[var(--text-secondary)]">
+                    Active Tokens
+                  </div>
+                  <Show when={ephemeralCount() >= 2}>
+                    <button
+                      type="button"
+                      class="text-xs text-[var(--danger)] hover:underline disabled:opacity-50 cursor-pointer bg-transparent border-0 p-0"
+                      disabled={revokingEphemeral()}
+                      onClick={() => void handleRevokeEphemeral()}
+                    >
+                      {revokingEphemeral()
+                        ? "Revoking..."
+                        : `Revoke ephemeral (${ephemeralCount()})`}
+                    </button>
+                  </Show>
                 </div>
                 <Show
                   when={!loading()}
@@ -221,6 +268,16 @@ function TokensDialogBody() {
                                     ? `Used ${formatRelativeTime(tok.lastUsedAt)}`
                                     : `Created ${formatRelativeTime(tok.createdAt)}`}
                                 </span>
+                                <Show when={tok.expiresAt}>
+                                  {(exp) => (
+                                    <>
+                                      <span>·</span>
+                                      <span class="text-[var(--accent)]">
+                                        Expires in {formatTimeRemaining(exp())}
+                                      </span>
+                                    </>
+                                  )}
+                                </Show>
                               </div>
                             </div>
                             <button

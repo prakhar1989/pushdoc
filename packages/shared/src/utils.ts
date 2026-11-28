@@ -43,3 +43,19 @@ export function formatRelativeTime(timestampMs: number, now = Date.now()): strin
     year: "numeric",
   });
 }
+
+export function formatTimeRemaining(
+  timestampMs: number,
+  now = Date.now()
+): string {
+  const diffMs = timestampMs - now;
+  if (diffMs <= 0) return "expired";
+  const diffSec = Math.ceil(diffMs / 1000);
+  if (diffSec < 60) return "<1m";
+  const diffMin = Math.ceil(diffSec / 60);
+  if (diffMin < 60) return `${diffMin}m`;
+  const diffHr = Math.ceil(diffMin / 60);
+  if (diffHr <= 24) return `${diffHr}h`;
+  const diffDay = Math.ceil(diffHr / 24);
+  return `${diffDay}d`;
+}

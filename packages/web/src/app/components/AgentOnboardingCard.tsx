@@ -21,6 +21,8 @@ export function buildAgentInstantPrompt(origin: string, token: string): string {
 curl -fsSL ${origin}/install.sh | sh && ~/.local/bin/pushdoc login --url ${origin} --token ${token} && ~/.local/bin/pushdoc whoami`;
 }
 
+const EPHEMERAL_TOKEN_TTL_SECONDS = 24 * 60 * 60; // 24 hours
+
 export function AgentOnboardingCard(props: AgentOnboardingCardProps) {
   const [copiedMode, setCopiedMode] = createSignal<"device" | "instant" | "curl" | null>(null);
   const [minting, setMinting] = createSignal(false);
@@ -54,14 +56,16 @@ export function AgentOnboardingCard(props: AgentOnboardingCardProps) {
     setMinting(true);
     try {
       const stamp = new Date().toISOString().slice(0, 10);
-      const created = await api.createToken(`Coding Agent (${stamp})`);
+      const created = await api.createToken(`Coding Agent (${stamp})`, {
+        expiresInSeconds: EPHEMERAL_TOKEN_TTL_SECONDS,
+      });
       const prompt = buildAgentInstantPrompt(origin, created.token);
       await navigator.clipboard.writeText(prompt);
       markCopied("instant");
       props.onTokenMinted?.();
       notify(
         "1-click setup prompt copied",
-        `Minted token "${created.name}" — paste into your agent to connect immediately`
+        `Minted 24h token "${created.name}" — auto-expires in 24h`
       );
     } catch (err) {
       notify(err instanceof Error ? err.message : "Failed to generate instant prompt");
@@ -136,7 +140,7 @@ export function AgentOnboardingCard(props: AgentOnboardingCardProps) {
               type="button"
               class="art-btn art-btn-sm"
               disabled={minting()}
-              title="Mints a new personal API token and copies a single non-interactive setup command"
+              title="Mints a 24h auto-expiring personal API token and copies a single non-interactive setup command"
               onClick={() => void handleCopyInstantPrompt()}
             >
               {copiedMode() === "instant" ? <CheckIcon /> : <CopyIcon />}
@@ -145,7 +149,7 @@ export function AgentOnboardingCard(props: AgentOnboardingCardProps) {
                   ? "Minting token..."
                   : copiedMode() === "instant"
                     ? "1-click prompt copied"
-                    : "Copy 1-click prompt (with token)"}
+                    : "Copy 1-click prompt (24h token)"}
               </span>
             </button>
           </div>

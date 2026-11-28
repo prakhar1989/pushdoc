@@ -481,10 +481,15 @@ export const api = {
     return apiFetch<{ tokens: ApiTokenSummary[] }>("/api/tokens");
   },
 
-  createToken(name: string) {
+  createToken(name: string, options?: { expiresInSeconds?: number }) {
     return apiFetch<ApiTokenSummary & { token: string }>("/api/tokens", {
       method: "POST",
-      body: JSON.stringify({ name }),
+      body: JSON.stringify({
+        name,
+        ...(options?.expiresInSeconds
+          ? { expiresInSeconds: options.expiresInSeconds }
+          : {}),
+      }),
     });
   },
 
@@ -493,6 +498,12 @@ export const api = {
       `/api/tokens/${encodeURIComponent(id)}`,
       { method: "DELETE" }
     );
+  },
+
+  deleteEphemeralTokens() {
+    return apiFetch<{ ok: true; deleted: number }>("/api/tokens/ephemeral", {
+      method: "DELETE",
+    });
   },
 
   approveDevice(userCode: string, tokenName?: string) {

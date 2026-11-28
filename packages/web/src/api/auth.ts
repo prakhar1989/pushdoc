@@ -129,6 +129,7 @@ function buildAuth(env: Env, origin: string) {
 interface TokenUserRow {
   token_id: string;
   token_name: string;
+  expires_at: number | null;
   team_id: string | null;
   team_role: "editor" | "viewer" | null;
   team_slug: string | null;
@@ -149,7 +150,7 @@ export const authMiddleware: MiddlewareHandler<AppEnv> = async (c, next) => {
     if (rawToken.length > 0) {
       const tokenHash = await sha256Hex(rawToken);
       const row = await c.env.DB.prepare(
-        `SELECT t.id AS token_id, t.name AS token_name, t.team_id, t.team_role,
+        `SELECT t.id AS token_id, t.name AS token_name, t.expires_at, t.team_id, t.team_role,
                 tm.slug AS team_slug,
                 u.id AS user_id, u.email, u.name, u.image
          FROM api_tokens t
@@ -161,6 +162,22 @@ export const authMiddleware: MiddlewareHandler<AppEnv> = async (c, next) => {
         .first<TokenUserRow>();
 
       if (row) {
+        if (row.expires_at !== null && row.expires_at <= Date.now()) {
+          // Expired token — lazily prune and reject
+          const prunePromise = c.env.DB.prepare(
+            `DELETE FROM api_tokens WHERE id = ?`
+          )
+            .bind(row.token_id)
+            .run()
+            .catch(() => undefined);
+
+          try {
+            c.executionCtx.waitUntil(prunePromise);
+          } catch {
+            await prunePromise;
+          }
+          return next();
+        }
         if (row.team_id && (!row.team_slug || !row.team_role)) {
           // Team was deleted or token metadata is incomplete — reject
           return next();

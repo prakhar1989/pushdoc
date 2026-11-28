@@ -314,6 +314,12 @@ export type UpdateCommentInput = z.infer<typeof UpdateCommentSchema>;
 
 export const CreateApiTokenSchema = z.object({
   name: z.string().trim().min(1, "Token name is required").max(80),
+  expiresInSeconds: z
+    .number()
+    .int()
+    .min(60)
+    .max(60 * 60 * 24 * 365)
+    .optional(),
 });
 export type CreateApiTokenInput = z.infer<typeof CreateApiTokenSchema>;
 
@@ -510,6 +516,7 @@ export interface ApiTokenSummary {
   tokenPrefix: string;
   lastUsedAt: number | null;
   createdAt: number;
+  expiresAt: number | null;
 }
 
 export interface DeviceStartResponse {
