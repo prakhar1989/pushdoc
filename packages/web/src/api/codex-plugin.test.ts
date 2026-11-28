@@ -1,7 +1,11 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { Hono } from "hono";
 import { describe, expect, it } from "vitest";
+import worker from "../worker.js";
+import type { AppEnv, Env } from "./env.js";
+import { mcpRoutes } from "./routes/mcp.js";
 
 const REPO_ROOT = resolve(
   fileURLToPath(new URL("../../../..", import.meta.url))
@@ -213,5 +217,110 @@ describe("Codex plugin package", () => {
       expect(content.startsWith("---\n")).toBe(true);
       expect(`pushdoc:${skillName}`.length).toBeLessThanOrEqual(64);
     }
+  });
+
+  it("annotates every MCP tool with explicit readOnlyHint, destructiveHint, and openWorldHint", async () => {
+    const app = new Hono<AppEnv>();
+    app.use("/mcp", async (c, next) => {
+      c.set("user", {
+        id: "user_1",
+        name: "Test User",
+        email: "test@example.com",
+        image: null,
+      });
+      c.set("authSource", "token");
+      c.set("teamTokenScope", null);
+      await next();
+    });
+    app.route("/mcp", mcpRoutes);
+
+    const res = await app.request(
+      "https://pushdoc.dev/mcp",
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json",
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "tools/list",
+        }),
+      },
+      { APP_ORIGIN: "https://pushdoc.dev" } as unknown as Env
+    );
+
+    expect(res.status).toBe(200);
+    const payload = (await res.json()) as {
+      result?: {
+        tools?: Array<{
+          name: string;
+          annotations?: Record<string, unknown>;
+        }>;
+      };
+    };
+    const tools = payload.result?.tools ?? [];
+    expect(tools.length).toBeGreaterThanOrEqual(16);
+
+    for (const tool of tools) {
+      expect(
+        typeof tool.annotations?.readOnlyHint,
+        `${tool.name} missing readOnlyHint`
+      ).toBe("boolean");
+      expect(
+        typeof tool.annotations?.destructiveHint,
+        `${tool.name} missing destructiveHint`
+      ).toBe("boolean");
+      expect(
+        typeof tool.annotations?.openWorldHint,
+        `${tool.name} missing openWorldHint`
+      ).toBe("boolean");
+    }
+  });
+
+  it("serves /.well-known/openai-apps-challenge as plain text only when configured", async () => {
+    const unsetRes = await worker.request(
+      "https://pushdoc.dev/.well-known/openai-apps-challenge",
+      {},
+      { APP_ORIGIN: "https://pushdoc.dev" } as unknown as Env
+    );
+    expect(unsetRes.status).toBe(404);
+
+    const setRes = await worker.request(
+      "https://pushdoc.dev/.well-known/openai-apps-challenge",
+      {},
+      {
+        APP_ORIGIN: "https://pushdoc.dev",
+        OPENAI_APPS_CHALLENGE: "  openai-challenge-token-123  ",
+      } as unknown as Env
+    );
+    expect(setRes.status).toBe(200);
+    expect(setRes.headers.get("Content-Type")).toContain("text/plain");
+    expect(await setRes.text()).toBe("openai-challenge-token-123");
+  });
+
+  it("keeps Antigravity and Claude Code plugin manifests aligned with the pushdoc repo", () => {
+    const antigravity = JSON.parse(
+      readFileSync(resolve(REPO_ROOT, "plugins/antigravity/plugin.json"), "utf8")
+    );
+    expect(antigravity.$schema).toBe(
+      "https://antigravity.google/schemas/v1/plugin.json"
+    );
+    expect(antigravity.repository).toBe("https://github.com/prakhar1989/pushdoc");
+    expect(antigravity.license).toBe("MIT");
+    expect(Array.isArray(antigravity.keywords)).toBe(true);
+    expect(antigravity.keywords.length).toBeGreaterThan(0);
+
+    const claude = JSON.parse(
+      readFileSync(
+        resolve(REPO_ROOT, "plugins/claude-code/.claude-plugin/plugin.json"),
+        "utf8"
+      )
+    );
+    expect(claude.repository).toBe("https://github.com/prakhar1989/pushdoc");
+    expect(claude.license).toBe("MIT");
+    expect(Array.isArray(claude.keywords)).toBe(true);
+    expect(claude.keywords.length).toBeGreaterThan(0);
   });
 });

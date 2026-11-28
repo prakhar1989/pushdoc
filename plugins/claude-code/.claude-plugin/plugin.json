@@ -7,7 +7,18 @@
     "url": "https://pushdoc.dev"
   },
   "homepage": "https://pushdoc.dev",
-  "repository": "https://github.com/prakhar1989/artifacts",
+  "repository": "https://github.com/prakhar1989/pushdoc",
+  "license": "MIT",
+  "keywords": [
+    "pushdoc",
+    "markdown",
+    "html",
+    "prototypes",
+    "mermaid",
+    "diagrams",
+    "documentation",
+    "sharing"
+  ],
   "skills": "./skills/",
   "mcpServers": "./.mcp.json"
 }

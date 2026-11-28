@@ -90,6 +90,7 @@ const MCP_TOOLS = [
       readOnlyHint: true,
       destructiveHint: false,
       idempotentHint: true,
+      openWorldHint: false,
     },
   },
   {
@@ -141,6 +142,7 @@ const MCP_TOOLS = [
       readOnlyHint: false,
       destructiveHint: false,
       idempotentHint: false,
+      openWorldHint: false,
     },
   },
   {
@@ -190,6 +192,7 @@ const MCP_TOOLS = [
       readOnlyHint: false,
       destructiveHint: false,
       idempotentHint: false,
+      openWorldHint: false,
     },
   },
   {
@@ -263,6 +266,7 @@ const MCP_TOOLS = [
       readOnlyHint: false,
       destructiveHint: false,
       idempotentHint: false,
+      openWorldHint: false,
     },
   },
   {
@@ -312,6 +316,7 @@ const MCP_TOOLS = [
       readOnlyHint: true,
       destructiveHint: false,
       idempotentHint: true,
+      openWorldHint: false,
     },
   },
   {
@@ -350,6 +355,7 @@ const MCP_TOOLS = [
       readOnlyHint: true,
       destructiveHint: false,
       idempotentHint: true,
+      openWorldHint: false,
     },
   },
   {
@@ -370,6 +376,7 @@ const MCP_TOOLS = [
       readOnlyHint: false,
       destructiveHint: true,
       idempotentHint: true,
+      openWorldHint: false,
     },
   },
   {
@@ -391,6 +398,7 @@ const MCP_TOOLS = [
       readOnlyHint: true,
       destructiveHint: false,
       idempotentHint: true,
+      openWorldHint: false,
     },
   },
   {
@@ -416,6 +424,7 @@ const MCP_TOOLS = [
       readOnlyHint: false,
       destructiveHint: false,
       idempotentHint: true,
+      openWorldHint: false,
     },
   },
   {
@@ -440,6 +449,7 @@ const MCP_TOOLS = [
       readOnlyHint: false,
       destructiveHint: false,
       idempotentHint: true,
+      openWorldHint: false,
     },
   },
   {
@@ -461,6 +471,7 @@ const MCP_TOOLS = [
       readOnlyHint: false,
       destructiveHint: true,
       idempotentHint: true,
+      openWorldHint: false,
     },
   },
   {
@@ -482,6 +493,7 @@ const MCP_TOOLS = [
       readOnlyHint: true,
       destructiveHint: false,
       idempotentHint: true,
+      openWorldHint: false,
     },
   },
   {
@@ -513,6 +525,7 @@ const MCP_TOOLS = [
       readOnlyHint: false,
       destructiveHint: false,
       idempotentHint: false,
+      openWorldHint: false,
     },
   },
   {
@@ -541,6 +554,7 @@ const MCP_TOOLS = [
       readOnlyHint: true,
       destructiveHint: false,
       idempotentHint: true,
+      openWorldHint: false,
     },
   },
   {
@@ -581,6 +595,7 @@ const MCP_TOOLS = [
       readOnlyHint: false,
       destructiveHint: false,
       idempotentHint: false,
+      openWorldHint: false,
     },
   },
   {
@@ -618,6 +633,7 @@ const MCP_TOOLS = [
       readOnlyHint: false,
       destructiveHint: false,
       idempotentHint: false,
+      openWorldHint: false,
     },
   },
 ] as const;

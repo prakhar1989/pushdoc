@@ -1,4 +1,5 @@
 {
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "pushdoc",
   "displayName": "Pushdoc",
   "version": "0.1.0",
@@ -14,5 +15,16 @@
     "url": "https://pushdoc.dev"
   },
   "homepage": "https://pushdoc.dev",
-  "repository": "https://github.com/prakhar1989/artifacts"
+  "repository": "https://github.com/prakhar1989/pushdoc",
+  "license": "MIT",
+  "keywords": [
+    "pushdoc",
+    "markdown",
+    "html",
+    "prototypes",
+    "mermaid",
+    "diagrams",
+    "documentation",
+    "sharing"
+  ]
 }

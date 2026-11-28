@@ -53,6 +53,17 @@ app.use("/oauth/*", authMiddleware);
 app.route("/mcp", mcpRoutes);
 app.route("/", oauthRoutes);
 
+// OpenAI public plugin directory domain-verification challenge
+app.get("/.well-known/openai-apps-challenge", (c) => {
+  const token = c.env.OPENAI_APPS_CHALLENGE?.trim();
+  if (!token) {
+    return c.text("Not Found", 404);
+  }
+  return c.text(token, 200, {
+    "Cache-Control": "no-store",
+  });
+});
+
 // Self-hosted CLI installer (/install.sh) and Agent Skill (/skill.md)
 app.route("/", installRoutes);
 

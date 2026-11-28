@@ -12,6 +12,7 @@ export interface Env {
   SIGNING_SECRET?: string;
   APP_ORIGIN?: string;
   SANDBOX_ORIGIN?: string;
+  OPENAI_APPS_CHALLENGE?: string;
 }
 
 export interface TeamTokenScope {

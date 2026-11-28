@@ -8,7 +8,8 @@
     "build": "pnpm --filter @artifacts/shared build && pnpm --filter @artifacts/cli build && pnpm --filter @artifacts/web build",
     "typecheck": "pnpm -r typecheck",
     "test": "pnpm -r test",
-    "deploy": "pnpm --filter @artifacts/web deploy"
+    "deploy": "pnpm --filter @artifacts/web deploy",
+    "package:codex-plugin": "cd plugins/codex && zip -r ../../pushdoc-codex-plugin.zip plugin.json mcp.json assets skills README.md"
   },
   "devDependencies": {
     "typescript": "^5.8.3",

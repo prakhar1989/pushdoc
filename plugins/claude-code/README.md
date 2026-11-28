@@ -14,6 +14,6 @@ claude --plugin-dir ./plugins/claude-code
 
 ## Installing from a Marketplace
 ```bash
-/plugin marketplace add /path/to/artifacts   # or a public GitHub repo
+/plugin marketplace add prakhar1989/pushdoc
 /plugin install pushdoc@pushdoc
 ```
