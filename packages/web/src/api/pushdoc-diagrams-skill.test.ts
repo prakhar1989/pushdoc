@@ -56,10 +56,11 @@ describe("pushdoc-diagrams skill", () => {
     expect(totalBlocks).toBeGreaterThanOrEqual(35);
   });
 
-  it("keeps Claude Code and Antigravity plugin copies byte-for-byte in sync", () => {
+  it("keeps Claude Code, Antigravity, and Codex plugin copies byte-for-byte in sync", () => {
     const pluginRoots = [
       "plugins/claude-code/skills/pushdoc-diagrams",
       "plugins/antigravity/skills/pushdoc-diagrams",
+      "plugins/codex/skills/pushdoc-diagrams",
     ];
 
     for (const relPath of SKILL_FILES) {

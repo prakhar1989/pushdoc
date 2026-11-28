@@ -29,13 +29,16 @@ describe("router helpers", () => {
     expect(matchTeamRoute("/t/a/b")).toBeNull();
   });
 
-  it("matches /privacy and /support info routes", () => {
+  it("matches /privacy, /terms, and /support info routes", () => {
     expect(matchInfoRoute("/privacy")).toBe("privacy");
     expect(matchInfoRoute("/privacy/")).toBe("privacy");
+    expect(matchInfoRoute("/terms")).toBe("terms");
+    expect(matchInfoRoute("/terms/")).toBe("terms");
     expect(matchInfoRoute("/support")).toBe("support");
     expect(matchInfoRoute("/support/")).toBe("support");
     expect(matchInfoRoute("/")).toBeNull();
     expect(matchInfoRoute("/privacy/foo")).toBeNull();
+    expect(matchInfoRoute("/terms/foo")).toBeNull();
   });
 
   it("detects standalone viewer query flag", () => {

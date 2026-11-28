@@ -1,0 +1,52 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "pushdoc",
+  "version": "0.1.0",
+  "description": "Publish and share interactive HTML prototypes and Markdown documents (with Shiki syntax highlighting and Mermaid diagrams) directly to pushdoc.dev via MCP.",
+  "author": {
+    "name": "Prakhar",
+    "email": "prakhar1989@gmail.com",
+    "url": "https://pushdoc.dev"
+  },
+  "homepage": "https://pushdoc.dev",
+  "repository": "https://github.com/prakhar1989/pushdoc",
+  "license": "MIT",
+  "keywords": [
+    "pushdoc",
+    "markdown",
+    "html",
+    "prototypes",
+    "mermaid",
+    "diagrams",
+    "documentation",
+    "sharing"
+  ],
+  "extensions": {
+    "com.openai": {
+      "interface": {
+        "displayName": "Pushdoc",
+        "shortDescription": "Publish HTML & Markdown docs",
+        "longDescription": "Publish, version, patch, review, and share interactive HTML prototypes and Markdown documents (with Shiki syntax highlighting and 32 Mermaid diagram types via Pele) across Personal and Team workspaces on pushdoc.dev.",
+        "developerName": "Prakhar",
+        "category": "Developer Tools",
+        "capabilities": [
+          "Read",
+          "Write"
+        ],
+        "websiteURL": "https://pushdoc.dev",
+        "privacyPolicyURL": "https://pushdoc.dev/privacy",
+        "termsOfServiceURL": "https://pushdoc.dev/terms",
+        "supportURL": "https://pushdoc.dev/support",
+        "defaultPrompt": [
+          "Publish this Markdown architecture doc to Pushdoc and share the link",
+          "Build an interactive HTML prototype and host it on Pushdoc",
+          "List my recent Pushdoc documents and update the latest spec in-place"
+        ],
+        "brandColor": "#1D5FA7",
+        "brandColorDark": "#6EA8F7",
+        "composerIcon": "./assets/icon.png",
+        "logo": "./assets/logo.png"
+      }
+    }
+  }
+}

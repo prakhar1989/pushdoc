@@ -13,6 +13,7 @@ See [PLAN.md](./PLAN.md) for the full architecture and roadmap.
 - `packages/web` — Cloudflare Worker (Hono REST API, Better Auth, cookie-less `/raw/:id` sandbox on `view.pushdoc.dev`, Solid 2 SPA)
 - `packages/cli` — `pushdoc` CLI (`login`, `push`, `list`, `delete`, `whoami`, `install-skill`) + bundled `skill/SKILL.md`
 - `packages/shared` — Shared TypeScript types, Zod schemas, `nanoid` generator, formatting utilities
+- `plugins/` — Packaged MCP + skill plugins for **Antigravity** (`plugins/antigravity`), **Claude Code** (`plugins/claude-code` + `.claude-plugin/marketplace.json`), and **Codex / ChatGPT** (`plugins/codex` + `.agents/plugins/marketplace.json`)
 
 ## Local Development
 

@@ -3,7 +3,7 @@ import type { UserSummary } from "@artifacts/shared";
 import { Header } from "../components/Header.js";
 import { navigate } from "../lib/router.js";
 
-export type InfoPageKind = "privacy" | "support";
+export type InfoPageKind = "privacy" | "terms" | "support";
 
 export interface InfoPageProps {
   page: InfoPageKind;
@@ -72,6 +72,51 @@ const INFO_CONTENT: Record<
       },
     ],
   },
+  terms: {
+    eyebrow: "Legal",
+    title: "Terms of Service",
+    subtitle:
+      "The terms governing your use of Pushdoc, its CLI, MCP server, and hosted document sharing.",
+    updated: "Last updated: November 28, 2026",
+    sections: [
+      {
+        heading: "1. Using Pushdoc",
+        paragraphs: [
+          "By accessing or using Pushdoc (pushdoc.dev), its CLI, or its MCP server, you agree to these Terms of Service. You are responsible for maintaining the security of your account, OAuth sessions, and personal or team API tokens.",
+        ],
+      },
+      {
+        heading: "2. Your Content & Ownership",
+        paragraphs: [
+          "You retain full ownership of the Markdown documents, HTML prototypes, diagrams, and comments you publish to Pushdoc.",
+          "By publishing content, you grant Pushdoc the limited license needed to store, render, and serve that content according to the visibility setting you choose (Private, Team, or Public).",
+        ],
+      },
+      {
+        heading: "3. Acceptable Use",
+        paragraphs: [
+          "You agree not to use Pushdoc to host or distribute:",
+        ],
+        bullets: [
+          "Malware, phishing pages, credential harvesters, or deceptive interactive HTML.",
+          "Content that violates applicable laws or infringes third-party intellectual property or privacy rights.",
+          "Automated abuse, denial-of-service traffic, or attempts to bypass sandboxing or workspace access controls.",
+        ],
+      },
+      {
+        heading: "4. Service Availability & Changes",
+        paragraphs: [
+          "Pushdoc is provided on an \"as is\" and \"as available\" basis without warranties of any kind. We may modify, suspend, or discontinue features, or remove content that violates these terms, at any time.",
+        ],
+      },
+      {
+        heading: "5. Limitation of Liability & Contact",
+        paragraphs: [
+          "To the maximum extent permitted by law, Pushdoc and its maintainers are not liable for any indirect, incidental, or consequential damages arising from your use of the service. Questions about these terms can be sent via our Support page.",
+        ],
+      },
+    ],
+  },
   support: {
     eyebrow: "Help",
     title: "Pushdoc Support",
@@ -110,15 +155,43 @@ const INFO_CONTENT: Record<
   },
 };
 
+const INFO_PAGE_LINKS: ReadonlyArray<{
+  kind: InfoPageKind;
+  href: string;
+  label: string;
+  docTitle: string;
+}> = [
+  {
+    kind: "privacy",
+    href: "/privacy",
+    label: "Privacy Policy",
+    docTitle: "Privacy Policy — Pushdoc",
+  },
+  {
+    kind: "terms",
+    href: "/terms",
+    label: "Terms of Service",
+    docTitle: "Terms of Service — Pushdoc",
+  },
+  {
+    kind: "support",
+    href: "/support",
+    label: "Support",
+    docTitle: "Support — Pushdoc",
+  },
+];
+
 export function InfoPage(props: InfoPageProps) {
   const content = () => INFO_CONTENT[props.page];
+  const siblingLinks = () =>
+    INFO_PAGE_LINKS.filter((item) => item.kind !== props.page);
 
   createEffect(
     () => props.page,
     (page) => {
       if (typeof document !== "undefined") {
-        document.title =
-          page === "privacy" ? "Privacy Policy — Pushdoc" : "Support — Pushdoc";
+        const meta = INFO_PAGE_LINKS.find((item) => item.kind === page);
+        document.title = meta?.docTitle ?? "Pushdoc";
       }
     }
   );
@@ -186,17 +259,23 @@ export function InfoPage(props: InfoPageProps) {
           >
             ← Back to Pushdoc
           </a>
-          <span class="text-[var(--text-muted)]">·</span>
-          <a
-            href={props.page === "privacy" ? "/support" : "/privacy"}
-            class="text-[var(--text-secondary)] hover:text-[var(--text)] hover:underline"
-            onClick={(e) => {
-              e.preventDefault();
-              navigate(props.page === "privacy" ? "/support" : "/privacy");
-            }}
-          >
-            {props.page === "privacy" ? "Support" : "Privacy Policy"}
-          </a>
+          <For each={siblingLinks()}>
+            {(item) => (
+              <>
+                <span class="text-[var(--text-muted)]">·</span>
+                <a
+                  href={item.href}
+                  class="text-[var(--text-secondary)] hover:text-[var(--text)] hover:underline"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    navigate(item.href);
+                  }}
+                >
+                  {item.label}
+                </a>
+              </>
+            )}
+          </For>
           <span class="text-[var(--text-muted)]">·</span>
           <a
             href="https://github.com/prakhar1989/pushdoc/issues"

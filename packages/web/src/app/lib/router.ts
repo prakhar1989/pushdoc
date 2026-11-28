@@ -76,9 +76,10 @@ export function matchTeamRoute(pathname: string): string | null {
   return match ? match[1].toLowerCase() : null;
 }
 
-export function matchInfoRoute(pathname: string): "privacy" | "support" | null {
+export function matchInfoRoute(pathname: string): "privacy" | "terms" | "support" | null {
   const normalized = pathname.replace(/\/+$/, "") || "/";
   if (normalized === "/privacy") return "privacy";
+  if (normalized === "/terms") return "terms";
   if (normalized === "/support") return "support";
   return null;
 }
