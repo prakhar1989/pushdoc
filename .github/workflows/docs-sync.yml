@@ -1,0 +1,185 @@
+name: Sync Pushdoc Docs
+
+on:
+  schedule:
+    # Twice weekly: Mondays & Thursdays at 09:00 UTC
+    - cron: "0 9 * * 1,4"
+  workflow_dispatch:
+    inputs:
+      scope:
+        description: Which living doc(s) to sync
+        type: choice
+        options:
+          - all
+          - architecture
+          - changelog
+        default: all
+      force:
+        description: Run agent even if there are no new commits or open comments
+        type: boolean
+        default: true
+      model:
+        description: Optional Antigravity CLI model slug override
+        type: string
+        default: ""
+      effort:
+        description: Optional reasoning effort override
+        type: choice
+        options:
+          - ""
+          - low
+          - medium
+          - high
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pushdoc-docs-sync
+  cancel-in-progress: false
+
+jobs:
+  sync-docs:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Validate required secrets
+        env:
+          PUSHDOC_TOKEN: ${{ secrets.PUSHDOC_TOKEN }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "${PUSHDOC_TOKEN:-}" ]; then
+            echo "::error::Missing PUSHDOC_TOKEN repository secret."
+            exit 1
+          fi
+          if [ -z "${GEMINI_API_KEY:-}" ]; then
+            echo "::error::Missing GEMINI_API_KEY repository secret."
+            exit 1
+          fi
+
+      - name: Install Pushdoc CLI
+        run: |
+          set -euo pipefail
+          curl -fsSL https://pushdoc.dev/install.sh | sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Check doc delta & open review comments
+        id: delta
+        env:
+          PUSHDOC_TOKEN: ${{ secrets.PUSHDOC_TOKEN }}
+          INPUT_SCOPE: ${{ inputs.scope || 'all' }}
+          INPUT_FORCE: ${{ inputs.force || 'false' }}
+        run: |
+          set -euo pipefail
+          args=(--scope "$INPUT_SCOPE" --out /tmp/pushdoc-sync)
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "$INPUT_FORCE" = "true" ]; then
+            args+=(--force true)
+          fi
+          node scripts/docs/check-delta.mjs "${args[@]}"
+
+      - name: Write skip summary
+        if: steps.delta.outputs.should_run != 'true'
+        run: |
+          {
+            echo "## Pushdoc Docs Sync — Skipped"
+            echo ""
+            echo "- **Reason:** ${{ steps.delta.outputs.reason }}"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Install Antigravity CLI & Pushdoc skills
+        if: steps.delta.outputs.should_run == 'true'
+        run: |
+          set -euo pipefail
+          curl -fsSL https://antigravity.google/cli/install.sh | bash -s -- --skip-path --skip-aliases
+
+          mkdir -p "$HOME/.gemini/config/skills" "$HOME/.gemini/antigravity-cli"
+          rm -rf "$HOME/.gemini/config/skills/pushdoc" "$HOME/.gemini/config/skills/pushdoc-diagrams"
+          cp -R plugins/antigravity/skills/pushdoc "$HOME/.gemini/config/skills/pushdoc"
+          cp -R plugins/antigravity/skills/pushdoc-diagrams "$HOME/.gemini/config/skills/pushdoc-diagrams"
+
+          cat > "$HOME/.gemini/antigravity-cli/settings.json" <<'EOF'
+          {
+            "modelProvider": "gemini"
+          }
+          EOF
+          chmod 600 "$HOME/.gemini/antigravity-cli/settings.json"
+
+      - name: Run Antigravity CLI to synthesize and publish docs
+        if: steps.delta.outputs.should_run == 'true'
+        env:
+          PUSHDOC_TOKEN: ${{ secrets.PUSHDOC_TOKEN }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          AGY_MODEL: ${{ inputs.model || '' }}
+          AGY_EFFORT: ${{ inputs.effort || '' }}
+          EVENT_NAME: ${{ github.event_name }}
+          DELTA_REASON: ${{ steps.delta.outputs.reason }}
+          INPUT_SCOPE: ${{ inputs.scope || 'all' }}
+        run: |
+          set -euo pipefail
+
+          {
+            cat scripts/docs/sync-prompt.md
+            echo ""
+            echo "## Run Metadata"
+            echo "- Trigger: \`$EVENT_NAME\`"
+            echo "- Reason: $DELTA_REASON"
+            echo "- Scope: \`$INPUT_SCOPE\`"
+            echo "- Repository: \`${{ github.repository }}\` (\`${{ github.ref_name }}\`)"
+            echo "- Run ID: \`${{ github.run_id }}\`"
+          } > /tmp/pushdoc-sync/full-prompt.md
+
+          args=(
+            -p "$(cat /tmp/pushdoc-sync/full-prompt.md)"
+            --dangerously-skip-permissions
+            --output-format json
+            --print-timeout 15m
+          )
+          if [ -n "$AGY_MODEL" ]; then
+            args+=(--model "$AGY_MODEL")
+          fi
+          if [ -n "$AGY_EFFORT" ]; then
+            args+=(--effort "$AGY_EFFORT")
+          fi
+
+          set +e
+          "$HOME/.local/bin/agy" "${args[@]}" > /tmp/pushdoc-sync/agy-result.json
+          agy_exit=$?
+          set -e
+
+          if [ ! -s /tmp/pushdoc-sync/agy-result.json ]; then
+            echo "::error::Antigravity CLI exited with code $agy_exit and produced no JSON output."
+            exit "${agy_exit:-1}"
+          fi
+
+          status=$(jq -r '.status // "UNKNOWN"' /tmp/pushdoc-sync/agy-result.json)
+          if [ "$status" != "SUCCESS" ]; then
+            err=$(jq -r '.error // "Unknown error"' /tmp/pushdoc-sync/agy-result.json)
+            echo "::error::Antigravity CLI failed (status=$status, exit=$agy_exit): $err"
+            exit 1
+          fi
+
+          if [ "$agy_exit" -ne 0 ]; then
+            echo "::error::Antigravity CLI exited with non-zero code $agy_exit."
+            exit "$agy_exit"
+          fi
+
+          {
+            echo "## Pushdoc Docs Sync"
+            echo ""
+            jq -r '.response // ""' /tmp/pushdoc-sync/agy-result.json
+            echo ""
+            echo "---"
+            jq -r '"Duration: \(.duration_seconds // "?")s · Turns: \(.num_turns // "?") · Tokens: \(.usage.total_tokens // "?") (in: \(.usage.input_tokens // "?"), out: \(.usage.output_tokens // "?"))"' /tmp/pushdoc-sync/agy-result.json
+          } >> "$GITHUB_STEP_SUMMARY"
