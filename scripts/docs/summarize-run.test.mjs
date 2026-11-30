@@ -97,34 +97,34 @@ describe("parseStreamEvents", () => {
 });
 
 describe("estimateCostUsd", () => {
-  it("computes Gemini 4 Hydrogen cost without double-counting cached or thinking tokens", () => {
+  it("computes Gemini 4 Hydrogen cost with separate uncached and cache-read counts", () => {
     const cost = estimateCostUsd("gemini-4-hydrogen-medium", {
-      input_tokens: 100_000,
-      cache_read_tokens: 80_000,
-      output_tokens: 5_000,
-      thinking_tokens: 2_000,
+      input_tokens: 62_843,
+      cache_read_tokens: 457_933,
+      output_tokens: 8_534,
+      thinking_tokens: 3_329,
     });
-    // uncached input: 20k * $1.50/1M = $0.03
-    // cache read: 80k * $0.075/1M = $0.006
-    // output: 5k * $7.50/1M = $0.0375
-    // total = $0.0735
+    // uncached input: 62,843 * $1.50/1M = $0.0942645
+    // cache read: 457,933 * $0.075/1M = $0.034344975
+    // output: 8,534 * $7.50/1M = $0.064005
+    // total = $0.192614475
     assert.ok(cost !== null);
-    assert.ok(Math.abs(cost - 0.0735) < 1e-9);
+    assert.ok(Math.abs(cost - 0.192614475) < 1e-9);
   });
 
-  it("computes Gemini 3.1 Pro cost without double-counting cached or thinking tokens", () => {
+  it("computes Gemini 3.1 Pro cost without double-counting thinking tokens", () => {
     const cost = estimateCostUsd("gemini-3.1-pro-low", {
       input_tokens: 100_000,
       cache_read_tokens: 80_000,
       output_tokens: 5_000,
       thinking_tokens: 2_000,
     });
-    // uncached input: 20k * $2/1M = $0.04
+    // uncached input: 100k * $2/1M = $0.20
     // cache read: 80k * $0.20/1M = $0.016
     // output: 5k * $12/1M = $0.06
-    // total = $0.116
+    // total = $0.276
     assert.ok(cost !== null);
-    assert.ok(Math.abs(cost - 0.116) < 1e-9);
+    assert.ok(Math.abs(cost - 0.276) < 1e-9);
   });
 
   it("returns null for models without configured pricing", () => {
@@ -166,9 +166,9 @@ describe("formatRunReport", () => {
 
     assert.match(report, /Updated both docs cleanly\./);
     assert.match(report, /`gemini-3\.1-pro-low`/);
-    assert.match(report, /100,000 \(80,000 cached\)/);
+    assert.match(report, /100,000 uncached \+ 80,000 cached/);
     assert.match(report, /5,000 \(2,000 thinking\)/);
-    assert.match(report, /\$0\.1160/);
+    assert.match(report, /\$0\.2760/);
     assert.match(report, /Tool trace \(1 calls\)/);
     assert.match(report, /`read_file` — `\/repo\/AGENTS\.md` \(0\.12s\)/);
   });

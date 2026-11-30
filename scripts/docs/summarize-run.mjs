@@ -89,8 +89,8 @@ export function parseStreamEvents(ndjsonText) {
 
 /**
  * Estimates USD API cost for models with known Google AI Studio token pricing.
- * Note: `agy` reports `input_tokens` inclusive of `cache_read_tokens` and
- * `output_tokens` inclusive of `thinking_tokens`.
+ * Note: `agy` reports `input_tokens` (uncached) and `cache_read_tokens` as
+ * separate counts, while `output_tokens` includes `thinking_tokens`.
  */
 export function estimateCostUsd(model, usage) {
   if (!model || !usage || typeof usage !== "object") return null;
@@ -102,23 +102,22 @@ export function estimateCostUsd(model, usage) {
   if (!pricingKey) return null;
 
   const rates = MODEL_PRICING_PER_1M[pricingKey];
-  const inputTokens = Number(usage.input_tokens ?? 0);
+  const uncachedInputTokens = Number(usage.input_tokens ?? 0);
   const cacheReadTokens = Number(usage.cache_read_tokens ?? 0);
   const outputTokens = Number(usage.output_tokens ?? 0);
 
   if (
-    !Number.isFinite(inputTokens) ||
+    !Number.isFinite(uncachedInputTokens) ||
     !Number.isFinite(cacheReadTokens) ||
     !Number.isFinite(outputTokens)
   ) {
     return null;
   }
 
-  const uncachedInputTokens = Math.max(0, inputTokens - cacheReadTokens);
   const cost =
-    (uncachedInputTokens / 1_000_000) * rates.inputUncached +
-    (cacheReadTokens / 1_000_000) * rates.cacheRead +
-    (outputTokens / 1_000_000) * rates.output;
+    (Math.max(0, uncachedInputTokens) / 1_000_000) * rates.inputUncached +
+    (Math.max(0, cacheReadTokens) / 1_000_000) * rates.cacheRead +
+    (Math.max(0, outputTokens) / 1_000_000) * rates.output;
 
   return cost;
 }
@@ -156,7 +155,7 @@ export function formatRunReport({ model, result, toolCalls }) {
   lines.push(`| Duration | ${durationLabel} |`);
   lines.push(`| Turns | ${formatNumber(result?.num_turns)} |`);
   lines.push(
-    `| Input tokens | ${formatNumber(usage.input_tokens)} (${formatNumber(usage.cache_read_tokens)} cached) |`
+    `| Input tokens | ${formatNumber(usage.input_tokens)} uncached + ${formatNumber(usage.cache_read_tokens)} cached |`
   );
   lines.push(
     `| Output tokens | ${formatNumber(usage.output_tokens)} (${formatNumber(usage.thinking_tokens)} thinking) |`
