@@ -6,7 +6,9 @@ This project (`prakhar1989/artifacts`) is served in production at **[pushdoc.dev
 
 Built with **Cloudflare Workers + D1 + R2**, **Hono**, **Better Auth**, **Solid 2 + `@ui-sdk/solid`**, and **Tailwind CSS v4**.
 
-See [PLAN.md](./PLAN.md) for the full architecture and roadmap.
+See our living docs on Pushdoc (auto-synced from CI via [`.github/workflows/docs-sync.yml`](./.github/workflows/docs-sync.yml)):
+- **[Pushdoc — System Architecture & Tradeoffs](https://pushdoc.dev/a/rm8Dd9jNhUrk)** (`pushdoc pull rm8Dd9jNhUrk`)
+- **[Pushdoc — Changelog](https://pushdoc.dev/a/i9u868CXqMKn)** (`pushdoc pull i9u868CXqMKn`)
 
 ## Monorepo Layout
 
@@ -34,7 +36,7 @@ Install the CLI and Agent Skill (for Antigravity, Claude Code, Codex, and Cursor
 ```bash
 curl -fsSL https://pushdoc.dev/install.sh | sh
 pushdoc login
-pushdoc push ./PLAN.md --title "Pushdoc Plan" --visibility public
+pushdoc push ./README.md --title "Pushdoc Overview" --visibility public
 ```
 
 Agents should use the non-blocking login so the URL/code reaches the user before any shell timeout:

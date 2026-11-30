@@ -13,7 +13,7 @@ Your goal is to keep the Pushdoc team up to date on **what the product actually 
    - `headSha`, `headShort`, `headDate`, `lastSyncedSha`, `commitCount`
    - `docs.architecture` and `docs.changelog` (existing `id`, `version`, `currentFile`, `syncSha`, and `openComments`)
 3. Read any existing `/tmp/pushdoc-sync/current-*.md` files referenced in `context.json`.
-4. Ground every architectural claim, table, route, flag, and tradeoff in the **actual files** in this repo (`AGENTS.md`, `PLAN.md`, `README.md`, `packages/web/migrations/*.sql`, `packages/web/src/`, `packages/cli/src/`, `packages/shared/src/`, `plugins/`), plus `git log` when `lastSyncedSha` is set.
+4. Ground every architectural claim, table, route, flag, and tradeoff in the **actual files** in this repo (`AGENTS.md`, `README.md`, `packages/web/migrations/*.sql`, `packages/web/src/`, `packages/cli/src/`, `packages/shared/src/`, `plugins/`), plus `git log` when `lastSyncedSha` is set.
 
 ## 2. Doc Specifications
 
@@ -28,7 +28,7 @@ Required sections:
 3. **Auth, Permissions & Security Boundaries**: Explain Better Auth (multi-email GitHub, Google, local dev email/password), CLI device flow & 24h onboarding tokens, personal API tokens (`art_...`), team-scoped CI/bot tokens (`art_team_...`), visibility modes (`private`, `team`, `public`), and the cookie-less HTML sandbox origin (`view.pushdoc.dev`). Pair a concise table with a Pele `swimlane-beta` or `sequenceDiagram` if helpful.
 4. **Data Model & Storage Split**: A Pele `erDiagram` derived directly from `packages/web/migrations/*.sql`, plus a short explanation of what lives in D1 vs R2 (immutable revisions, size thresholds/inline vs R2 blobs, FTS5 search).
 5. **Key Technical Tradeoffs & Invariants** *(highest-value section)*: A Markdown table with columns `Decision | Tradeoff & Why | Invariant Not To Break | Where in Code`. Cover real decisions observed in the codebase (e.g., cookie-less `view.pushdoc.dev` sandbox vs inline iframe, D1 + R2 split, max folder depth `n = 2`, immutable revisions + optimistic `--expected-version` concurrency, `art_team_...` single-team isolation & `source: "ci"` tracking, 24h auto-expiring onboarding tokens, `/skills/*` and agent onboarding routes before SPA fallback, Solid 2 + `@ui-sdk/solid`).
-6. **Recent Architectural Shifts & Watchlist**: Highlight concrete architectural changes since `lastSyncedSha` (new migrations, auth/routing shifts, or places where `README.md` / `PLAN.md` drifted from code).
+6. **Recent Architectural Shifts & Watchlist**: Highlight concrete architectural changes since `lastSyncedSha` (new migrations, auth/routing shifts, or places where `README.md` drifted from code).
 7. End the file with a single trailing marker on its own line:
    `<!-- pushdoc-sync-sha: <headSha> -->`
 
