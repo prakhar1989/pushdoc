@@ -697,11 +697,23 @@
   color: var(--text);
 }
 
+.art-table-wrap {
+  width: 100%;
+  max-width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  margin: 1.5em 0;
+}
+
 .art-prose table {
   width: 100%;
   border-collapse: collapse;
   margin: 1.5em 0;
   font-size: 0.92rem;
+}
+
+.art-table-wrap > table {
+  margin: 0;
 }
 
 .art-prose th,
@@ -972,7 +984,7 @@
     font-size: 1.75rem;
   }
 
-  .art-prose table {
+  .art-prose > table {
     display: block;
     overflow-x: auto;
     -webkit-overflow-scrolling: touch;
@@ -1550,14 +1562,18 @@
 
 .art-prose .task-list-item,
 .art-prose li:has(> input[type="checkbox"]) {
-  display: flex;
-  align-items: flex-start;
-  gap: 0.55rem;
+  position: relative;
+  padding-left: 1.55rem;
 }
 
 .art-prose .task-list-item input[type="checkbox"],
 .art-prose li > input[type="checkbox"] {
-  margin-top: 0.42rem;
+  position: absolute;
+  left: 0;
+  top: 0.34rem;
+  width: 0.95rem;
+  height: 0.95rem;
+  margin: 0;
   accent-color: var(--accent);
 }
 

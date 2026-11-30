@@ -3226,15 +3226,15 @@ export function DashboardPage(props: DashboardPageProps) {
                               "w-full mx-auto px-5 md:px-10 py-6 md:py-9 min-w-0",
                               showDesktopOutlineRail() &&
                               outlineHeadings().length >= 2
-                                ? "max-w-[66rem] flex items-start justify-center gap-12"
-                                : "max-w-[48rem]",
+                                ? "max-w-[82rem] flex items-start justify-center gap-10"
+                                : "max-w-[64rem]",
                             ]}
                           >
                             <div
                               class={
                                 showDesktopOutlineRail() &&
                                 outlineHeadings().length >= 2
-                                  ? "flex-1 max-w-[48rem] min-w-0"
+                                  ? "flex-1 max-w-[64rem] min-w-0"
                                   : "min-w-0"
                               }
                             >

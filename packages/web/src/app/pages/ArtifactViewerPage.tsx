@@ -1480,7 +1480,7 @@ export function ArtifactViewerPage(props: ArtifactViewerPageProps) {
       {/* Main Content Area */}
       <main class="flex-1 flex flex-col">
         <Show when={loading()}>
-          <div class="max-w-[68rem] w-full mx-auto px-5 sm:px-8 lg:px-12 py-16 space-y-4">
+          <div class="max-w-[80rem] w-full mx-auto px-5 sm:px-8 lg:px-10 py-16 space-y-4">
             <div class="h-8 w-1/2 rounded bg-[var(--surface)] border border-[var(--border)] animate-pulse" />
             <div class="h-4 w-full rounded bg-[var(--surface)] border border-[var(--border)] animate-pulse" />
             <div class="h-4 w-5/6 rounded bg-[var(--surface)] border border-[var(--border)] animate-pulse" />
@@ -1573,13 +1573,13 @@ export function ArtifactViewerPage(props: ArtifactViewerPageProps) {
                             fallback={
                               <div
                                 class={[
-                                  "w-full mx-auto px-5 sm:px-8 lg:px-12 py-10 sm:py-14",
+                                  "w-full mx-auto px-5 sm:px-8 lg:px-10 py-10 sm:py-14",
                                   outlineHeadings().length >= 2 && showOutline()
-                                    ? "max-w-[78rem]"
-                                    : "max-w-[68rem]",
+                                    ? "max-w-[92rem]"
+                                    : "max-w-[80rem]",
                                 ]}
                               >
-                                <div class="flex items-start gap-10">
+                                <div class="flex items-start gap-8">
                                   <div class="flex-1 min-w-0">
                                     <Loading
                                       fallback={
@@ -1659,7 +1659,7 @@ export function ArtifactViewerPage(props: ArtifactViewerPageProps) {
                           </Show>
                         }
                       >
-                        <div class="max-w-[68rem] w-full mx-auto px-5 sm:px-10 lg:px-16 py-8 sm:py-12">
+                        <div class="max-w-[80rem] w-full mx-auto px-5 sm:px-10 lg:px-12 py-8 sm:py-12">
                           <Loading
                             fallback={
                               <div class="space-y-3 py-4">

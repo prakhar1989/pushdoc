@@ -130,13 +130,22 @@ export {
 
 /**
  * Enhances a container already populated with sanitized Markdown HTML:
- * 1. Renders ```mermaid blocks via lazy-loaded Pele (CSS-variable themed SVG).
- * 2. Syntax-highlights all other fenced code blocks in parallel via fine-grained Shiki + Copy button.
+ * 1. Wraps <table> elements in a horizontally scrollable `.art-table-wrap` container.
+ * 2. Renders ```mermaid blocks via lazy-loaded Pele (CSS-variable themed SVG).
+ * 3. Syntax-highlights all other fenced code blocks in parallel via fine-grained Shiki + Copy button.
  */
 export async function enhanceMarkdownDom(
   container: HTMLElement,
   signal?: AbortSignal
 ): Promise<void> {
+  for (const table of Array.from(container.querySelectorAll("table"))) {
+    if (table.parentElement?.classList.contains("art-table-wrap")) continue;
+    const wrap = document.createElement("div");
+    wrap.className = "art-table-wrap";
+    table.replaceWith(wrap);
+    wrap.appendChild(table);
+  }
+
   const preBlocks = Array.from(container.querySelectorAll("pre"));
   if (preBlocks.length === 0) return;
 
