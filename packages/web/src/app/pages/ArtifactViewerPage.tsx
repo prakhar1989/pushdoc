@@ -24,6 +24,7 @@ import { formatBytes, formatRelativeTime } from "@artifacts/shared/utils";
 import {
   ArrowLeftIcon,
   CheckIcon,
+  CloseIcon,
   CopyIcon,
   EditIcon,
   ExternalLinkIcon,
@@ -127,6 +128,9 @@ export function ArtifactViewerPage(props: ArtifactViewerPageProps) {
   const [editOpen, setEditOpen] = createSignal(false);
   const [editMounted, setEditMounted] = createSignal(false);
   const [editingDetail, setEditingDetail] = createSignal<ArtifactDetail | null>(null);
+  const [isRenaming, setIsRenaming] = createSignal(false);
+  const [renamingTitle, setRenamingTitle] = createSignal("");
+  const [savingTitle, setSavingTitle] = createSignal(false);
   const [outlineHeadings, setOutlineHeadings] = createSignal<OutlineHeading[]>([]);
 
   // Owner-only drawer, revision history, comments, and 409 conflict state
@@ -875,6 +879,50 @@ export function ArtifactViewerPage(props: ArtifactViewerPageProps) {
     }
   }
 
+  async function handleRenameTitle(rawTitle: string): Promise<boolean> {
+    const current = artifact();
+    if (!current || savingTitle()) return false;
+    const cleanTitle = rawTitle.trim();
+    if (!cleanTitle) {
+      notify("Title cannot be empty");
+      return false;
+    }
+    if (cleanTitle.length > 200) {
+      notify("Title must be 200 characters or less");
+      return false;
+    }
+    if (cleanTitle === current.title) {
+      setIsRenaming(false);
+      return true;
+    }
+    setSavingTitle(true);
+    try {
+      const updated = await api.updateArtifact(current.id, { title: cleanTitle });
+      invalidateArtifact(current.id);
+      upsertListItem(updated);
+      setArtifact((prev) =>
+        prev
+          ? {
+              ...prev,
+              title: updated.title,
+              updatedAt: updated.updatedAt,
+              version: updated.version,
+              lastEditSource: updated.lastEditSource,
+            }
+          : prev
+      );
+      document.title = `${updated.title} — Pushdoc`;
+      setIsRenaming(false);
+      notify("Title updated");
+      return true;
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "Failed to rename artifact");
+      return false;
+    } finally {
+      setSavingTitle(false);
+    }
+  }
+
   async function handleOpenEdit() {
     const current = artifact();
     if (!current) return;
@@ -1012,7 +1060,76 @@ export function ArtifactViewerPage(props: ArtifactViewerPageProps) {
                   <span class="shrink-0 font-mono text-[10.5px] font-medium uppercase px-1.5 py-0.5 rounded border border-[var(--border-strong)] bg-[var(--bg-subtle)] text-[var(--text-secondary)]">
                     {a().type === "html" ? "HTML" : "MD"}
                   </span>
-                  <h1 class="text-sm font-semibold truncate">{a().title}</h1>
+                  <Show
+                    when={isRenaming()}
+                    fallback={
+                      <div class="flex items-center gap-1 min-w-0">
+                        <h1 class="text-sm font-semibold truncate">{a().title}</h1>
+                        <Show when={a().canEdit !== false}>
+                          <button
+                            type="button"
+                            class="art-btn art-btn-ghost art-btn-sm w-6 h-6 px-0 shrink-0 text-[var(--text-secondary)]"
+                            aria-label="Rename title"
+                            title="Rename title"
+                            onClick={() => {
+                              setRenamingTitle(a().title);
+                              setIsRenaming(true);
+                            }}
+                          >
+                            <EditIcon class="w-3 h-3" />
+                          </button>
+                        </Show>
+                      </div>
+                    }
+                  >
+                    <form
+                      class="flex items-center gap-1 min-w-0"
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        void handleRenameTitle(renamingTitle());
+                      }}
+                    >
+                      <input
+                        type="text"
+                        maxlength={200}
+                        aria-label="Rename artifact title"
+                        class="art-input h-7 px-2 text-sm font-semibold w-44 sm:w-64 min-w-0"
+                        value={renamingTitle()}
+                        disabled={savingTitle()}
+                        ref={(el) => {
+                          requestAnimationFrame(() => {
+                            el.focus();
+                            el.select();
+                          });
+                        }}
+                        onInput={(e) => setRenamingTitle(e.currentTarget.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Escape") {
+                            e.preventDefault();
+                            setIsRenaming(false);
+                          }
+                        }}
+                      />
+                      <button
+                        type="submit"
+                        class="art-btn art-btn-primary art-btn-sm w-7 h-7 px-0 shrink-0"
+                        aria-label="Save title"
+                        title="Save title"
+                        disabled={savingTitle() || !renamingTitle().trim()}
+                      >
+                        <CheckIcon class="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        class="art-btn art-btn-ghost art-btn-sm w-7 h-7 px-0 shrink-0"
+                        aria-label="Cancel rename"
+                        title="Cancel"
+                        onClick={() => setIsRenaming(false)}
+                      >
+                        <CloseIcon class="w-3.5 h-3.5" />
+                      </button>
+                    </form>
+                  </Show>
                   <Show when={a().isOwner}>
                     <button
                       type="button"

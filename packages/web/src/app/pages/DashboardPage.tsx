@@ -306,6 +306,12 @@ export function DashboardPage(props: DashboardPageProps) {
     setFormOpen(true);
   };
   const [editing, setEditing] = createSignal<ArtifactDetail | null>(null);
+  const [renamingId, setRenamingId] = createSignal<string | null>(null);
+  const [renamingTitle, setRenamingTitle] = createSignal("");
+  const [renamingBusy, setRenamingBusy] = createSignal(false);
+  const [mobileRenaming, setMobileRenaming] = createSignal(false);
+  const [mobileRenamingTitle, setMobileRenamingTitle] = createSignal("");
+  const [mobileRenamingBusy, setMobileRenamingBusy] = createSignal(false);
   const [folderDialogOpen, setFolderDialogOpen] = createSignal(false);
   const [folderDialogParentId, setFolderDialogParentId] = createSignal<string | null>(null);
   const [tokensOpen, setTokensOpen] = createSignal(false);
@@ -1970,6 +1976,76 @@ export function DashboardPage(props: DashboardPageProps) {
     }
   }
 
+  async function handleRenameArtifact(
+    item: ArtifactSummary,
+    rawTitle: string
+  ): Promise<boolean> {
+    const cleanTitle = rawTitle.trim();
+    if (!cleanTitle) {
+      notify("Title cannot be empty");
+      return false;
+    }
+    if (cleanTitle.length > 200) {
+      notify("Title must be 200 characters or less");
+      return false;
+    }
+    if (cleanTitle === item.title) return true;
+    try {
+      const updated = await api.updateArtifact(item.id, { title: cleanTitle });
+      invalidateArtifact(item.id);
+      upsertListItem(updated);
+      setArtifacts((prev) => {
+        const next = prev.map((a) => (a.id === item.id ? updated : a));
+        setArtifactListCache(next);
+        return next;
+      });
+      if (selectedDetail()?.id === item.id) {
+        setSelectedDetail((prev) =>
+          prev
+            ? {
+                ...prev,
+                title: updated.title,
+                updatedAt: updated.updatedAt,
+                version: updated.version,
+                lastEditSource: updated.lastEditSource,
+              }
+            : prev
+        );
+      }
+      notify("Title updated");
+      return true;
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "Failed to rename artifact");
+      return false;
+    }
+  }
+
+  function startSidebarRename(item: ArtifactSummary) {
+    setRenamingId(item.id);
+    setRenamingTitle(item.title);
+  }
+
+  function cancelSidebarRename() {
+    setRenamingId(null);
+    setRenamingTitle("");
+  }
+
+  async function commitSidebarRename(item: ArtifactSummary) {
+    if (renamingId() !== item.id || renamingBusy()) return;
+    const nextTitle = renamingTitle().trim();
+    if (!nextTitle || nextTitle === item.title) {
+      cancelSidebarRename();
+      return;
+    }
+    setRenamingBusy(true);
+    try {
+      const ok = await handleRenameArtifact(item, nextTitle);
+      if (ok) cancelSidebarRename();
+    } finally {
+      setRenamingBusy(false);
+    }
+  }
+
   async function handleOpenEdit(item: ArtifactSummary) {
     setMobileShareOpen(false);
     setDesktopShareOpen(false);
@@ -2832,19 +2908,55 @@ export function DashboardPage(props: DashboardPageProps) {
                           )}
                         </Show>
                         <div class="flex items-center justify-between gap-2">
-                          <span
-                            class={[
-                              "text-[15px] md:text-[13.5px] font-semibold truncate min-w-0",
-                              {
-                                "text-[var(--accent)]":
-                                  isSelected() && !isMobile(),
-                                "text-[var(--text)]":
-                                  !isSelected() || isMobile(),
-                              },
-                            ]}
+                          <Show
+                            when={renamingId() === item.id}
+                            fallback={
+                              <span
+                                class={[
+                                  "text-[15px] md:text-[13.5px] font-semibold truncate min-w-0",
+                                  {
+                                    "text-[var(--accent)]":
+                                      isSelected() && !isMobile(),
+                                    "text-[var(--text)]":
+                                      !isSelected() || isMobile(),
+                                  },
+                                ]}
+                              >
+                                {item.title}
+                              </span>
+                            }
                           >
-                            {item.title}
-                          </span>
+                            <input
+                              type="text"
+                              maxlength={200}
+                              aria-label="Rename artifact title"
+                              class="art-input h-6 px-1.5 py-0 text-[13px] font-semibold min-w-0 flex-1"
+                              value={renamingTitle()}
+                              disabled={renamingBusy()}
+                              ref={(el) => {
+                                requestAnimationFrame(() => {
+                                  el.focus();
+                                  el.select();
+                                });
+                              }}
+                              onClick={(e) => e.stopPropagation()}
+                              onInput={(e) => setRenamingTitle(e.currentTarget.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === "Enter") {
+                                  e.preventDefault();
+                                  e.stopPropagation();
+                                  void commitSidebarRename(item);
+                                } else if (e.key === "Escape") {
+                                  e.preventDefault();
+                                  e.stopPropagation();
+                                  cancelSidebarRename();
+                                }
+                              }}
+                              onBlur={() => {
+                                void commitSidebarRename(item);
+                              }}
+                            />
+                          </Show>
                           <span class="shrink-0 font-mono text-[10.5px] text-[var(--text-muted)]">
                             {formatRelativeTime(item.updatedAt)}
                           </span>
@@ -2885,6 +2997,21 @@ export function DashboardPage(props: DashboardPageProps) {
                                 <MessageSquareIcon class="w-2.5 h-2.5" />
                                 <span>{item.openCommentCount}</span>
                               </span>
+                            </Show>
+
+                            <Show when={item.canEdit !== false && renamingId() !== item.id}>
+                              <button
+                                type="button"
+                                class="inline-flex md:hidden md:group-hover:inline-flex md:focus-visible:inline-flex p-0.5 rounded hover:bg-[var(--bg-subtle)] text-[var(--text-secondary)] bg-transparent border-0 cursor-pointer"
+                                title="Rename title"
+                                aria-label={`Rename ${item.title}`}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  startSidebarRename(item);
+                                }}
+                              >
+                                <EditIcon class="w-3 h-3" />
+                              </button>
                             </Show>
 
                             <button
@@ -3253,7 +3380,28 @@ export function DashboardPage(props: DashboardPageProps) {
           </p>
         }
       >
-        {(item) => (
+        {(item) => {
+          const [settingsTitle, setSettingsTitle] = createSignal(
+            () => item().title
+          );
+          const [savingTitle, setSavingTitle] = createSignal(false);
+          const titleDirty = () => {
+            const trimmed = settingsTitle().trim();
+            return trimmed.length > 0 && trimmed !== item().title;
+          };
+
+          async function submitSettingsTitle(e: Event) {
+            e.preventDefault();
+            if (!titleDirty() || savingTitle()) return;
+            setSavingTitle(true);
+            try {
+              await handleRenameArtifact(item(), settingsTitle());
+            } finally {
+              setSavingTitle(false);
+            }
+          }
+
+          return (
           <div
             class={[
               "text-xs",
@@ -3262,6 +3410,39 @@ export function DashboardPage(props: DashboardPageProps) {
                 : "grid grid-cols-1 sm:grid-cols-2 gap-3",
             ]}
           >
+            {/* Title */}
+            <Show when={item().canEdit !== false}>
+              <form
+                onSubmit={(e) => void submitSettingsTitle(e)}
+                class={[
+                  "p-2.5 rounded-lg border border-[var(--border)] bg-[var(--bg-subtle)] space-y-1.5",
+                  compact ? "" : "sm:col-span-2",
+                ]}
+              >
+                <div class="text-[10.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                  Title
+                </div>
+                <div class="flex items-center gap-1.5">
+                  <input
+                    type="text"
+                    maxlength={200}
+                    aria-label="Document title"
+                    class="art-input h-8 px-2.5 text-xs flex-1 min-w-0"
+                    value={settingsTitle()}
+                    disabled={savingTitle()}
+                    onInput={(e) => setSettingsTitle(e.currentTarget.value)}
+                  />
+                  <button
+                    type="submit"
+                    class="art-btn art-btn-primary art-btn-sm h-8 px-2.5 text-xs shrink-0"
+                    disabled={!titleDirty() || savingTitle()}
+                  >
+                    {savingTitle() ? "Saving…" : "Save"}
+                  </button>
+                </div>
+              </form>
+            </Show>
+
             {/* Move Folder */}
             <div class="p-2.5 rounded-lg border border-[var(--border)] bg-[var(--bg-subtle)] space-y-2">
               <div class="flex items-center justify-between gap-2">
@@ -3431,7 +3612,8 @@ export function DashboardPage(props: DashboardPageProps) {
               </div>
             </div>
           </div>
-        )}
+          );
+        }}
       </Show>
     );
   }
@@ -3462,9 +3644,85 @@ export function DashboardPage(props: DashboardPageProps) {
           {/* Header: Full readable title + full metadata */}
           <div class="flex items-start justify-between gap-3 pb-3.5 border-b border-[var(--border)] shrink-0">
             <div class="min-w-0 flex-1">
-              <h2 class="m-0 text-[15px] font-semibold leading-snug text-[var(--text)] line-clamp-2">
-                {item.title}
-              </h2>
+              <Show
+                when={mobileRenaming()}
+                fallback={
+                  <div class="flex items-start gap-1.5">
+                    <h2 class="m-0 text-[15px] font-semibold leading-snug text-[var(--text)] line-clamp-2 min-w-0">
+                      {item.title}
+                    </h2>
+                    <Show when={item.canEdit !== false}>
+                      <button
+                        type="button"
+                        class="art-btn art-btn-ghost art-btn-sm w-6 h-6 px-0 shrink-0 mt-0.5 text-[var(--text-secondary)]"
+                        aria-label="Rename title"
+                        title="Rename title"
+                        onClick={() => {
+                          setMobileRenamingTitle(item.title);
+                          setMobileRenaming(true);
+                        }}
+                      >
+                        <EditIcon class="w-3.5 h-3.5" />
+                      </button>
+                    </Show>
+                  </div>
+                }
+              >
+                <form
+                  class="flex items-center gap-1.5"
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    if (mobileRenamingBusy()) return;
+                    setMobileRenamingBusy(true);
+                    try {
+                      const ok = await handleRenameArtifact(
+                        item,
+                        mobileRenamingTitle()
+                      );
+                      if (ok) setMobileRenaming(false);
+                    } finally {
+                      setMobileRenamingBusy(false);
+                    }
+                  }}
+                >
+                  <input
+                    type="text"
+                    maxlength={200}
+                    aria-label="Document title"
+                    class="art-input h-8 px-2.5 text-sm font-semibold flex-1 min-w-0"
+                    value={mobileRenamingTitle()}
+                    disabled={mobileRenamingBusy()}
+                    ref={(el) => {
+                      requestAnimationFrame(() => {
+                        el.focus();
+                        el.select();
+                      });
+                    }}
+                    onInput={(e) => setMobileRenamingTitle(e.currentTarget.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Escape") {
+                        e.preventDefault();
+                        setMobileRenaming(false);
+                      }
+                    }}
+                  />
+                  <button
+                    type="submit"
+                    class="art-btn art-btn-primary art-btn-sm h-8 px-2.5 text-xs shrink-0"
+                    disabled={mobileRenamingBusy() || !mobileRenamingTitle().trim()}
+                  >
+                    Save
+                  </button>
+                  <button
+                    type="button"
+                    class="art-btn art-btn-ghost art-btn-sm w-8 h-8 px-0 shrink-0"
+                    aria-label="Cancel rename"
+                    onClick={() => setMobileRenaming(false)}
+                  >
+                    <CloseIcon class="w-3.5 h-3.5" />
+                  </button>
+                </form>
+              </Show>
               <div class="mt-1.5 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-[var(--text-secondary)]">
                 <span class="inline-flex items-center px-1.5 py-0.5 rounded bg-[var(--bg-subtle)] border border-[var(--border)] font-mono text-[11px] uppercase tracking-wide text-[var(--text-secondary)]">
                   {item.type === "html" ? "HTML" : "Markdown"}
