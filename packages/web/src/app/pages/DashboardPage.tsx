@@ -131,6 +131,7 @@ import {
 } from "../lib/router.js";
 import { hasOpenDialog, isEditableTarget } from "../lib/shortcuts.js";
 import { useTheme } from "../lib/theme.js";
+import { groupArtifactsByTime } from "../lib/time-groups.js";
 import { notify } from "../lib/toast.js";
 
 const MarkdownRenderer = lazy(() =>
@@ -274,6 +275,7 @@ export function DashboardPage(props: DashboardPageProps) {
   } | null>(null);
   const [searching, setSearching] = createSignal(false);
   const [typeFilter, setTypeFilter] = createSignal<"all" | "markdown" | "html">("all");
+  const [reviewOnly, setReviewOnly] = createSignal(false);
 
   const [selectedId, setSelectedId] = createSignal<string | null>(
     initialQuery.doc || null
@@ -441,6 +443,19 @@ export function DashboardPage(props: DashboardPageProps) {
     return folderById().get(sel.folderId) ?? null;
   });
 
+  const activeRootFolder = createMemo(() => {
+    const f = selectedFolder();
+    if (!f) return null;
+    if (f.depth === 1) return f;
+    return f.parentId ? (folderById().get(f.parentId) ?? null) : null;
+  });
+
+  const activeSubfolders = createMemo(() => {
+    const root = activeRootFolder();
+    if (!root) return [];
+    return subfoldersByParent().get(root.id) ?? [];
+  });
+
   const unfiledCount = createMemo(
     () => artifacts().filter((a) => !a.folderId).length
   );
@@ -460,6 +475,25 @@ export function DashboardPage(props: DashboardPageProps) {
       }
     }
     return { direct, total };
+  });
+
+  const sortedRootFolders = createMemo(() => {
+    const byId = folderById();
+    const latestByRoot = new Map<string, number>();
+    for (const a of artifacts()) {
+      if (!a.folderId) continue;
+      const f = byId.get(a.folderId);
+      const rootId = f?.parentId ?? a.folderId;
+      const prev = latestByRoot.get(rootId) ?? 0;
+      if (a.updatedAt > prev) {
+        latestByRoot.set(rootId, a.updatedAt);
+      }
+    }
+    return [...rootFolders()].sort((a, b) => {
+      const aTime = latestByRoot.get(a.id) ?? a.updatedAt;
+      const bTime = latestByRoot.get(b.id) ?? b.updatedAt;
+      return bTime - aTime;
+    });
   });
 
   let searchRequestSeq = 0;
@@ -502,11 +536,10 @@ export function DashboardPage(props: DashboardPageProps) {
     }
   );
 
-  const filteredArtifacts = createMemo(() => {
+  const scopedArtifacts = createMemo(() => {
     const sel = selection();
     const rawQ = search().trim();
     const q = rawQ.toLowerCase();
-    const tf = typeFilter();
     const byId = folderById();
     const remote = searchResults();
     const useRemote = Boolean(rawQ && remote && remote.query === rawQ);
@@ -526,7 +559,6 @@ export function DashboardPage(props: DashboardPageProps) {
           return false;
         }
       }
-      if (tf !== "all" && a.type !== tf) return false;
       if (
         !useRemote &&
         q &&
@@ -539,6 +571,24 @@ export function DashboardPage(props: DashboardPageProps) {
       return true;
     });
   });
+
+  const reviewCount = createMemo(
+    () => scopedArtifacts().filter((a) => (a.openCommentCount ?? 0) > 0).length
+  );
+
+  const filteredArtifacts = createMemo(() => {
+    const tf = typeFilter();
+    const onlyReview = reviewOnly();
+    return scopedArtifacts().filter((a) => {
+      if (tf !== "all" && a.type !== tf) return false;
+      if (onlyReview && (a.openCommentCount ?? 0) <= 0) return false;
+      return true;
+    });
+  });
+
+  const groupedMobileArtifacts = createMemo(() =>
+    groupArtifactsByTime(filteredArtifacts())
+  );
 
   const selectedSummary = createMemo(() => {
     const id = selectedId();
@@ -2698,6 +2748,275 @@ export function DashboardPage(props: DashboardPageProps) {
   }
 
   function renderArtifactsList() {
+    const renderArtifactRow = (item: ArtifactSummary) => {
+      const isSelected = () => selectedId() === item.id;
+      const showFolderPath = () =>
+        Boolean(item.folderPath) && selectedFolder()?.depth !== 2;
+      const folderColor = () =>
+        item.folderId ? (folderColorById().get(item.folderId) ?? null) : null;
+      const mobileMetaLabel = () => {
+        if (!item.version && !item.lastEditSource) return "";
+        const parts: string[] = [];
+        if (item.version) parts.push(`v${item.version}`);
+        if (item.lastEditSource) {
+          parts.push(formatSourceLabel(item.lastEditSource));
+        }
+        return parts.join(" · ");
+      };
+      return (
+        <div
+          role="button"
+          tabindex={0}
+          class={[
+            "group relative pl-3.5 pr-2.5 py-2.5 rounded-lg cursor-pointer transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]",
+            {
+              "bg-[var(--surface)] shadow-[var(--shadow-sm)] ring-1 ring-[var(--border-strong)]/80":
+                isSelected() && !isMobile(),
+              "hover:bg-[var(--surface-hover)]": !isSelected() || isMobile(),
+            },
+          ]}
+          onPointerEnter={() =>
+            prefetchArtifactNavigation(item, { viewerPage: false })
+          }
+          onPointerDown={() =>
+            prefetchArtifactNavigation(item, { viewerPage: false })
+          }
+          onClick={() => selectArtifact(item)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" || e.key === " ") {
+              e.preventDefault();
+              selectArtifact(item);
+            }
+          }}
+        >
+          <Show when={folderColor()}>
+            {(color) => (
+              <span
+                aria-hidden="true"
+                class={[
+                  "pointer-events-none absolute left-1 top-2 bottom-2 w-[2.5px] rounded-full transition-opacity",
+                  {
+                    "opacity-85": isSelected() && !isMobile(),
+                    "opacity-55 group-hover:opacity-80":
+                      !isSelected() || isMobile(),
+                  },
+                ]}
+                style={{ background: color() }}
+              />
+            )}
+          </Show>
+          <div class="flex items-center justify-between gap-2">
+            <Show
+              when={renamingId() === item.id}
+              fallback={
+                <span
+                  class={[
+                    "text-[14.5px] md:text-[13.5px] font-semibold truncate min-w-0",
+                    {
+                      "text-[var(--accent)]": isSelected() && !isMobile(),
+                      "text-[var(--text)]": !isSelected() || isMobile(),
+                    },
+                  ]}
+                >
+                  {item.title}
+                </span>
+              }
+            >
+              <input
+                type="text"
+                maxlength={200}
+                aria-label="Rename artifact title"
+                class="art-input h-6 px-1.5 py-0 text-[13px] font-semibold min-w-0 flex-1"
+                value={renamingTitle()}
+                disabled={renamingBusy()}
+                ref={(el) => {
+                  requestAnimationFrame(() => {
+                    el.focus();
+                    el.select();
+                  });
+                }}
+                onClick={(e) => e.stopPropagation()}
+                onInput={(e) => setRenamingTitle(e.currentTarget.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    void commitSidebarRename(item);
+                  } else if (e.key === "Escape") {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    cancelSidebarRename();
+                  }
+                }}
+                onBlur={() => {
+                  void commitSidebarRename(item);
+                }}
+              />
+            </Show>
+            <span class="shrink-0 font-mono text-[10.5px] text-[var(--text-muted)]">
+              {formatRelativeTime(item.updatedAt)}
+            </span>
+          </div>
+
+          <Show when={item.snippet && search().trim()}>
+            <p class="mt-1.5 mb-0 text-[12px] md:text-[11.5px] leading-snug text-[var(--text-secondary)] line-clamp-2 break-words">
+              <For each={parseSnippetParts(item.snippet!)}>
+                {(part) =>
+                  part.hit ? (
+                    <mark class="bg-[var(--accent-soft)] text-[var(--text)] font-medium rounded-sm px-0.5">
+                      {part.text}
+                    </mark>
+                  ) : (
+                    part.text
+                  )
+                }
+              </For>
+            </p>
+          </Show>
+
+          <div class="mt-1.5 flex items-center justify-between gap-2 text-[11px]">
+            <div class="min-w-0 flex-1 flex items-center gap-1.5 overflow-hidden">
+              <Show when={showFolderPath()}>
+                <span class="font-mono text-[var(--text-muted)] truncate">
+                  {item.folderPath}
+                </span>
+              </Show>
+              <Show when={isMobile() && item.type === "html"}>
+                <span class="px-1 py-[1px] rounded font-mono text-[9.5px] font-semibold uppercase tracking-tight bg-[var(--purple-soft)] text-[var(--purple)] shrink-0">
+                  HTML
+                </span>
+              </Show>
+              <Show when={isMobile() && mobileMetaLabel()}>
+                <span class="font-mono text-[10px] text-[var(--text-muted)] truncate opacity-80">
+                  {mobileMetaLabel()}
+                </span>
+              </Show>
+            </div>
+
+            <div class="flex items-center gap-1.5 shrink-0">
+              <Show when={(item.openCommentCount ?? 0) > 0}>
+                <span
+                  class="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full font-mono text-[10px] font-semibold bg-[var(--amber-soft)] text-[var(--amber)] shrink-0"
+                  title={`${item.openCommentCount} open ${item.openCommentCount === 1 ? "comment" : "comments"}`}
+                  aria-label={`${item.openCommentCount} open comments`}
+                >
+                  <MessageSquareIcon class="w-2.5 h-2.5" />
+                  <span>{item.openCommentCount}</span>
+                </span>
+              </Show>
+
+              <Show when={item.canEdit !== false && renamingId() !== item.id}>
+                <button
+                  type="button"
+                  class="hidden md:group-hover:inline-flex md:focus-visible:inline-flex p-0.5 rounded hover:bg-[var(--bg-subtle)] text-[var(--text-secondary)] bg-transparent border-0 cursor-pointer"
+                  title="Rename title"
+                  aria-label={`Rename ${item.title}`}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    startSidebarRename(item);
+                  }}
+                >
+                  <EditIcon class="w-3 h-3" />
+                </button>
+              </Show>
+
+              <button
+                type="button"
+                class="hidden md:group-hover:inline-flex md:focus-visible:inline-flex p-0.5 rounded hover:bg-[var(--bg-subtle)] text-[var(--text-secondary)] bg-transparent border-0 cursor-pointer"
+                title="Copy shareable link"
+                aria-label={`Copy link for ${item.title}`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  void handleCopyLink(item);
+                }}
+              >
+                {copiedId() === item.id ? (
+                  <CheckIcon class="w-3 h-3 text-[var(--success)]" />
+                ) : (
+                  <CopyIcon class="w-3 h-3" />
+                )}
+              </button>
+
+              <span
+                class={[
+                  "inline-flex items-center",
+                  {
+                    "text-[var(--success)]": item.visibility === "public",
+                    "text-[var(--accent)]": item.visibility === "team",
+                    "text-[var(--text-muted)]": item.visibility === "private",
+                  },
+                ]}
+                title={
+                  item.visibility === "public"
+                    ? "Unlisted (shareable link)"
+                    : item.visibility === "team"
+                      ? "Team (members only)"
+                      : "Private (only you)"
+                }
+                aria-label={
+                  item.visibility === "public"
+                    ? "Unlisted"
+                    : item.visibility === "team"
+                      ? "Team"
+                      : "Private"
+                }
+              >
+                {item.visibility === "public" ? (
+                  <GlobeIcon class="w-3 h-3" />
+                ) : item.visibility === "team" ? (
+                  <UsersIcon class="w-3 h-3" />
+                ) : (
+                  <LockIcon class="w-3 h-3" />
+                )}
+              </span>
+
+              <Show when={isMobile()}>
+                <div onClick={(e) => e.stopPropagation()}>
+                  <Menu
+                    onAction={(value) => {
+                      if (value === "copy") {
+                        void handleCopyLink(item);
+                      } else if (value === "rename") {
+                        startSidebarRename(item);
+                      }
+                    }}
+                  >
+                    <MenuTrigger
+                      class="inline-flex items-center justify-center w-6 h-6 -mr-1 rounded-md text-[var(--text-muted)] hover:bg-[var(--bg-subtle)] bg-transparent border-0 cursor-pointer"
+                      aria-label={`Actions for ${item.title}`}
+                    >
+                      <MoreHorizontalIcon class="w-3.5 h-3.5" />
+                    </MenuTrigger>
+                    <MenuContent
+                      class="art-menu-content w-44"
+                      side="bottom"
+                      align="end"
+                      sideOffset={4}
+                    >
+                      <MenuItem value="copy" class="art-menu-item">
+                        <span class="flex items-center gap-2">
+                          <CopyIcon class="w-3.5 h-3.5 text-[var(--text-secondary)]" />
+                          <span>Copy link</span>
+                        </span>
+                      </MenuItem>
+                      <Show when={item.canEdit !== false}>
+                        <MenuItem value="rename" class="art-menu-item">
+                          <span class="flex items-center gap-2">
+                            <EditIcon class="w-3.5 h-3.5 text-[var(--text-secondary)]" />
+                            <span>Rename</span>
+                          </span>
+                        </MenuItem>
+                      </Show>
+                    </MenuContent>
+                  </Menu>
+                </div>
+              </Show>
+            </div>
+          </div>
+        </div>
+      );
+    };
+
     return (
       <>
         <Show
@@ -2724,80 +3043,275 @@ export function DashboardPage(props: DashboardPageProps) {
             </div>
           }
         >
-          <div class="shrink-0 p-2.5 border-b border-[var(--border)] space-y-2">
-            <div class="relative w-full">
-              <SearchIcon class="w-3.5 h-3.5 text-[var(--text-muted)] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-              <input
-                ref={(el) => {
-                  searchInputEl = el;
-                }}
-                type="search"
-                class="art-input h-9 pl-8 pr-7 text-sm"
-                placeholder="Search docs…"
-                value={search()}
-                onInput={(e) => setSearch(e.currentTarget.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Escape") {
-                    e.currentTarget.blur();
+          <div class="shrink-0 pt-2.5 pb-2 border-b border-[var(--border)] bg-[var(--bg)] space-y-2">
+            {/* Search + Workspaces/Folders button */}
+            <div class="px-3 flex items-center gap-2">
+              <div class="relative flex-1 min-w-0">
+                <SearchIcon class="w-3.5 h-3.5 text-[var(--text-muted)] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  ref={(el) => {
+                    searchInputEl = el;
+                  }}
+                  type="search"
+                  class="art-input h-9 pl-8 pr-7 text-sm"
+                  placeholder={
+                    artifacts().length > 0
+                      ? `Search ${artifacts().length} docs…`
+                      : "Search docs…"
                   }
-                }}
-              />
-              <Show when={searching()}>
-                <span
-                  class="w-3 h-3 rounded-full border-2 border-[var(--border-strong)] border-t-[var(--accent)] animate-spin absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none"
-                  aria-label="Searching"
+                  value={search()}
+                  onInput={(e) => setSearch(e.currentTarget.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Escape") {
+                      e.currentTarget.blur();
+                    }
+                  }}
                 />
-              </Show>
-            </div>
-
-            <div class="flex items-center justify-between gap-2">
-              <div class="flex items-center gap-1.5 min-w-0 text-[11px] text-[var(--text-muted)]">
-                <span class="font-medium text-[var(--text-secondary)] truncate">
-                  {activeListTitle()}
-                </span>
-                <span class="font-mono text-[10.5px] shrink-0">
-                  · {filteredArtifacts().length}
-                </span>
-                <Show when={selection().kind !== "all"}>
-                  <button
-                    type="button"
-                    class="text-[11px] font-medium text-[var(--accent)] hover:underline bg-transparent border-0 p-0 cursor-pointer shrink-0"
-                    onClick={() => selectNav({ kind: "all" })}
-                  >
-                    · All
-                  </button>
+                <Show when={searching()}>
+                  <span
+                    class="w-3 h-3 rounded-full border-2 border-[var(--border-strong)] border-t-[var(--accent)] animate-spin absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none"
+                    aria-label="Searching"
+                  />
                 </Show>
               </div>
 
-              <SegmentedControl
-                class="art-segmented shrink-0"
-                value={typeFilter()}
-                onValueChange={(val) => {
-                  if (val === "all" || val === "markdown" || val === "html") {
-                    setTypeFilter(val);
-                  }
-                }}
+              <button
+                type="button"
+                class="relative inline-flex items-center justify-center h-9 w-9 shrink-0 rounded-lg border border-[var(--border)] bg-[var(--surface)] text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] cursor-pointer transition-colors"
+                aria-label="Manage folders and workspaces"
+                title="Folders & workspaces"
+                onClick={() => setMobilePane("folders")}
               >
-                <SegmentedControlIndicator class="art-segmented-indicator" />
-                <SegmentedControlItem
-                  value="all"
-                  class="art-segmented-item h-6 px-2 text-[11px]"
+                <FolderIcon class="w-4 h-4" />
+                <Show
+                  when={pendingInvites().length > 0 || Boolean(activeTeam())}
+                >
+                  <span
+                    class="absolute top-1.5 right-1.5 w-2 h-2 rounded-full ring-2 ring-[var(--surface)]"
+                    style={{
+                      background:
+                        pendingInvites().length > 0
+                          ? "var(--accent)"
+                          : activeTeam()?.color || "var(--accent)",
+                    }}
+                  />
+                </Show>
+              </button>
+            </div>
+
+            {/* Horizontal Project Shelf */}
+            <Show when={sortedRootFolders().length > 0 || unfiledCount() > 0}>
+              <div
+                class="flex items-center gap-1.5 overflow-x-auto art-no-scrollbar px-3"
+                role="tablist"
+                aria-label="Projects"
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={selection().kind === "all" ? "true" : "false"}
+                  class={[
+                    "inline-flex items-center gap-1.5 h-7 px-2.5 rounded-full text-xs font-medium shrink-0 cursor-pointer border transition-colors",
+                    selection().kind === "all"
+                      ? "bg-[var(--text)] text-[var(--bg)] border-[var(--text)]"
+                      : "bg-[var(--surface)] text-[var(--text-secondary)] border-[var(--border)] hover:bg-[var(--surface-hover)]",
+                  ]}
+                  onClick={() => selectNav({ kind: "all" })}
+                >
+                  <span>All</span>
+                  <span class="font-mono text-[10.5px] opacity-70">
+                    {artifacts().length}
+                  </span>
+                </button>
+
+                <For each={sortedRootFolders()}>
+                  {(folder) => {
+                    const isActive = () =>
+                      activeRootFolder()?.id === folder.id;
+                    const count = () =>
+                      folderCounts().total.get(folder.id) ?? 0;
+                    return (
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={isActive() ? "true" : "false"}
+                        class={[
+                          "inline-flex items-center gap-1.5 h-7 px-2.5 rounded-full text-xs font-medium shrink-0 cursor-pointer border transition-colors",
+                          isActive()
+                            ? "bg-[var(--text)] text-[var(--bg)] border-[var(--text)]"
+                            : "bg-[var(--surface)] text-[var(--text-secondary)] border-[var(--border)] hover:bg-[var(--surface-hover)]",
+                        ]}
+                        onClick={() =>
+                          selectNav({ kind: "folder", folderId: folder.id })
+                        }
+                      >
+                        <span
+                          class="w-2 h-2 rounded-full shrink-0"
+                          style={{
+                            background: folder.color || "var(--accent)",
+                          }}
+                        />
+                        <span class="max-w-[10rem] truncate">{folder.name}</span>
+                        <span class="font-mono text-[10.5px] opacity-70">
+                          {count()}
+                        </span>
+                      </button>
+                    );
+                  }}
+                </For>
+
+                <Show when={unfiledCount() > 0}>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={
+                      selection().kind === "unfiled" ? "true" : "false"
+                    }
+                    class={[
+                      "inline-flex items-center gap-1.5 h-7 px-2.5 rounded-full text-xs font-medium shrink-0 cursor-pointer border transition-colors",
+                      selection().kind === "unfiled"
+                        ? "bg-[var(--text)] text-[var(--bg)] border-[var(--text)]"
+                        : "bg-[var(--surface)] text-[var(--text-secondary)] border-[var(--border)] hover:bg-[var(--surface-hover)]",
+                    ]}
+                    onClick={() => selectNav({ kind: "unfiled" })}
+                  >
+                    <span>Unfiled</span>
+                    <span class="font-mono text-[10.5px] opacity-70">
+                      {unfiledCount()}
+                    </span>
+                  </button>
+                </Show>
+              </div>
+            </Show>
+
+            {/* Contextual Subfolder Strip when a project with subfolders is active */}
+            <Show
+              when={activeRootFolder() && activeSubfolders().length > 0}
+            >
+              <div
+                class="flex items-center gap-1 overflow-x-auto art-no-scrollbar px-3"
+                aria-label="Subfolders"
+              >
+                <button
+                  type="button"
+                  class={[
+                    "h-6 px-2 rounded-md font-mono text-[11px] shrink-0 cursor-pointer border-0 transition-colors",
+                    selectedFolder()?.depth === 1
+                      ? "bg-[var(--accent-soft)] text-[var(--accent)] font-semibold"
+                      : "bg-transparent text-[var(--text-muted)] hover:bg-[var(--bg-subtle)]",
+                  ]}
+                  onClick={() => {
+                    const root = activeRootFolder();
+                    if (root) {
+                      selectNav({ kind: "folder", folderId: root.id });
+                    }
+                  }}
+                >
+                  all
+                </button>
+                <For each={activeSubfolders()}>
+                  {(sub) => {
+                    const isSubActive = () =>
+                      selection().kind === "folder" &&
+                      (selection() as { kind: "folder"; folderId: string })
+                        .folderId === sub.id;
+                    const count = () => folderCounts().direct.get(sub.id) ?? 0;
+                    return (
+                      <button
+                        type="button"
+                        class={[
+                          "h-6 px-2 rounded-md font-mono text-[11px] shrink-0 cursor-pointer border-0 transition-colors",
+                          isSubActive()
+                            ? "bg-[var(--accent-soft)] text-[var(--accent)] font-semibold"
+                            : "bg-transparent text-[var(--text-muted)] hover:bg-[var(--bg-subtle)]",
+                        ]}
+                        onClick={() =>
+                          selectNav({ kind: "folder", folderId: sub.id })
+                        }
+                      >
+                        /{sub.name}
+                        <span class="ml-1 opacity-70">{count()}</span>
+                      </button>
+                    );
+                  }}
+                </For>
+              </div>
+            </Show>
+
+            {/* Smart Filter Chips */}
+            <div class="flex items-center justify-between gap-2 px-3">
+              <div class="flex items-center gap-1.5 overflow-x-auto art-no-scrollbar">
+                <button
+                  type="button"
+                  class={[
+                    "h-6 px-2.5 rounded-md text-[11px] font-medium shrink-0 cursor-pointer border transition-colors",
+                    typeFilter() === "all" && !reviewOnly()
+                      ? "bg-[var(--accent-soft)] text-[var(--accent)] border-[var(--accent)]/40"
+                      : "bg-[var(--bg-subtle)] text-[var(--text-secondary)] border-transparent",
+                  ]}
+                  onClick={() => {
+                    setTypeFilter("all");
+                    setReviewOnly(false);
+                  }}
                 >
                   All
-                </SegmentedControlItem>
-                <SegmentedControlItem
-                  value="markdown"
-                  class="art-segmented-item h-6 px-2 text-[11px]"
+                </button>
+
+                <Show when={reviewCount() > 0 || reviewOnly()}>
+                  <button
+                    type="button"
+                    class={[
+                      "inline-flex items-center gap-1 h-6 px-2.5 rounded-md text-[11px] font-medium shrink-0 cursor-pointer border transition-colors",
+                      reviewOnly()
+                        ? "bg-[var(--amber-soft)] text-[var(--amber)] border-[var(--amber)]/40"
+                        : "bg-[var(--bg-subtle)] text-[var(--text-secondary)] border-transparent",
+                    ]}
+                    onClick={() => setReviewOnly((prev) => !prev)}
+                  >
+                    <MessageSquareIcon class="w-3 h-3" />
+                    <span>Review</span>
+                    <span class="font-mono text-[10px] opacity-80">
+                      {reviewCount()}
+                    </span>
+                  </button>
+                </Show>
+
+                <button
+                  type="button"
+                  class={[
+                    "h-6 px-2.5 rounded-md text-[11px] font-medium shrink-0 cursor-pointer border transition-colors",
+                    typeFilter() === "markdown"
+                      ? "bg-[var(--accent-soft)] text-[var(--accent)] border-[var(--accent)]/40"
+                      : "bg-[var(--bg-subtle)] text-[var(--text-secondary)] border-transparent",
+                  ]}
+                  onClick={() =>
+                    setTypeFilter((prev) =>
+                      prev === "markdown" ? "all" : "markdown"
+                    )
+                  }
                 >
                   MD
-                </SegmentedControlItem>
-                <SegmentedControlItem
-                  value="html"
-                  class="art-segmented-item h-6 px-2 text-[11px]"
+                </button>
+
+                <button
+                  type="button"
+                  class={[
+                    "h-6 px-2.5 rounded-md text-[11px] font-medium shrink-0 cursor-pointer border transition-colors",
+                    typeFilter() === "html"
+                      ? "bg-[var(--accent-soft)] text-[var(--accent)] border-[var(--accent)]/40"
+                      : "bg-[var(--bg-subtle)] text-[var(--text-secondary)] border-transparent",
+                  ]}
+                  onClick={() =>
+                    setTypeFilter((prev) => (prev === "html" ? "all" : "html"))
+                  }
                 >
                   HTML
-                </SegmentedControlItem>
-              </SegmentedControl>
+                </button>
+              </div>
+
+              <span class="font-mono text-[10.5px] text-[var(--text-muted)] shrink-0">
+                {filteredArtifacts().length}
+              </span>
             </div>
           </div>
         </Show>
@@ -2830,6 +3344,27 @@ export function DashboardPage(props: DashboardPageProps) {
                     </p>
                   </div>
                   <div class="flex items-center justify-center gap-2 flex-wrap">
+                    <Show
+                      when={
+                        reviewOnly() ||
+                        typeFilter() !== "all" ||
+                        selection().kind !== "all" ||
+                        Boolean(search().trim())
+                      }
+                    >
+                      <button
+                        type="button"
+                        class="art-btn art-btn-sm"
+                        onClick={() => {
+                          setReviewOnly(false);
+                          setTypeFilter("all");
+                          setSearch("");
+                          selectNav({ kind: "all" });
+                        }}
+                      >
+                        Reset filters
+                      </button>
+                    </Show>
                     <button
                       type="button"
                       class="art-btn art-btn-primary art-btn-sm"
@@ -2853,226 +3388,36 @@ export function DashboardPage(props: DashboardPageProps) {
                 </div>
               }
             >
-              <div class="p-1.5 space-y-0.5">
-                <For each={filteredArtifacts()}>
-                  {(item) => {
-                    const isSelected = () => selectedId() === item.id;
-                    const showFolderPath = () =>
-                      Boolean(item.folderPath) &&
-                      selectedFolder()?.depth !== 2;
-                    const folderColor = () =>
-                      item.folderId
-                        ? (folderColorById().get(item.folderId) ?? null)
-                        : null;
-                    return (
-                      <div
-                        role="button"
-                        tabindex={0}
-                        class={[
-                          "group relative pl-3.5 pr-2.5 py-2.5 rounded-lg cursor-pointer transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]",
-                          {
-                            "bg-[var(--surface)] shadow-[var(--shadow-sm)] ring-1 ring-[var(--border-strong)]/80":
-                              isSelected() && !isMobile(),
-                            "hover:bg-[var(--surface-hover)]":
-                              !isSelected() || isMobile(),
-                          },
-                        ]}
-                        onPointerEnter={() =>
-                          prefetchArtifactNavigation(item, { viewerPage: false })
-                        }
-                        onPointerDown={() =>
-                          prefetchArtifactNavigation(item, { viewerPage: false })
-                        }
-                        onClick={() => selectArtifact(item)}
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter" || e.key === " ") {
-                            e.preventDefault();
-                            selectArtifact(item);
-                          }
-                        }}
-                      >
-                        <Show when={folderColor()}>
-                          {(color) => (
-                            <span
-                              aria-hidden="true"
-                              class={[
-                                "pointer-events-none absolute left-1 top-2 bottom-2 w-[2.5px] rounded-full transition-opacity",
-                                {
-                                  "opacity-85": isSelected() && !isMobile(),
-                                  "opacity-50 group-hover:opacity-80":
-                                    !isSelected() || isMobile(),
-                                },
-                              ]}
-                              style={{ background: color() }}
-                            />
-                          )}
-                        </Show>
-                        <div class="flex items-center justify-between gap-2">
-                          <Show
-                            when={renamingId() === item.id}
-                            fallback={
-                              <span
-                                class={[
-                                  "text-[15px] md:text-[13.5px] font-semibold truncate min-w-0",
-                                  {
-                                    "text-[var(--accent)]":
-                                      isSelected() && !isMobile(),
-                                    "text-[var(--text)]":
-                                      !isSelected() || isMobile(),
-                                  },
-                                ]}
-                              >
-                                {item.title}
-                              </span>
-                            }
-                          >
-                            <input
-                              type="text"
-                              maxlength={200}
-                              aria-label="Rename artifact title"
-                              class="art-input h-6 px-1.5 py-0 text-[13px] font-semibold min-w-0 flex-1"
-                              value={renamingTitle()}
-                              disabled={renamingBusy()}
-                              ref={(el) => {
-                                requestAnimationFrame(() => {
-                                  el.focus();
-                                  el.select();
-                                });
-                              }}
-                              onClick={(e) => e.stopPropagation()}
-                              onInput={(e) => setRenamingTitle(e.currentTarget.value)}
-                              onKeyDown={(e) => {
-                                if (e.key === "Enter") {
-                                  e.preventDefault();
-                                  e.stopPropagation();
-                                  void commitSidebarRename(item);
-                                } else if (e.key === "Escape") {
-                                  e.preventDefault();
-                                  e.stopPropagation();
-                                  cancelSidebarRename();
-                                }
-                              }}
-                              onBlur={() => {
-                                void commitSidebarRename(item);
-                              }}
-                            />
-                          </Show>
-                          <span class="shrink-0 font-mono text-[10.5px] text-[var(--text-muted)]">
-                            {formatRelativeTime(item.updatedAt)}
+              <Show
+                when={isMobile() && !search().trim()}
+                fallback={
+                  <div class="p-1.5 space-y-0.5">
+                    <For each={filteredArtifacts()}>
+                      {(item) => renderArtifactRow(item)}
+                    </For>
+                  </div>
+                }
+              >
+                <div class="pb-3">
+                  <For each={groupedMobileArtifacts()}>
+                    {(group) => (
+                      <div>
+                        <div class="sticky top-0 z-10 px-3 py-1.5 text-[10.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)] bg-[var(--bg-subtle)]/95 backdrop-blur-xs border-b border-[var(--border)] flex items-center justify-between">
+                          <span>{group.label}</span>
+                          <span class="font-mono text-[10px] font-normal">
+                            {group.items.length}
                           </span>
                         </div>
-
-                        <Show when={item.snippet && search().trim()}>
-                          <p class="mt-1.5 mb-0 text-[12px] md:text-[11.5px] leading-snug text-[var(--text-secondary)] line-clamp-2 break-words">
-                            <For each={parseSnippetParts(item.snippet!)}>
-                              {(part) =>
-                                part.hit ? (
-                                  <mark class="bg-[var(--accent-soft)] text-[var(--text)] font-medium rounded-sm px-0.5">
-                                    {part.text}
-                                  </mark>
-                                ) : (
-                                  part.text
-                                )
-                              }
-                            </For>
-                          </p>
-                        </Show>
-
-                        <div class="mt-1.5 flex items-center justify-between gap-2 text-[11px]">
-                          <div class="min-w-0 flex-1 flex items-center gap-1.5 overflow-hidden">
-                            <Show when={showFolderPath()}>
-                              <span class="font-mono text-[var(--text-muted)] truncate">
-                                {item.folderPath}
-                              </span>
-                            </Show>
-                          </div>
-
-                          <div class="flex items-center gap-1 shrink-0">
-                            <Show when={(item.openCommentCount ?? 0) > 0}>
-                              <span
-                                class="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full font-mono text-[10px] font-semibold bg-[var(--amber-soft)] text-[var(--amber)] shrink-0"
-                                title={`${item.openCommentCount} open ${item.openCommentCount === 1 ? "comment" : "comments"}`}
-                                aria-label={`${item.openCommentCount} open comments`}
-                              >
-                                <MessageSquareIcon class="w-2.5 h-2.5" />
-                                <span>{item.openCommentCount}</span>
-                              </span>
-                            </Show>
-
-                            <Show when={item.canEdit !== false && renamingId() !== item.id}>
-                              <button
-                                type="button"
-                                class="inline-flex md:hidden md:group-hover:inline-flex md:focus-visible:inline-flex p-0.5 rounded hover:bg-[var(--bg-subtle)] text-[var(--text-secondary)] bg-transparent border-0 cursor-pointer"
-                                title="Rename title"
-                                aria-label={`Rename ${item.title}`}
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  startSidebarRename(item);
-                                }}
-                              >
-                                <EditIcon class="w-3 h-3" />
-                              </button>
-                            </Show>
-
-                            <button
-                              type="button"
-                              class="inline-flex md:hidden md:group-hover:inline-flex md:focus-visible:inline-flex p-0.5 rounded hover:bg-[var(--bg-subtle)] text-[var(--text-secondary)] bg-transparent border-0 cursor-pointer"
-                              title="Copy shareable link"
-                              aria-label={`Copy link for ${item.title}`}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                void handleCopyLink(item);
-                              }}
-                            >
-                              {copiedId() === item.id ? (
-                                <CheckIcon class="w-3 h-3 text-[var(--success)]" />
-                              ) : (
-                                <CopyIcon class="w-3 h-3" />
-                              )}
-                            </button>
-
-                            <span
-                              class={[
-                                "inline-flex items-center",
-                                {
-                                  "text-[var(--success)]":
-                                    item.visibility === "public",
-                                  "text-[var(--accent)]":
-                                    item.visibility === "team",
-                                  "text-[var(--text-muted)]":
-                                    item.visibility === "private",
-                                },
-                              ]}
-                              title={
-                                item.visibility === "public"
-                                  ? "Unlisted (shareable link)"
-                                  : item.visibility === "team"
-                                    ? "Team (members only)"
-                                    : "Private (only you)"
-                              }
-                              aria-label={
-                                item.visibility === "public"
-                                  ? "Unlisted"
-                                  : item.visibility === "team"
-                                    ? "Team"
-                                    : "Private"
-                              }
-                            >
-                              {item.visibility === "public" ? (
-                                <GlobeIcon class="w-3 h-3" />
-                              ) : item.visibility === "team" ? (
-                                <UsersIcon class="w-3 h-3" />
-                              ) : (
-                                <LockIcon class="w-3 h-3" />
-                              )}
-                            </span>
-                          </div>
+                        <div class="px-1.5 py-1 space-y-0.5">
+                          <For each={group.items}>
+                            {(item) => renderArtifactRow(item)}
+                          </For>
                         </div>
                       </div>
-                    );
-                  }}
-                </For>
-              </div>
+                    )}
+                  </For>
+                </div>
+              </Show>
             </Show>
           </Show>
         </div>
@@ -4772,47 +5117,32 @@ export function DashboardPage(props: DashboardPageProps) {
                 <Show
                   when={mobilePane() === "preview" && selectedSummary()}
                   fallback={
-                    <>
-                      {/* Horizontal Top Switcher for Folders / Artifacts */}
-                      <div class="shrink-0 px-3 py-2 border-b border-[var(--border)] bg-[var(--bg-subtle)]">
-                        <SegmentedControl
-                          class="art-segmented w-full"
-                          value={mobilePane()}
-                          onValueChange={(val) => {
-                            if (val === "folders" || val === "list") {
-                              setMobilePane(val);
-                            }
-                          }}
-                        >
-                          <SegmentedControlIndicator class="art-segmented-indicator" />
-                          <SegmentedControlItem
-                            value="folders"
-                            class="art-segmented-item flex-1"
-                          >
-                            Folders
-                          </SegmentedControlItem>
-                          <SegmentedControlItem
-                            value="list"
-                            class="art-segmented-item flex-1"
-                          >
-                            Artifacts ({filteredArtifacts().length})
-                          </SegmentedControlItem>
-                        </SegmentedControl>
-                      </div>
-
-                      <Show
-                        when={mobilePane() === "folders"}
-                        fallback={
-                          <div class="flex-1 min-h-0 flex flex-col bg-[var(--bg)]">
-                            {renderArtifactsList()}
-                          </div>
-                        }
-                      >
-                        <div class="flex-1 min-h-0 flex flex-col bg-[var(--bg-subtle)]">
-                          {renderFoldersTree()}
+                    <Show
+                      when={mobilePane() === "folders"}
+                      fallback={
+                        <div class="flex-1 min-h-0 flex flex-col bg-[var(--bg)]">
+                          {renderArtifactsList()}
                         </div>
-                      </Show>
-                    </>
+                      }
+                    >
+                      <div class="flex-1 min-h-0 flex flex-col bg-[var(--bg-subtle)]">
+                        <div class="shrink-0 h-11 px-3 border-b border-[var(--border)] bg-[var(--surface)] flex items-center justify-between gap-2">
+                          <button
+                            type="button"
+                            class="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text)] bg-transparent border-0 px-1 py-1.5 rounded-md cursor-pointer"
+                            onClick={() => setMobilePane("list")}
+                          >
+                            <ArrowLeftIcon class="w-4 h-4 shrink-0" />
+                            <span>Back</span>
+                          </button>
+                          <span class="text-xs font-semibold text-[var(--text)]">
+                            Workspaces &amp; Folders
+                          </span>
+                          <span class="w-12" aria-hidden="true" />
+                        </div>
+                        {renderFoldersTree()}
+                      </div>
+                    </Show>
                   }
                 >
                   {(summary) => (

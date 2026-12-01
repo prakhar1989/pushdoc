@@ -1308,6 +1308,15 @@
   background: rgba(132, 128, 117, 0.48);
 }
 
+.art-no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.art-no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
 /* =========================================================================
    Notion-style Markdown Editor (Tiptap v3 + Pele Mermaid)
    ========================================================================= */
