@@ -22,6 +22,7 @@ import type {
   TeamRole,
   TeamSummary,
   TeamTokenSummary,
+  TokenWorkspaceScope,
   UpdateArtifactInput,
   UpdateCommentInput,
   UpdateFolderInput,
@@ -481,7 +482,14 @@ export const api = {
     return apiFetch<{ tokens: ApiTokenSummary[] }>("/api/tokens");
   },
 
-  createToken(name: string, options?: { expiresInSeconds?: number }) {
+  createToken(
+    name: string,
+    options?: {
+      expiresInSeconds?: number;
+      workspaceScope?: TokenWorkspaceScope;
+      scopeTeamId?: string | null;
+    }
+  ) {
     return apiFetch<ApiTokenSummary & { token: string }>("/api/tokens", {
       method: "POST",
       body: JSON.stringify({
@@ -489,6 +497,10 @@ export const api = {
         ...(options?.expiresInSeconds
           ? { expiresInSeconds: options.expiresInSeconds }
           : {}),
+        ...(options?.workspaceScope
+          ? { workspaceScope: options.workspaceScope }
+          : {}),
+        ...(options?.scopeTeamId ? { scopeTeamId: options.scopeTeamId } : {}),
       }),
     });
   },
@@ -506,13 +518,30 @@ export const api = {
     });
   },
 
-  approveDevice(userCode: string, tokenName?: string) {
-    return apiFetch<{ ok: true; tokenName: string; tokenPrefix: string }>(
-      "/api/auth/device/approve",
-      {
-        method: "POST",
-        body: JSON.stringify({ userCode, tokenName }),
-      }
-    );
+  approveDevice(
+    userCode: string,
+    tokenName?: string,
+    options?: {
+      workspaceScope?: TokenWorkspaceScope;
+      scopeTeamId?: string | null;
+    }
+  ) {
+    return apiFetch<{
+      ok: true;
+      tokenName: string;
+      tokenPrefix: string;
+      workspaceScope?: TokenWorkspaceScope;
+      scopeTeamId?: string | null;
+    }>("/api/auth/device/approve", {
+      method: "POST",
+      body: JSON.stringify({
+        userCode,
+        tokenName,
+        ...(options?.workspaceScope
+          ? { workspaceScope: options.workspaceScope }
+          : {}),
+        ...(options?.scopeTeamId ? { scopeTeamId: options.scopeTeamId } : {}),
+      }),
+    });
   },
 };

@@ -5,6 +5,7 @@ import {
   generateArtifactId,
   type DevicePollResponse,
   type DeviceStartResponse,
+  type TokenWorkspaceScope,
 } from "@artifacts/shared";
 import { requireAuth } from "../auth.js";
 import {
@@ -15,6 +16,8 @@ import {
   sha256Hex,
 } from "../crypto.js";
 import { getAppOrigin, type AppEnv } from "../env.js";
+import { ServiceError } from "../errors.js";
+import { resolveTeamForUser } from "../teams-service.js";
 
 const DEVICE_TTL_MS = 10 * 60 * 1000; // 10 minutes
 
@@ -66,11 +69,36 @@ deviceRoutes.post("/start", async (c) => {
 
 // POST /api/auth/device/approve — authenticated browser user approves device code
 deviceRoutes.post("/approve", requireAuth, async (c) => {
+  if (c.get("teamTokenScope")) {
+    return c.json(
+      { error: "Scoped API tokens cannot approve CLI logins" },
+      403
+    );
+  }
   const user = c.get("user")!;
   const body = await c.req.json().catch(() => null);
   const parsed = DeviceApproveSchema.safeParse(body);
   if (!parsed.success) {
     return c.json({ error: "Invalid device code" }, 400);
+  }
+
+  const workspaceScope: TokenWorkspaceScope =
+    parsed.data.workspaceScope ?? "all";
+  let scopeTeamId: string | null = null;
+  if (workspaceScope === "team") {
+    try {
+      const resolved = await resolveTeamForUser(
+        c.env.DB,
+        parsed.data.scopeTeamId!,
+        user.id
+      );
+      scopeTeamId = resolved.team.id;
+    } catch (err) {
+      if (err instanceof ServiceError) {
+        return c.json({ error: err.message }, err.status);
+      }
+      throw err;
+    }
   }
 
   const normalized = normalizeUserCode(parsed.data.userCode);
@@ -100,9 +128,18 @@ deviceRoutes.post("/approve", requireAuth, async (c) => {
 
   await c.env.DB.batch([
     c.env.DB.prepare(
-      `INSERT INTO api_tokens (id, user_id, token_hash, token_prefix, name, created_at)
-       VALUES (?, ?, ?, ?, ?, ?)`
-    ).bind(tokenId, user.id, tokenHash, tokenPrefix, tokenName, now),
+      `INSERT INTO api_tokens (id, user_id, workspace_scope, scope_team_id, token_hash, token_prefix, name, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+    ).bind(
+      tokenId,
+      user.id,
+      workspaceScope,
+      scopeTeamId,
+      tokenHash,
+      tokenPrefix,
+      tokenName,
+      now
+    ),
     c.env.DB.prepare(
       `UPDATE device_codes
        SET user_id = ?, status = 'approved', issued_token = ?
@@ -110,7 +147,13 @@ deviceRoutes.post("/approve", requireAuth, async (c) => {
     ).bind(user.id, rawToken, row.device_code),
   ]);
 
-  return c.json({ ok: true, tokenName, tokenPrefix });
+  return c.json({
+    ok: true,
+    tokenName,
+    tokenPrefix,
+    workspaceScope,
+    scopeTeamId,
+  });
 });
 
 // POST /api/auth/device/poll — CLI polls until approved or expired

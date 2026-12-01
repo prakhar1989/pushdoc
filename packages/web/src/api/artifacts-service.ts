@@ -30,7 +30,13 @@ import {
   type ArtifactAction,
 } from "./access.js";
 import { signSandboxToken } from "./crypto.js";
-import { getSigningSecret, type Env, type TeamTokenScope } from "./env.js";
+import {
+  getScopedTeamId,
+  getSigningSecret,
+  isTeamBotScope,
+  type Env,
+  type TeamTokenScope,
+} from "./env.js";
 import { ServiceError, type ServiceErrorCode } from "./errors.js";
 import {
   resolveFolderById,
@@ -222,7 +228,7 @@ function serializeArtifactSummary(
 ): ArtifactSummary {
   const actor = currentUserId ? { id: currentUserId } : null;
   const isOwner = Boolean(
-    !teamTokenScope && currentUserId && row.user_id === currentUserId
+    !isTeamBotScope(teamTokenScope) && currentUserId && row.user_id === currentUserId
   );
   const canComment = canAccessArtifact(
     actor,
@@ -662,7 +668,7 @@ export async function listArtifactsService(
   let targetTeamId: string | null = null;
   let targetTeamRole: TeamRole | null = null;
   const teamTokenScope = options.teamTokenScope ?? null;
-  const requestedTeam = options.team?.trim() || teamTokenScope?.teamId;
+  const requestedTeam = options.team?.trim() || getScopedTeamId(teamTokenScope);
 
   if (requestedTeam) {
     const resolved = await resolveTeamForUser(
@@ -681,7 +687,7 @@ export async function listArtifactsService(
   if (targetTeamId) {
     conditions.push("a.team_id = ?");
     params.push(targetTeamId);
-    if (teamTokenScope) {
+    if (isTeamBotScope(teamTokenScope)) {
       conditions.push("a.visibility != 'private'");
     } else {
       conditions.push("(a.visibility != 'private' OR a.user_id = ?)");
@@ -909,7 +915,7 @@ export async function createArtifactService(
 
   let targetTeamId: string | null = null;
   let targetTeamRole: TeamRole | null = null;
-  const requestedTeam = input.teamId?.trim() || teamTokenScope?.teamId;
+  const requestedTeam = input.teamId?.trim() || getScopedTeamId(teamTokenScope);
 
   if (requestedTeam) {
     const resolved = await resolveTeamForUser(
@@ -932,7 +938,7 @@ export async function createArtifactService(
   const visibility: ArtifactVisibility =
     input.visibility ?? (targetTeamId ? "team" : "public");
 
-  if (teamTokenScope && visibility === "private") {
+  if (isTeamBotScope(teamTokenScope) && visibility === "private") {
     throw new ServiceError(
       400,
       "VALIDATION_ERROR",
@@ -1026,7 +1032,7 @@ export async function createArtifactService(
         r2Key,
         sizeBytes,
         actor.id,
-        teamTokenScope?.tokenId ?? null,
+        isTeamBotScope(teamTokenScope) ? teamTokenScope.tokenId : null,
         source,
         message,
         now
@@ -1062,10 +1068,10 @@ export async function createArtifactService(
     createdAt: now,
     updatedAt: now,
     url: `${appOrigin}/a/${id}`,
-    isOwner: !teamTokenScope,
+    isOwner: !isTeamBotScope(teamTokenScope),
     canComment: true,
     canEdit: true,
-    canAdmin: teamTokenScope
+    canAdmin: isTeamBotScope(teamTokenScope)
       ? false
       : targetTeamId
         ? targetTeamRole === "admin" || targetTeamRole === "editor"
@@ -1306,7 +1312,7 @@ export async function updateArtifactService(
   }
 
   const nextVisibility = input.visibility ?? existing.visibility;
-  if (teamTokenScope && nextVisibility === "private") {
+  if (isTeamBotScope(teamTokenScope) && nextVisibility === "private") {
     throw new ServiceError(
       400,
       "VALIDATION_ERROR",
@@ -1378,7 +1384,9 @@ export async function updateArtifactService(
     teamRole,
     teamTokenScope
   );
-  const isOwner = Boolean(!teamTokenScope && existing.user_id === actor.id);
+  const isOwner = Boolean(
+    !isTeamBotScope(teamTokenScope) && existing.user_id === actor.id
+  );
 
   // Branch A: Metadata-only update (visibility / folderId / folderPath) — do NOT bump version or touch R2
   if (!shouldCreateRevision) {
@@ -1565,7 +1573,7 @@ export async function updateArtifactService(
       nextR2Key,
       nextSizeBytes,
       actor.id,
-      teamTokenScope?.tokenId ?? null,
+      isTeamBotScope(teamTokenScope) ? teamTokenScope.tokenId : null,
       source,
       normalizedMessage,
       now,
@@ -2069,7 +2077,7 @@ export async function restoreRevisionService(
       nextR2Key,
       restoredSizeBytes,
       actor.id,
-      teamTokenScope?.tokenId ?? null,
+      isTeamBotScope(teamTokenScope) ? teamTokenScope.tokenId : null,
       source,
       restoreMessage,
       now,
@@ -2135,7 +2143,9 @@ export async function restoreRevisionService(
     teamRole,
     teamTokenScope
   );
-  const isOwner = Boolean(!teamTokenScope && existing.user_id === actor.id);
+  const isOwner = Boolean(
+    !isTeamBotScope(teamTokenScope) && existing.user_id === actor.id
+  );
 
   return {
     id: existing.id,
@@ -2332,7 +2342,8 @@ export async function updateCommentService(
   if (
     input.body !== undefined &&
     existing.author_id !== actor.id &&
-    (teamTokenScope || (teamRole !== "admin" && artifact.user_id !== actor.id))
+    (isTeamBotScope(teamTokenScope) ||
+      (teamRole !== "admin" && artifact.user_id !== actor.id))
   ) {
     throw new ServiceError(
       403,
@@ -2417,7 +2428,8 @@ export async function deleteCommentService(
 
   if (
     existing.author_id !== actor.id &&
-    (teamTokenScope || (teamRole !== "admin" && artifact.user_id !== actor.id))
+    (isTeamBotScope(teamTokenScope) ||
+      (teamRole !== "admin" && artifact.user_id !== actor.id))
   ) {
     throw new ServiceError(
       403,

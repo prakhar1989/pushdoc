@@ -43,11 +43,13 @@ export function canManageTeam(role: TeamRole | null | undefined): boolean {
 /**
  * Single source of truth for artifact authorization across REST, MCP, and services.
  *
- * Team Bot Token (`teamTokenScope` present):
- * - Strictly confined to `teamTokenScope.teamId` and `teamTokenScope.role` (`editor` | `viewer`).
- * - Never accesses Personal docs, other teams, or `private` drafts.
- * - On `team` or `public` docs within its own team: `read`/`comment` for `viewer`/`editor`,
- *   `edit` for `editor`, never `admin`.
+ * Scoped tokens (`teamTokenScope` present):
+ * - `team_bot`: Strictly confined to `teamId` and `role` (`editor` | `viewer`); never accesses
+ *   Personal docs, other teams, or `private` drafts; never `admin`.
+ * - `personal`: Strictly confined to the user's Personal workspace (`team_id == null`);
+ *   outside Personal, may only read `public` artifacts.
+ * - `team`: Strictly confined to `teamId` using the user's live `teamRole` and ownership;
+ *   outside `teamId`, may only read `public` artifacts.
  */
 export function canAccessArtifact(
   actor: AccessActor,
@@ -57,19 +59,31 @@ export function canAccessArtifact(
   teamTokenScope?: TeamTokenScope | null
 ): boolean {
   if (teamTokenScope) {
-    if (artifact.team_id !== teamTokenScope.teamId) {
-      return action === "read" && artifact.visibility === "public";
-    }
-    if (artifact.visibility === "private") {
+    if (teamTokenScope.kind === "team_bot") {
+      if (artifact.team_id !== teamTokenScope.teamId) {
+        return action === "read" && artifact.visibility === "public";
+      }
+      if (artifact.visibility === "private") {
+        return false;
+      }
+      if (action === "read" || action === "comment") {
+        return true;
+      }
+      if (action === "edit") {
+        return teamTokenScope.role === "editor";
+      }
       return false;
     }
-    if (action === "read" || action === "comment") {
-      return true;
+
+    if (teamTokenScope.kind === "personal") {
+      if (artifact.team_id) {
+        return action === "read" && artifact.visibility === "public";
+      }
+    } else if (teamTokenScope.kind === "team") {
+      if (artifact.team_id !== teamTokenScope.teamId) {
+        return action === "read" && artifact.visibility === "public";
+      }
     }
-    if (action === "edit") {
-      return teamTokenScope.role === "editor";
-    }
-    return false;
   }
 
   const owner = isArtifactOwner(actor, artifact);

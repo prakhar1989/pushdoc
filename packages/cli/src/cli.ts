@@ -571,17 +571,50 @@ async function cmdWhoami(flags: Record<string, string | boolean>) {
   const { url, token } = await requireSession(
     typeof flags.url === "string" ? flags.url : undefined
   );
-  const res = await apiRequest<{ user: UserSummary | null }>(url, "/api/me", {
+  const res = await apiRequest<{
+    user: UserSummary | null;
+    tokenScope?: {
+      workspaceScope: "personal" | "team";
+      teamId: string | null;
+      teamSlug: string | null;
+      teamName: string | null;
+      isBot?: boolean;
+      role?: string;
+    } | null;
+  }>(url, "/api/me", {
     token,
   });
   if (!res.user) {
     throw new Error("Token is invalid or revoked. Run `pushdoc login` again.");
   }
   if (flags.json) {
-    console.log(JSON.stringify({ url, user: res.user }, null, 2));
+    console.log(
+      JSON.stringify(
+        {
+          url,
+          user: res.user,
+          ...(res.tokenScope ? { tokenScope: res.tokenScope } : {}),
+        },
+        null,
+        2
+      )
+    );
   } else {
     console.log(`${res.user.email}${res.user.name ? ` (${res.user.name})` : ""}`);
     console.log(`Endpoint: ${url}`);
+    if (res.tokenScope) {
+      if (res.tokenScope.workspaceScope === "personal") {
+        console.log("Scope: Personal workspace only");
+      } else {
+        const label = res.tokenScope.teamName
+          ? `${res.tokenScope.teamName} (${res.tokenScope.teamSlug})`
+          : res.tokenScope.teamSlug || res.tokenScope.teamId;
+        const botSuffix = res.tokenScope.isBot
+          ? ` [${res.tokenScope.role ?? "bot"} bot]`
+          : "";
+        console.log(`Scope: Team ${label}${botSuffix}`);
+      }
+    }
   }
 }
 

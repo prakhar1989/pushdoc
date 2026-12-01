@@ -312,21 +312,70 @@ export const UpdateCommentSchema = z
   });
 export type UpdateCommentInput = z.infer<typeof UpdateCommentSchema>;
 
-export const CreateApiTokenSchema = z.object({
-  name: z.string().trim().min(1, "Token name is required").max(80),
-  expiresInSeconds: z
-    .number()
-    .int()
-    .min(60)
-    .max(60 * 60 * 24 * 365)
-    .optional(),
-});
+export const TOKEN_WORKSPACE_SCOPES = ["all", "personal", "team"] as const;
+export type TokenWorkspaceScope = (typeof TOKEN_WORKSPACE_SCOPES)[number];
+
+export const CreateApiTokenSchema = z
+  .object({
+    name: z.string().trim().min(1, "Token name is required").max(80),
+    expiresInSeconds: z
+      .number()
+      .int()
+      .min(60)
+      .max(60 * 60 * 24 * 365)
+      .optional(),
+    workspaceScope: z.enum(TOKEN_WORKSPACE_SCOPES).optional(),
+    scopeTeamId: z.string().trim().min(1).max(64).optional().nullable(),
+  })
+  .superRefine((data, ctx) => {
+    if (data.workspaceScope === "team" && !data.scopeTeamId) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["scopeTeamId"],
+        message: "scopeTeamId is required when workspaceScope is 'team'",
+      });
+    }
+    if (
+      data.workspaceScope &&
+      data.workspaceScope !== "team" &&
+      data.scopeTeamId
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["scopeTeamId"],
+        message: "scopeTeamId can only be set when workspaceScope is 'team'",
+      });
+    }
+  });
 export type CreateApiTokenInput = z.infer<typeof CreateApiTokenSchema>;
 
-export const DeviceApproveSchema = z.object({
-  userCode: z.string().trim().min(4).max(24),
-  tokenName: z.string().trim().min(1).max(80).optional(),
-});
+export const DeviceApproveSchema = z
+  .object({
+    userCode: z.string().trim().min(4).max(24),
+    tokenName: z.string().trim().min(1).max(80).optional(),
+    workspaceScope: z.enum(TOKEN_WORKSPACE_SCOPES).optional(),
+    scopeTeamId: z.string().trim().min(1).max(64).optional().nullable(),
+  })
+  .superRefine((data, ctx) => {
+    if (data.workspaceScope === "team" && !data.scopeTeamId) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["scopeTeamId"],
+        message: "scopeTeamId is required when workspaceScope is 'team'",
+      });
+    }
+    if (
+      data.workspaceScope &&
+      data.workspaceScope !== "team" &&
+      data.scopeTeamId
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["scopeTeamId"],
+        message: "scopeTeamId can only be set when workspaceScope is 'team'",
+      });
+    }
+  });
 
 export const DevicePollSchema = z.object({
   deviceCode: z.string().trim().min(16).max(128),
@@ -517,6 +566,19 @@ export interface ApiTokenSummary {
   lastUsedAt: number | null;
   createdAt: number;
   expiresAt: number | null;
+  workspaceScope: TokenWorkspaceScope;
+  scopeTeamId: string | null;
+  scopeTeamSlug: string | null;
+  scopeTeamName: string | null;
+}
+
+export interface ActiveTokenScopeSummary {
+  workspaceScope: Exclude<TokenWorkspaceScope, "all">;
+  teamId: string | null;
+  teamSlug: string | null;
+  teamName: string | null;
+  isBot?: boolean;
+  role?: TeamBotRole;
 }
 
 export interface DeviceStartResponse {

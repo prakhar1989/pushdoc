@@ -83,13 +83,24 @@ teamsRoutes.get("/:team", requireAuth, async (c) => {
   const user = c.get("user")!;
   const teamTokenScope = c.get("teamTokenScope");
   if (teamTokenScope) {
+    if (teamTokenScope.kind === "personal") {
+      return c.json(
+        { error: "This API token is scoped to your Personal workspace" },
+        403
+      );
+    }
     const param = c.req.param("team").trim().toLowerCase();
     if (
       param !== teamTokenScope.teamId.toLowerCase() &&
       param !== teamTokenScope.teamSlug.toLowerCase()
     ) {
       return c.json(
-        { error: "Team bot token is confined to its assigned team" },
+        {
+          error:
+            teamTokenScope.kind === "team_bot"
+              ? "Team bot token is confined to its assigned team"
+              : `This API token is scoped to team "${teamTokenScope.teamSlug}"`,
+        },
         403
       );
     }
@@ -97,7 +108,9 @@ teamsRoutes.get("/:team", requireAuth, async (c) => {
   try {
     const team = await getTeamService(c.env.DB, user, c.req.param("team"));
     return c.json(
-      teamTokenScope ? { ...team, role: teamTokenScope.role } : team
+      teamTokenScope?.kind === "team_bot"
+        ? { ...team, role: teamTokenScope.role }
+        : team
     );
   } catch (err) {
     return handleTeamError(c, err);

@@ -31,6 +31,7 @@ const MIGRATION_FILES = [
   "0007_team_bot_tokens.sql",
   "0008_user_emails.sql",
   "0009_token_expiry.sql",
+  "0010_token_workspace_scope.sql",
 ] as const;
 
 const openDatabases: DatabaseSync[] = [];

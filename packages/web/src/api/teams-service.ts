@@ -189,14 +189,30 @@ export async function resolveTeamForUser(
   }
 
   if (teamTokenScope) {
+    if (teamTokenScope.kind === "personal") {
+      throw new ServiceError(
+        403,
+        "FORBIDDEN",
+        "This API token is scoped to your Personal workspace"
+      );
+    }
+    if (teamTokenScope.kind === "team_bot") {
+      if (team.id !== teamTokenScope.teamId) {
+        throw new ServiceError(
+          403,
+          "FORBIDDEN",
+          "Team bot token is confined to its assigned team"
+        );
+      }
+      return { team, role: teamTokenScope.role };
+    }
     if (team.id !== teamTokenScope.teamId) {
       throw new ServiceError(
         403,
         "FORBIDDEN",
-        "Team bot token is confined to its assigned team"
+        `This API token is scoped to team "${teamTokenScope.teamSlug}"`
       );
     }
-    return { team, role: teamTokenScope.role };
   }
 
   const role = await getUserTeamRole(db, team.id, userId);
@@ -213,19 +229,40 @@ export async function listTeamsService(
   teamTokenScope?: TeamTokenScope | null
 ): Promise<TeamSummary[]> {
   if (teamTokenScope) {
+    if (teamTokenScope.kind === "personal") {
+      return [];
+    }
+    if (teamTokenScope.kind === "team_bot") {
+      const team = await db
+        .prepare(
+          `SELECT t.*,
+                  (SELECT COUNT(*) FROM team_members m WHERE m.team_id = t.id) AS member_count,
+                  (SELECT COUNT(*) FROM artifacts a
+                   WHERE a.team_id = t.id AND a.visibility != 'private') AS artifact_count
+           FROM teams t
+           WHERE t.id = ?`
+        )
+        .bind(teamTokenScope.teamId)
+        .first<Omit<TeamListRow, "role">>();
+      if (!team) return [];
+      return [serializeTeamSummary({ ...team, role: teamTokenScope.role })];
+    }
+
     const team = await db
       .prepare(
         `SELECT t.*,
+                tm.role AS role,
                 (SELECT COUNT(*) FROM team_members m WHERE m.team_id = t.id) AS member_count,
                 (SELECT COUNT(*) FROM artifacts a
-                 WHERE a.team_id = t.id AND a.visibility != 'private') AS artifact_count
+                 WHERE a.team_id = t.id AND (a.visibility != 'private' OR a.user_id = ?)) AS artifact_count
          FROM teams t
+         INNER JOIN team_members tm ON tm.team_id = t.id AND tm.user_id = ?
          WHERE t.id = ?`
       )
-      .bind(teamTokenScope.teamId)
-      .first<Omit<TeamListRow, "role">>();
+      .bind(actor.id, actor.id, teamTokenScope.teamId)
+      .first<TeamListRow>();
     if (!team) return [];
-    return [serializeTeamSummary({ ...team, role: teamTokenScope.role })];
+    return [serializeTeamSummary(team)];
   }
 
   const res = await db

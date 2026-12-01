@@ -4373,7 +4373,10 @@ export function DashboardPage(props: DashboardPageProps) {
                                       drag any divider to read at full width.
                                     </p>
                                   </div>
-                                  <AgentOnboardingCard onDismiss={() => {}} />
+                                  <AgentOnboardingCard
+                                    teams={teams()}
+                                    onDismiss={() => {}}
+                                  />
                                 </div>
                               </div>
                             }
@@ -5122,6 +5125,7 @@ export function DashboardPage(props: DashboardPageProps) {
 
       <TokensDialog
         open={tokensOpen()}
+        teams={teams()}
         onOpenChange={(open) => setTokensOpen(open)}
       />
 

@@ -11,7 +11,7 @@ import {
 } from "@artifacts/shared";
 import { canEditTeamContent } from "../access.js";
 import { requireAuth } from "../auth.js";
-import type { AppEnv } from "../env.js";
+import { getScopedTeamId, isTeamBotScope, type AppEnv } from "../env.js";
 import { ServiceError } from "../errors.js";
 import { getUserTeamRole, resolveTeamForUser } from "../teams-service.js";
 
@@ -281,7 +281,7 @@ export const foldersRoutes = new Hono<AppEnv>();
 foldersRoutes.get("/", requireAuth, async (c) => {
   const user = c.get("user")!;
   const teamTokenScope = c.get("teamTokenScope");
-  const teamParam = c.req.query("team")?.trim() || teamTokenScope?.teamId;
+  const teamParam = c.req.query("team")?.trim() || getScopedTeamId(teamTokenScope);
 
   let targetTeamId: string | null = null;
   if (teamParam) {
@@ -402,7 +402,7 @@ foldersRoutes.post("/", requireAuth, async (c) => {
   const rawTeam =
     parsed.data.teamId ??
     c.req.query("team")?.trim() ??
-    teamTokenScope?.teamId ??
+    getScopedTeamId(teamTokenScope) ??
     null;
   let targetTeamId: string | null = null;
   if (rawTeam) {
@@ -571,7 +571,7 @@ foldersRoutes.put("/:id", requireAuth, async (c) => {
   }
 
   const teamTokenScope = c.get("teamTokenScope");
-  if (teamTokenScope) {
+  if (isTeamBotScope(teamTokenScope)) {
     if (existing.team_id !== teamTokenScope.teamId) {
       return c.json({ error: "Forbidden" }, 403);
     }
@@ -581,19 +581,30 @@ foldersRoutes.put("/:id", requireAuth, async (c) => {
         403
       );
     }
-  } else if (existing.team_id) {
-    const role = await getUserTeamRole(c.env.DB, existing.team_id, user.id);
-    if (!role) {
+  } else {
+    if (teamTokenScope?.kind === "personal" && existing.team_id) {
+      return c.json({ error: "Forbidden" }, 403);
+    }
+    if (
+      teamTokenScope?.kind === "team" &&
+      existing.team_id !== teamTokenScope.teamId
+    ) {
+      return c.json({ error: "Forbidden" }, 403);
+    }
+    if (existing.team_id) {
+      const role = await getUserTeamRole(c.env.DB, existing.team_id, user.id);
+      if (!role) {
+        return c.json({ error: "Folder not found" }, 404);
+      }
+      if (!canEditTeamContent(role)) {
+        return c.json(
+          { error: "Only team editors and admins can rename folders" },
+          403
+        );
+      }
+    } else if (existing.user_id !== user.id) {
       return c.json({ error: "Folder not found" }, 404);
     }
-    if (!canEditTeamContent(role)) {
-      return c.json(
-        { error: "Only team editors and admins can rename folders" },
-        403
-      );
-    }
-  } else if (existing.user_id !== user.id) {
-    return c.json({ error: "Folder not found" }, 404);
   }
 
   const body = await c.req.json().catch(() => null);
@@ -692,7 +703,7 @@ foldersRoutes.delete("/:id", requireAuth, async (c) => {
   }
 
   const teamTokenScope = c.get("teamTokenScope");
-  if (teamTokenScope) {
+  if (isTeamBotScope(teamTokenScope)) {
     if (existing.team_id !== teamTokenScope.teamId) {
       return c.json({ error: "Forbidden" }, 403);
     }
@@ -702,10 +713,17 @@ foldersRoutes.delete("/:id", requireAuth, async (c) => {
         403
       );
     }
+  } else if (teamTokenScope?.kind === "personal" && existing.team_id) {
+    return c.json({ error: "Forbidden" }, 403);
+  } else if (
+    teamTokenScope?.kind === "team" &&
+    existing.team_id !== teamTokenScope.teamId
+  ) {
+    return c.json({ error: "Forbidden" }, 403);
   }
 
   if (existing.team_id) {
-    if (!teamTokenScope) {
+    if (!isTeamBotScope(teamTokenScope)) {
       const role = await getUserTeamRole(c.env.DB, existing.team_id, user.id);
       if (!role) {
         return c.json({ error: "Folder not found" }, 404);

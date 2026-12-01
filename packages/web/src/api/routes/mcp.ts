@@ -27,9 +27,12 @@ import {
   updateArtifactService,
   updateCommentService,
 } from "../artifacts-service.js";
+import { canEditTeamContent } from "../access.js";
 import {
   getAppOrigin,
   getSandboxOrigin,
+  getScopedTeamId,
+  isTeamBotScope,
   type AppEnv,
   type Env,
   type TeamTokenScope,
@@ -736,7 +739,7 @@ async function callTool(
   teamTokenScope: TeamTokenScope | null
 ) {
   const appOrigin = getAppOrigin(env, rawRequest);
-  const editSource = teamTokenScope ? "ci" : "mcp";
+  const editSource = isTeamBotScope(teamTokenScope) ? "ci" : "mcp";
 
   if (name === "list_teams") {
     try {
@@ -752,7 +755,7 @@ async function callTool(
       typeof args.team === "string" && args.team.trim()
         ? args.team.trim()
         : undefined;
-    const effectiveTeam = rawTeam || teamTokenScope?.teamId;
+    const effectiveTeam = rawTeam || getScopedTeamId(teamTokenScope);
     const candidate = {
       ...args,
       ...(effectiveTeam ? { teamId: effectiveTeam } : {}),
@@ -925,7 +928,7 @@ async function callTool(
       typeof args.team === "string" && args.team.trim()
         ? args.team.trim()
         : undefined;
-    const requestedTeam = rawTeam || teamTokenScope?.teamId;
+    const requestedTeam = rawTeam || getScopedTeamId(teamTokenScope);
     let targetTeamId: string | null = null;
     if (requestedTeam) {
       try {
@@ -942,7 +945,7 @@ async function callTool(
     }
 
     const rowsRes = targetTeamId
-      ? teamTokenScope
+      ? isTeamBotScope(teamTokenScope)
         ? await env.DB.prepare(
             `SELECT f.*,
                     pf.slug AS parent_slug,
@@ -993,7 +996,7 @@ async function callTool(
           .all<FolderRow>();
 
     const unfiledRes = targetTeamId
-      ? teamTokenScope
+      ? isTeamBotScope(teamTokenScope)
         ? await env.DB.prepare(
             `SELECT COUNT(*) AS cnt FROM artifacts
              WHERE team_id = ? AND folder_id IS NULL AND visibility != 'private'`
@@ -1052,9 +1055,6 @@ async function callTool(
   }
 
   if (name === "create_folder") {
-    if (teamTokenScope && teamTokenScope.role !== "editor") {
-      return toolErr("Only team editors and admins can create folders");
-    }
     const parsed = CreateFolderToolSchema.safeParse(args);
     if (!parsed.success) {
       return toolErr(
@@ -1063,7 +1063,20 @@ async function callTool(
     }
 
     try {
-      const targetTeamId = teamTokenScope?.teamId ?? null;
+      const scopedTeamId = getScopedTeamId(teamTokenScope);
+      let targetTeamId: string | null = null;
+      if (scopedTeamId) {
+        const resolvedTeam = await resolveTeamForUser(
+          env.DB,
+          scopedTeamId,
+          user.id,
+          teamTokenScope
+        );
+        if (!canEditTeamContent(resolvedTeam.role)) {
+          return toolErr("Only team editors and admins can create folders");
+        }
+        targetTeamId = resolvedTeam.team.id;
+      }
       const folderPath = parseFolderPath(parsed.data.path);
       const created = await resolveOrCreateFolderPath(
         env.DB,
@@ -1099,9 +1112,6 @@ async function callTool(
   }
 
   if (name === "rename_folder") {
-    if (teamTokenScope && teamTokenScope.role !== "editor") {
-      return toolErr("Only team editors and admins can rename folders");
-    }
     const parsed = RenameFolderToolSchema.safeParse(args);
     if (!parsed.success) {
       return toolErr(
@@ -1109,7 +1119,24 @@ async function callTool(
       );
     }
 
-    const targetTeamId = teamTokenScope?.teamId ?? null;
+    const scopedTeamId = getScopedTeamId(teamTokenScope);
+    let targetTeamId: string | null = null;
+    if (scopedTeamId) {
+      try {
+        const resolvedTeam = await resolveTeamForUser(
+          env.DB,
+          scopedTeamId,
+          user.id,
+          teamTokenScope
+        );
+        if (!canEditTeamContent(resolvedTeam.role)) {
+          return toolErr("Only team editors and admins can rename folders");
+        }
+        targetTeamId = resolvedTeam.team.id;
+      } catch (err) {
+        return handleToolServiceError(err);
+      }
+    }
     let resolved: { id: string; path: string; depth: 1 | 2 } | null;
     try {
       resolved = await resolveFolderByPath(
@@ -1186,9 +1213,6 @@ async function callTool(
   }
 
   if (name === "delete_folder") {
-    if (teamTokenScope && teamTokenScope.role !== "editor") {
-      return toolErr("Only team editors and admins can delete folders");
-    }
     const parsed = DeleteFolderToolSchema.safeParse(args);
     if (!parsed.success) {
       return toolErr(
@@ -1196,7 +1220,24 @@ async function callTool(
       );
     }
 
-    const targetTeamId = teamTokenScope?.teamId ?? null;
+    const scopedTeamId = getScopedTeamId(teamTokenScope);
+    let targetTeamId: string | null = null;
+    if (scopedTeamId) {
+      try {
+        const resolvedTeam = await resolveTeamForUser(
+          env.DB,
+          scopedTeamId,
+          user.id,
+          teamTokenScope
+        );
+        if (!canEditTeamContent(resolvedTeam.role)) {
+          return toolErr("Only team editors and admins can delete folders");
+        }
+        targetTeamId = resolvedTeam.team.id;
+      } catch (err) {
+        return handleToolServiceError(err);
+      }
+    }
     let resolved: { id: string; path: string; depth: 1 | 2 } | null;
     try {
       resolved = await resolveFolderByPath(

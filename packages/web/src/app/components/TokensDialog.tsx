@@ -20,7 +20,11 @@ import {
   SegmentedControlIndicator,
   SegmentedControlItem,
 } from "@ui-sdk/solid/segmented-control";
-import type { ApiTokenSummary } from "@artifacts/shared";
+import type {
+  ApiTokenSummary,
+  TeamSummary,
+  TokenWorkspaceScope,
+} from "@artifacts/shared";
 import {
   formatRelativeTime,
   formatTimeRemaining,
@@ -33,20 +37,45 @@ import { McpConnectCard } from "./McpConnectCard.js";
 
 export interface TokensDialogProps {
   open: boolean;
+  teams?: TeamSummary[];
   onOpenChange: (open: boolean) => void;
 }
 
 type TokensDialogTab = "cli" | "mcp" | "tokens";
 
-function TokensDialogBody() {
+function parseScopeSelection(value: string): {
+  workspaceScope: TokenWorkspaceScope;
+  scopeTeamId: string | null;
+} {
+  if (value === "personal") {
+    return { workspaceScope: "personal", scopeTeamId: null };
+  }
+  if (value.startsWith("team:")) {
+    const teamId = value.slice(5);
+    if (teamId) {
+      return { workspaceScope: "team", scopeTeamId: teamId };
+    }
+  }
+  return { workspaceScope: "all", scopeTeamId: null };
+}
+
+function TokensDialogBody(props: { teams: TeamSummary[] }) {
   const [tab, setTab] = createSignal<TokensDialogTab>("cli");
   const [tokens, setTokens] = createSignal<ApiTokenSummary[]>([]);
   const [loading, setLoading] = createSignal(true);
   const [name, setName] = createSignal("");
+  const [scopeSelection, setScopeSelection] = createSignal("all");
   const [creating, setCreating] = createSignal(false);
   const [createdToken, setCreatedToken] = createSignal<string | null>(null);
   const [copiedToken, setCopiedToken] = createSignal(false);
   const [revokingEphemeral, setRevokingEphemeral] = createSignal(false);
+
+  const hasTeams = createMemo(() => props.teams.length > 0);
+  const teamById = createMemo(() => {
+    const map = new Map<string, TeamSummary>();
+    for (const t of props.teams) map.set(t.id, t);
+    return map;
+  });
 
   const ephemeralCount = createMemo(
     () => tokens().filter((t) => t.expiresAt !== null).length
@@ -74,7 +103,13 @@ function TokensDialogBody() {
     if (!trimmed) return;
     setCreating(true);
     try {
-      const res = await api.createToken(trimmed);
+      const { workspaceScope, scopeTeamId } = hasTeams()
+        ? parseScopeSelection(scopeSelection())
+        : { workspaceScope: "all" as const, scopeTeamId: null };
+      const res = await api.createToken(trimmed, {
+        workspaceScope,
+        scopeTeamId,
+      });
       setCreatedToken(res.token);
       setName("");
       notify("API token created");
@@ -122,6 +157,39 @@ function TokensDialogBody() {
     setTimeout(() => setCopiedToken(false), 1800);
   }
 
+  function renderScopeBadge(tok: ApiTokenSummary) {
+    if (!hasTeams() && tok.workspaceScope === "all") return null;
+    if (tok.workspaceScope === "personal") {
+      return (
+        <span class="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-medium bg-[var(--accent-soft)] text-[var(--accent)] border border-[var(--accent)]/25 shrink-0">
+          Personal only
+        </span>
+      );
+    }
+    if (tok.workspaceScope === "team") {
+      const matched = tok.scopeTeamId
+        ? teamById().get(tok.scopeTeamId)
+        : undefined;
+      const label =
+        tok.scopeTeamName || matched?.name || tok.scopeTeamSlug || "Team";
+      const dotColor = matched?.color || "var(--accent)";
+      return (
+        <span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium bg-[var(--bg-subtle)] text-[var(--text-secondary)] border border-[var(--border)] shrink-0">
+          <span
+            class="w-1.5 h-1.5 rounded-full shrink-0"
+            style={{ background: dotColor }}
+          />
+          <span class="truncate max-w-[9rem]">{label}</span>
+        </span>
+      );
+    }
+    return (
+      <span class="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-medium bg-[var(--bg-subtle)] text-[var(--text-muted)] border border-[var(--border)] shrink-0">
+        All workspaces
+      </span>
+    );
+  }
+
   return (
     <div class="flex flex-col flex-1 min-h-0">
       <div class="px-4 pt-3 pb-2 sm:px-6 sm:pt-4 sm:pb-2 shrink-0">
@@ -164,7 +232,11 @@ function TokensDialogBody() {
       <div class="px-4 pb-4 pt-2 sm:px-6 sm:pb-6 sm:pt-2 overflow-y-auto flex-1 min-h-0">
         <Switch>
           <Match when={tab() === "cli"}>
-            <AgentOnboardingCard compact onTokenMinted={() => void refresh()} />
+            <AgentOnboardingCard
+              compact
+              teams={props.teams}
+              onTokenMinted={() => void refresh()}
+            />
           </Match>
 
           <Match when={tab() === "mcp"}>
@@ -174,23 +246,50 @@ function TokensDialogBody() {
           <Match when={tab() === "tokens"}>
             <div class="space-y-4">
               <form
-                class="flex flex-col sm:flex-row gap-2"
+                class="space-y-2"
                 onSubmit={(e) => void handleCreate(e)}
               >
-                <input
-                  type="text"
-                  class="art-input flex-1"
-                  placeholder="New token name (e.g. Antigravity, MacBook CLI)"
-                  value={name()}
-                  onInput={(e) => setName(e.currentTarget.value)}
-                />
-                <button
-                  type="submit"
-                  class="art-btn art-btn-primary shrink-0"
-                  disabled={creating() || !name().trim()}
-                >
-                  {creating() ? "Creating..." : "Create token"}
-                </button>
+                <div class="flex flex-col sm:flex-row gap-2">
+                  <input
+                    type="text"
+                    class="art-input flex-1 min-w-0"
+                    placeholder="New token name (e.g. Antigravity, MacBook CLI)"
+                    value={name()}
+                    onInput={(e) => setName(e.currentTarget.value)}
+                  />
+                  <Show when={hasTeams()}>
+                    <select
+                      class="art-input text-xs sm:w-44 shrink-0"
+                      aria-label="Workspace scope"
+                      value={scopeSelection()}
+                      onChange={(e) => setScopeSelection(e.currentTarget.value)}
+                    >
+                      <option value="all">All workspaces</option>
+                      <option value="personal">Personal only</option>
+                      <For each={props.teams}>
+                        {(team) => (
+                          <option value={`team:${team.id}`}>
+                            Team: {team.name}
+                          </option>
+                        )}
+                      </For>
+                    </select>
+                  </Show>
+                  <button
+                    type="submit"
+                    class="art-btn art-btn-primary shrink-0"
+                    disabled={creating() || !name().trim()}
+                  >
+                    {creating() ? "Creating..." : "Create token"}
+                  </button>
+                </div>
+                <Show when={hasTeams() && scopeSelection() !== "all"}>
+                  <p class="text-[11px] text-[var(--text-muted)] m-0">
+                    {scopeSelection() === "personal"
+                      ? "Locked to your Personal workspace — cannot read or write Team workspaces."
+                      : `Locked to ${teamById().get(scopeSelection().slice(5))?.name ?? "this team"} — cannot access Personal or other Team workspaces.`}
+                  </p>
+                </Show>
               </form>
 
               <Show when={createdToken()}>
@@ -257,8 +356,11 @@ function TokensDialogBody() {
                         {(tok) => (
                           <div class="flex items-center justify-between gap-3 px-3.5 py-2.5 bg-[var(--surface)]">
                             <div class="min-w-0">
-                              <div class="text-sm font-medium truncate">
-                                {tok.name}
+                              <div class="flex flex-wrap items-center gap-1.5">
+                                <span class="text-sm font-medium truncate">
+                                  {tok.name}
+                                </span>
+                                {renderScopeBadge(tok)}
                               </div>
                               <div class="text-xs text-[var(--text-muted)] font-mono flex flex-wrap items-center gap-x-2 gap-y-0.5 mt-0.5">
                                 <span>{tok.tokenPrefix}••••</span>
@@ -330,7 +432,7 @@ export function TokensDialog(props: TokensDialogProps) {
         </div>
 
         <Show when={props.open}>
-          <TokensDialogBody />
+          <TokensDialogBody teams={props.teams ?? []} />
         </Show>
       </DialogContent>
     </Dialog>

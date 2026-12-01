@@ -133,6 +133,11 @@ interface TokenUserRow {
   team_id: string | null;
   team_role: "editor" | "viewer" | null;
   team_slug: string | null;
+  team_name: string | null;
+  workspace_scope: "all" | "personal" | "team" | null;
+  scope_team_id: string | null;
+  scope_team_slug: string | null;
+  scope_team_name: string | null;
   user_id: string;
   email: string;
   name: string | null;
@@ -150,12 +155,15 @@ export const authMiddleware: MiddlewareHandler<AppEnv> = async (c, next) => {
     if (rawToken.length > 0) {
       const tokenHash = await sha256Hex(rawToken);
       const row = await c.env.DB.prepare(
-        `SELECT t.id AS token_id, t.name AS token_name, t.expires_at, t.team_id, t.team_role,
-                tm.slug AS team_slug,
+        `SELECT t.id AS token_id, t.name AS token_name, t.expires_at,
+                t.team_id, t.team_role, tm.slug AS team_slug, tm.name AS team_name,
+                t.workspace_scope, t.scope_team_id,
+                stm.slug AS scope_team_slug, stm.name AS scope_team_name,
                 u.id AS user_id, u.email, u.name, u.image
          FROM api_tokens t
          JOIN user u ON u.id = t.user_id
          LEFT JOIN teams tm ON tm.id = t.team_id
+         LEFT JOIN teams stm ON stm.id = t.scope_team_id
          WHERE t.token_hash = ?`
       )
         .bind(tokenHash)
@@ -179,7 +187,15 @@ export const authMiddleware: MiddlewareHandler<AppEnv> = async (c, next) => {
           return next();
         }
         if (row.team_id && (!row.team_slug || !row.team_role)) {
-          // Team was deleted or token metadata is incomplete — reject
+          // Team was deleted or bot token metadata is incomplete — reject
+          return next();
+        }
+        if (
+          !row.team_id &&
+          row.workspace_scope === "team" &&
+          (!row.scope_team_id || !row.scope_team_slug)
+        ) {
+          // Scoped team was deleted or token metadata is incomplete — reject
           return next();
         }
         const user: UserSummary = {
@@ -192,14 +208,36 @@ export const authMiddleware: MiddlewareHandler<AppEnv> = async (c, next) => {
         if (row.team_id && row.team_role && row.team_slug) {
           c.set("authSource", "team_token");
           c.set("teamTokenScope", {
+            kind: "team_bot",
             tokenId: row.token_id,
             teamId: row.team_id,
             teamSlug: row.team_slug,
+            teamName: row.team_name ?? row.team_slug,
             role: row.team_role,
             name: row.token_name,
           });
         } else {
           c.set("authSource", "token");
+          if (row.workspace_scope === "personal") {
+            c.set("teamTokenScope", {
+              kind: "personal",
+              tokenId: row.token_id,
+              name: row.token_name,
+            });
+          } else if (
+            row.workspace_scope === "team" &&
+            row.scope_team_id &&
+            row.scope_team_slug
+          ) {
+            c.set("teamTokenScope", {
+              kind: "team",
+              tokenId: row.token_id,
+              teamId: row.scope_team_id,
+              teamSlug: row.scope_team_slug,
+              teamName: row.scope_team_name ?? row.scope_team_slug,
+              name: row.token_name,
+            });
+          }
         }
 
         const updatePromise = c.env.DB.prepare(

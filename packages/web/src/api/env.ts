@@ -1,4 +1,8 @@
-import type { TeamBotRole, UserSummary } from "@artifacts/shared";
+import type {
+  ActiveTokenScopeSummary,
+  TeamBotRole,
+  UserSummary,
+} from "@artifacts/shared";
 
 export interface Env {
   DB: D1Database;
@@ -15,18 +19,95 @@ export interface Env {
   OPENAI_APPS_CHALLENGE?: string;
 }
 
-export interface TeamTokenScope {
+export interface TeamBotTokenScope {
+  kind: "team_bot";
   tokenId: string;
   teamId: string;
   teamSlug: string;
+  teamName: string;
   role: TeamBotRole;
   name: string;
+}
+
+export interface PersonalTokenScope {
+  kind: "personal";
+  tokenId: string;
+  name: string;
+}
+
+export interface UserTeamTokenScope {
+  kind: "team";
+  tokenId: string;
+  teamId: string;
+  teamSlug: string;
+  teamName: string;
+  name: string;
+}
+
+export type TokenScope =
+  | TeamBotTokenScope
+  | PersonalTokenScope
+  | UserTeamTokenScope;
+
+/** Backwards-compatible alias used across services and routes. */
+export type TeamTokenScope = TokenScope;
+
+export function isTeamBotScope(
+  scope: TokenScope | null | undefined
+): scope is TeamBotTokenScope {
+  return scope?.kind === "team_bot";
+}
+
+export function isPersonalOnlyScope(
+  scope: TokenScope | null | undefined
+): scope is PersonalTokenScope {
+  return scope?.kind === "personal";
+}
+
+export function getScopedTeamId(
+  scope: TokenScope | null | undefined
+): string | null {
+  if (!scope) return null;
+  if (scope.kind === "team_bot" || scope.kind === "team") {
+    return scope.teamId;
+  }
+  return null;
+}
+
+export function toActiveTokenScopeSummary(
+  scope: TokenScope | null | undefined
+): ActiveTokenScopeSummary | null {
+  if (!scope) return null;
+  if (scope.kind === "personal") {
+    return {
+      workspaceScope: "personal",
+      teamId: null,
+      teamSlug: null,
+      teamName: null,
+    };
+  }
+  if (scope.kind === "team") {
+    return {
+      workspaceScope: "team",
+      teamId: scope.teamId,
+      teamSlug: scope.teamSlug,
+      teamName: scope.teamName,
+    };
+  }
+  return {
+    workspaceScope: "team",
+    teamId: scope.teamId,
+    teamSlug: scope.teamSlug,
+    teamName: scope.teamName,
+    isBot: true,
+    role: scope.role,
+  };
 }
 
 export interface AppVariables {
   user: UserSummary | null;
   authSource: "session" | "token" | "team_token" | null;
-  teamTokenScope: TeamTokenScope | null;
+  teamTokenScope: TokenScope | null;
 }
 
 export type AppEnv = {

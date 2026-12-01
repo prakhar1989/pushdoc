@@ -28,7 +28,12 @@ import {
   type CommentStatusFilter,
 } from "../artifacts-service.js";
 import { requireAuth } from "../auth.js";
-import { getAppOrigin, getSandboxOrigin, type AppEnv } from "../env.js";
+import {
+  getAppOrigin,
+  getSandboxOrigin,
+  getScopedTeamId,
+  type AppEnv,
+} from "../env.js";
 import { reindexUserArtifacts } from "../search.js";
 
 function parseVersionParam(raw: string): number | null {
@@ -99,9 +104,9 @@ artifactsRoutes.get("/", requireAuth, async (c) => {
 
 // 2. POST /api/artifacts/reindex — rebuild FTS5 index for signed-in user (must stay before /:id)
 artifactsRoutes.post("/reindex", requireAuth, async (c) => {
-  if (c.get("teamTokenScope")) {
+  if (getScopedTeamId(c.get("teamTokenScope"))) {
     return c.json(
-      { error: "Team bot tokens cannot reindex personal artifacts" },
+      { error: "Team-scoped tokens cannot reindex personal artifacts" },
       403
     );
   }
@@ -116,7 +121,7 @@ artifactsRoutes.post("/", requireAuth, async (c) => {
   const teamTokenScope = c.get("teamTokenScope");
   const rawBody = await c.req.json().catch(() => null);
   const teamFromQuery = c.req.query("team")?.trim();
-  const fallbackTeam = teamFromQuery || teamTokenScope?.teamId;
+  const fallbackTeam = teamFromQuery || getScopedTeamId(teamTokenScope);
   const body =
     rawBody &&
     typeof rawBody === "object" &&
@@ -155,7 +160,7 @@ artifactsRoutes.post("/", requireAuth, async (c) => {
 artifactsRoutes.post("/:id/move-to-team", requireAuth, async (c) => {
   if (c.get("teamTokenScope")) {
     return c.json(
-      { error: "Team bot tokens cannot move personal artifacts" },
+      { error: "Scoped API tokens cannot move artifacts across workspaces" },
       403
     );
   }

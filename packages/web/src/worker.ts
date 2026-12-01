@@ -1,6 +1,6 @@
 import { Hono } from "hono";
 import { authMiddleware, createAuth, getAuthProviders } from "./api/auth.js";
-import { getAppOrigin, type AppEnv } from "./api/env.js";
+import { getAppOrigin, toActiveTokenScopeSummary, type AppEnv } from "./api/env.js";
 import { artifactsRoutes } from "./api/routes/artifacts.js";
 import { deviceRoutes } from "./api/routes/device.js";
 import { foldersRoutes } from "./api/routes/folders.js";
@@ -75,6 +75,7 @@ app.get("/api/me", (c) => {
   return c.json({
     user: c.get("user"),
     authSource: c.get("authSource"),
+    tokenScope: toActiveTokenScopeSummary(c.get("teamTokenScope")),
     providers: getAuthProviders(c.env),
   });
 });

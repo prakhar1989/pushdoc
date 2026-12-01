@@ -1,10 +1,12 @@
-import { Show, createSignal } from "solid-js";
+import { For, Show, createSignal } from "solid-js";
+import type { TeamSummary, TokenWorkspaceScope } from "@artifacts/shared";
 import { api } from "../lib/api.js";
 import { notify } from "../lib/toast.js";
 import { CheckIcon, CloseIcon, CopyIcon, TerminalIcon } from "./Icons.js";
 
 export interface AgentOnboardingCardProps {
   compact?: boolean;
+  teams?: TeamSummary[];
   onDismiss?: () => void;
   onTokenMinted?: () => void;
 }
@@ -26,6 +28,9 @@ const EPHEMERAL_TOKEN_TTL_SECONDS = 24 * 60 * 60; // 24 hours
 export function AgentOnboardingCard(props: AgentOnboardingCardProps) {
   const [copiedMode, setCopiedMode] = createSignal<"device" | "instant" | "curl" | null>(null);
   const [minting, setMinting] = createSignal(false);
+  const [scopeSelection, setScopeSelection] = createSignal("all");
+
+  const hasTeams = () => (props.teams?.length ?? 0) > 0;
 
   const origin =
     typeof window !== "undefined"
@@ -56,16 +61,34 @@ export function AgentOnboardingCard(props: AgentOnboardingCardProps) {
     setMinting(true);
     try {
       const stamp = new Date().toISOString().slice(0, 10);
+      const raw = hasTeams() ? scopeSelection() : "all";
+      const workspaceScope: TokenWorkspaceScope =
+        raw === "personal"
+          ? "personal"
+          : raw.startsWith("team:")
+            ? "team"
+            : "all";
+      const scopeTeamId =
+        workspaceScope === "team" ? raw.slice(5) || null : null;
+
       const created = await api.createToken(`Coding Agent (${stamp})`, {
         expiresInSeconds: EPHEMERAL_TOKEN_TTL_SECONDS,
+        workspaceScope,
+        scopeTeamId,
       });
       const prompt = buildAgentInstantPrompt(origin, created.token);
       await navigator.clipboard.writeText(prompt);
       markCopied("instant");
       props.onTokenMinted?.();
+      const scopeDesc =
+        workspaceScope === "personal"
+          ? "Personal-only "
+          : workspaceScope === "team" && created.scopeTeamName
+            ? `${created.scopeTeamName} `
+            : "";
       notify(
         "1-click setup prompt copied",
-        `Minted 24h token "${created.name}" — auto-expires in 24h`
+        `Minted 24h ${scopeDesc}token "${created.name}" — auto-expires in 24h`
       );
     } catch (err) {
       notify(err instanceof Error ? err.message : "Failed to generate instant prompt");
@@ -122,6 +145,31 @@ export function AgentOnboardingCard(props: AgentOnboardingCardProps) {
         >
           {devicePrompt}
         </pre>
+
+        <Show when={hasTeams()}>
+          <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs bg-[var(--bg-subtle)]/70 border border-[var(--border)] rounded-lg px-3 py-2">
+            <label
+              for="agent-instant-scope"
+              class="text-[var(--text-secondary)] font-medium shrink-0"
+            >
+              1-click token workspace
+            </label>
+            <select
+              id="agent-instant-scope"
+              class="art-input text-xs py-1 sm:w-48"
+              value={scopeSelection()}
+              onChange={(e) => setScopeSelection(e.currentTarget.value)}
+            >
+              <option value="all">All workspaces</option>
+              <option value="personal">Personal only</option>
+              <For each={props.teams ?? []}>
+                {(team) => (
+                  <option value={`team:${team.id}`}>Team: {team.name}</option>
+                )}
+              </For>
+            </select>
+          </div>
+        </Show>
 
         <div class="flex flex-col sm:flex-row sm:flex-wrap sm:items-center justify-between gap-2.5">
           <div class="flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-2">

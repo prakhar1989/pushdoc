@@ -1,5 +1,9 @@
-import { Show, createSignal } from "solid-js";
-import type { UserSummary } from "@artifacts/shared";
+import { For, Show, createEffect, createSignal } from "solid-js";
+import type {
+  TeamSummary,
+  TokenWorkspaceScope,
+  UserSummary,
+} from "@artifacts/shared";
 import { Header } from "../components/Header.js";
 import { CheckIcon, GitHubIcon, TerminalIcon } from "../components/Icons.js";
 import { api, type AuthProviders } from "../lib/api.js";
@@ -15,16 +19,65 @@ export interface CliAuthPageProps {
 export function CliAuthPage(props: CliAuthPageProps) {
   const [code, setCode] = createSignal(props.initialCode);
   const [deviceName, setDeviceName] = createSignal("Pushdoc CLI");
+  const [teams, setTeams] = createSignal<TeamSummary[]>([]);
+  const [scopeSelection, setScopeSelection] = createSignal("all");
   const [submitting, setSubmitting] = createSignal(false);
   const [approved, setApproved] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
+
+  createEffect(
+    () => props.user?.id ?? null,
+    (userId) => {
+      if (!userId) {
+        setTeams([]);
+        return;
+      }
+      let cancelled = false;
+      void api
+        .listTeams()
+        .then((res) => {
+          if (!cancelled) setTeams(res.teams);
+        })
+        .catch(() => {
+          if (!cancelled) setTeams([]);
+        });
+      return () => {
+        cancelled = true;
+      };
+    }
+  );
+
+  function selectedScopeHint(): string {
+    const raw = scopeSelection();
+    if (raw === "personal") {
+      return "Locked to your Personal workspace only — cannot read or write Team workspaces.";
+    }
+    if (raw.startsWith("team:")) {
+      const team = teams().find((t) => t.id === raw.slice(5));
+      return `Locked to ${team?.name ?? "this team"} — cannot access Personal or other Team workspaces.`;
+    }
+    return "Can access your Personal workspace and all Teams you belong to.";
+  }
 
   async function handleApprove(e: SubmitEvent) {
     e.preventDefault();
     setError(null);
     setSubmitting(true);
     try {
-      await api.approveDevice(code().trim(), deviceName().trim() || undefined);
+      const raw = teams().length > 0 ? scopeSelection() : "all";
+      const workspaceScope: TokenWorkspaceScope =
+        raw === "personal"
+          ? "personal"
+          : raw.startsWith("team:")
+            ? "team"
+            : "all";
+      const scopeTeamId =
+        workspaceScope === "team" ? raw.slice(5) || null : null;
+
+      await api.approveDevice(code().trim(), deviceName().trim() || undefined, {
+        workspaceScope,
+        scopeTeamId,
+      });
       setApproved(true);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to approve CLI login");
@@ -139,6 +192,33 @@ export function CliAuthPage(props: CliAuthPageProps) {
                       onInput={(e) => setDeviceName(e.currentTarget.value)}
                     />
                   </div>
+
+                  <Show when={teams().length > 0}>
+                    <div class="space-y-1.5">
+                      <label for="device-scope" class="block text-xs font-medium text-[var(--text-secondary)]">
+                        Workspace Access
+                      </label>
+                      <select
+                        id="device-scope"
+                        class="art-input text-xs"
+                        value={scopeSelection()}
+                        onChange={(e) => setScopeSelection(e.currentTarget.value)}
+                      >
+                        <option value="all">All workspaces</option>
+                        <option value="personal">Personal only</option>
+                        <For each={teams()}>
+                          {(team) => (
+                            <option value={`team:${team.id}`}>
+                              Team: {team.name}
+                            </option>
+                          )}
+                        </For>
+                      </select>
+                      <p class="text-[11px] text-[var(--text-muted)] m-0">
+                        {selectedScopeHint()}
+                      </p>
+                    </div>
+                  </Show>
 
                   <Show when={error()}>
                     {(msg) => (
