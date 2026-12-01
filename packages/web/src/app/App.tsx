@@ -30,6 +30,7 @@ import {
 import {
   isStandaloneView,
   matchArtifactRoute,
+  matchDocsRoute,
   matchInfoRoute,
   matchInviteRoute,
   navigate,
@@ -52,6 +53,9 @@ const DashboardPage = lazy(() =>
 );
 const InvitePage = lazy(() =>
   import("./pages/InvitePage.js").then((m) => ({ default: m.InvitePage }))
+);
+const DocsPage = lazy(() =>
+  import("./pages/DocsPage.js").then((m) => ({ default: m.DocsPage }))
 );
 const InfoPage = lazy(() =>
   import("./pages/InfoPage.js").then((m) => ({ default: m.InfoPage }))
@@ -228,10 +232,14 @@ export function App() {
 
   const inviteCode = createMemo(() => matchInviteRoute(location().pathname));
   const infoPage = createMemo(() => matchInfoRoute(location().pathname));
+  const isDocs = createMemo(() => matchDocsRoute(location().pathname));
 
   const activeView = createMemo<
-    "loading" | "viewer" | "cli-auth" | "invite" | "info" | "dashboard" | "landing"
+    "loading" | "viewer" | "cli-auth" | "invite" | "docs" | "info" | "dashboard" | "landing"
   >(() => {
+    if (isDocs()) {
+      return "docs";
+    }
     if (infoPage()) {
       return "info";
     }
@@ -259,6 +267,10 @@ export function App() {
         <Switch>
           <Match when={activeView() === "loading"}>
             <AppFallback />
+          </Match>
+
+          <Match when={activeView() === "docs"}>
+            <DocsPage user={user()} />
           </Match>
 
           <Match when={activeView() === "info" && infoPage()}>

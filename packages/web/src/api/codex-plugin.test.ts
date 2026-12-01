@@ -319,8 +319,18 @@ describe("Codex plugin package", () => {
       )
     );
     expect(claude.repository).toBe("https://github.com/prakhar1989/pushdoc");
+    expect(claude.privacyPolicyUrl).toBe("https://pushdoc.dev/privacy");
     expect(claude.license).toBe("MIT");
     expect(Array.isArray(claude.keywords)).toBe(true);
     expect(claude.keywords.length).toBeGreaterThan(0);
+    const claudeIconPath = resolve(
+      REPO_ROOT,
+      "plugins/claude-code/.claude-plugin/icon.png"
+    );
+    expect(existsSync(claudeIconPath)).toBe(true);
+    const claudeIconDims = readPngDimensions(claudeIconPath);
+    expect(claudeIconDims.width).toBe(claudeIconDims.height);
+    expect(claudeIconDims.width).toBeGreaterThanOrEqual(512);
+    expect(claudeIconDims.width).toBeLessThanOrEqual(2048);
   });
 });

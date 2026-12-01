@@ -120,6 +120,11 @@ export function matchInfoRoute(pathname: string): "privacy" | "terms" | "support
   return null;
 }
 
+export function matchDocsRoute(pathname: string): boolean {
+  const normalized = pathname.replace(/\/+$/, "") || "/";
+  return normalized === "/docs";
+}
+
 export function isStandaloneView(search: string): boolean {
   const params = new URLSearchParams(search);
   return params.get("view") === "standalone";

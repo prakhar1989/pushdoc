@@ -7,6 +7,7 @@
     "url": "https://pushdoc.dev"
   },
   "homepage": "https://pushdoc.dev",
+  "privacyPolicyUrl": "https://pushdoc.dev/privacy",
   "repository": "https://github.com/prakhar1989/pushdoc",
   "license": "MIT",
   "keywords": [

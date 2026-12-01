@@ -258,6 +258,17 @@ export function InfoPage(props: InfoPageProps) {
           >
             ← Back to Pushdoc
           </a>
+          <span class="text-[var(--text-muted)]">·</span>
+          <a
+            href="/docs"
+            class="text-[var(--text-secondary)] hover:text-[var(--text)] hover:underline"
+            onClick={(e) => {
+              e.preventDefault();
+              navigate("/docs");
+            }}
+          >
+            Docs
+          </a>
           <For each={siblingLinks()}>
             {(item) => (
               <>
