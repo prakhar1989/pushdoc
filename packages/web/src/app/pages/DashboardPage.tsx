@@ -100,6 +100,7 @@ import { TeamSettingsDialog } from "../components/TeamSettingsDialog.js";
 import { TokensDialog } from "../components/TokensDialog.js";
 import {
   api,
+  formatSourceLabel,
   getVersionConflict,
   type CommentStatusFilter,
 } from "../lib/api.js";
