@@ -35,7 +35,6 @@ import type {
   ArtifactRevisionSummary,
   ArtifactSummary,
   ArtifactVisibility,
-  EditSource,
   FolderSummary,
   PendingTeamInvite,
   TeamSummary,
@@ -101,7 +100,6 @@ import { TeamSettingsDialog } from "../components/TeamSettingsDialog.js";
 import { TokensDialog } from "../components/TokensDialog.js";
 import {
   api,
-  formatSourceLabel,
   getVersionConflict,
   type CommentStatusFilter,
 } from "../lib/api.js";
@@ -617,12 +615,6 @@ export function DashboardPage(props: DashboardPageProps) {
   const isViewingHistory = createMemo(() => previewRevision() !== null);
   const currentVersion = createMemo(
     () => selectedDetail()?.version ?? selectedSummary()?.version ?? 1
-  );
-  const currentEditSource = createMemo<EditSource>(
-    () =>
-      selectedDetail()?.lastEditSource ??
-      selectedSummary()?.lastEditSource ??
-      "web"
   );
   const currentOpenCommentCount = createMemo(
     () =>
@@ -3800,7 +3792,7 @@ export function DashboardPage(props: DashboardPageProps) {
               </div>
               <div class="grid grid-cols-2 gap-1.5">
                 <select
-                  class="art-input h-9 md:h-8 px-2 text-xs font-mono"
+                  class="art-input h-9 md:h-8 pl-2.5 pr-7 text-xs"
                   aria-label="Project folder"
                   value={selectedArtifactRootFolderId()}
                   onChange={(e) => {
@@ -3815,7 +3807,7 @@ export function DashboardPage(props: DashboardPageProps) {
                 </select>
 
                 <select
-                  class="art-input h-9 md:h-8 px-2 text-xs font-mono"
+                  class="art-input h-9 md:h-8 pl-2.5 pr-7 text-xs"
                   aria-label="Subfolder"
                   disabled={!selectedArtifactRootFolderId()}
                   value={selectedArtifactSubfolderId()}
@@ -3863,7 +3855,7 @@ export function DashboardPage(props: DashboardPageProps) {
                   }
                 >
                   <select
-                    class="art-input h-7 px-2 text-xs w-auto"
+                    class="art-input h-7 pl-2.5 pr-7 text-xs w-auto"
                     aria-label="Team artifact visibility"
                     disabled={item().canEdit === false}
                     value={item().visibility}
@@ -4174,7 +4166,7 @@ export function DashboardPage(props: DashboardPageProps) {
                     </label>
                   </Show>
                   <select
-                    class="art-input h-10 px-3 text-sm"
+                    class="art-input h-10 pl-3 pr-8 text-sm"
                     aria-label="Project folder"
                     value={selectedArtifactRootFolderId()}
                     onChange={(e) => {
@@ -4195,7 +4187,7 @@ export function DashboardPage(props: DashboardPageProps) {
                       Subfolder
                     </label>
                     <select
-                      class="art-input h-10 px-3 text-sm"
+                      class="art-input h-10 pl-3 pr-8 text-sm"
                       aria-label="Subfolder"
                       value={selectedArtifactSubfolderId()}
                       onChange={(e) => {
@@ -4814,21 +4806,6 @@ export function DashboardPage(props: DashboardPageProps) {
                                   Source
                                 </SegmentedControlItem>
                               </SegmentedControl>
-
-                              <button
-                                type="button"
-                                class="hidden md:inline-flex items-center gap-1 art-tag art-tag-version hover:border-[var(--border-strong)] cursor-pointer truncate max-w-[14rem]"
-                                title="View revision history"
-                                onClick={() => openDrawer("history")}
-                              >
-                                <span>
-                                  v{currentVersion()} ·{" "}
-                                  {formatSourceLabel(currentEditSource())}
-                                </span>
-                                <span class="hidden xl:inline text-[var(--text-muted)] truncate">
-                                  · {formatRelativeTime(summary().updatedAt)}
-                                </span>
-                              </button>
                             </div>
 
                             <div class="flex items-center gap-1.5 shrink-0">

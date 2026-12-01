@@ -472,7 +472,7 @@ function TeamSettingsBody(props: {
                         }
                       >
                         <select
-                          class="art-input text-xs py-1 px-2"
+                          class="art-input text-xs py-1 pl-2.5 pr-7"
                           value={m.role}
                           disabled={busyMemberId() === m.userId}
                           onChange={(e) =>

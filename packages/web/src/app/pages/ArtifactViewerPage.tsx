@@ -16,7 +16,6 @@ import {
   type ArtifactDetail,
   type ArtifactRevisionDetail,
   type ArtifactRevisionSummary,
-  type EditSource,
   type UserSummary,
   type VersionConflictResponse,
 } from "@artifacts/shared";
@@ -54,7 +53,6 @@ import { RevisionBanner } from "../components/RevisionBanner.js";
 import {
   ApiError,
   api,
-  formatSourceLabel,
   getVersionConflict,
   type AuthProviders,
   type CommentStatusFilter,
@@ -184,9 +182,6 @@ export function ArtifactViewerPage(props: ArtifactViewerPageProps) {
     () => isOwner() && previewRevision() !== null
   );
   const currentVersion = createMemo(() => artifact()?.version ?? 1);
-  const currentEditSource = createMemo<EditSource>(
-    () => artifact()?.lastEditSource ?? "web"
-  );
   const currentOpenCommentCount = createMemo(
     () => artifact()?.openCommentCount ?? commentOpenCount()
   );
@@ -1129,22 +1124,6 @@ export function ArtifactViewerPage(props: ArtifactViewerPageProps) {
                         <CloseIcon class="w-3.5 h-3.5" />
                       </button>
                     </form>
-                  </Show>
-                  <Show when={a().isOwner}>
-                    <button
-                      type="button"
-                      class="hidden lg:inline-flex items-center gap-1 art-tag art-tag-version hover:border-[var(--border-strong)] cursor-pointer shrink-0"
-                      title="View revision history"
-                      onClick={() => openDrawer("history")}
-                    >
-                      <span>
-                        v{currentVersion()} ·{" "}
-                        {formatSourceLabel(currentEditSource())}
-                      </span>
-                      <span class="hidden xl:inline text-[var(--text-muted)]">
-                        · {formatRelativeTime(a().updatedAt)}
-                      </span>
-                    </button>
                   </Show>
                   <Show when={!a().isOwner}>
                     <span class="hidden md:inline-flex items-center gap-1 text-xs text-[var(--text-muted)] shrink-0">
