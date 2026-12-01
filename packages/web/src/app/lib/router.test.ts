@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   buildArtifactUrl,
   buildStandaloneArtifactUrl,
@@ -78,5 +78,94 @@ describe("router helpers", () => {
       })
     ).toBe("/t/devapoju?folder=payments%2Frfcs");
     expect(buildWorkspaceUrl({})).toBe("/");
+  });
+});
+
+describe("router popstate interception and navigation listeners", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.resetModules();
+  });
+
+  it("runs popstate interceptors in LIFO order and stops route listeners when consumed", async () => {
+    const listeners = new Map<string, Set<(e: Event) => void>>();
+    const location = { pathname: "/a/doc1", search: "", hash: "" };
+    const fakeWindow = {
+      location,
+      history: {
+        state: null as unknown,
+        pushState(_s: unknown, _t: string, url?: string | URL | null) {
+          if (typeof url === "string" && url) {
+            const parsed = new URL(url, "https://pushdoc.dev");
+            location.pathname = parsed.pathname;
+            location.search = parsed.search;
+            location.hash = parsed.hash;
+          }
+        },
+        replaceState(_s: unknown, _t: string, url?: string | URL | null) {
+          if (typeof url === "string" && url) {
+            const parsed = new URL(url, "https://pushdoc.dev");
+            location.pathname = parsed.pathname;
+            location.search = parsed.search;
+            location.hash = parsed.hash;
+          }
+        },
+      },
+      scrollTo: vi.fn(),
+      addEventListener(type: string, cb: (e: Event) => void) {
+        if (!listeners.has(type)) listeners.set(type, new Set());
+        listeners.get(type)!.add(cb);
+      },
+      removeEventListener(type: string, cb: (e: Event) => void) {
+        listeners.get(type)?.delete(cb);
+      },
+      dispatchPopState() {
+        for (const cb of listeners.get("popstate") ?? []) {
+          cb({ type: "popstate", state: fakeWindow.history.state } as unknown as Event);
+        }
+      },
+    };
+
+    vi.stubGlobal("window", fakeWindow);
+    vi.resetModules();
+    const router = await import("./router.js");
+
+    const order: string[] = [];
+    const onPop = vi.fn(() => order.push("route"));
+    const onNav = vi.fn((to: string) => order.push(`nav:${to}`));
+
+    const stopPop = router.onPopState(onPop);
+    const stopNav = router.onNavigate(onNav);
+
+    const stopOuter = router.interceptPopState(() => {
+      order.push("outer");
+      return false;
+    });
+    const stopInner = router.interceptPopState(() => {
+      order.push("inner");
+      return true;
+    });
+
+    // Inner interceptor consumes popstate — neither outer nor route listener runs
+    fakeWindow.dispatchPopState();
+    expect(order).toEqual(["inner"]);
+    expect(onPop).not.toHaveBeenCalled();
+
+    // After removing inner, outer returns false so route listener receives popstate
+    stopInner();
+    location.pathname = "/";
+    fakeWindow.dispatchPopState();
+    expect(order).toEqual(["inner", "outer", "route"]);
+    expect(onPop).toHaveBeenCalledWith({ pathname: "/", search: "" });
+
+    // Programmatic navigate notifies onNavigate only when URL changes
+    router.navigate("/");
+    expect(onNav).not.toHaveBeenCalled();
+    router.navigate("/a/doc2");
+    expect(onNav).toHaveBeenCalledWith("/a/doc2");
+
+    stopOuter();
+    stopPop();
+    stopNav();
   });
 });

@@ -20,9 +20,16 @@ const [locationSignal, setLocationSignal] = createSignal<RouteLocation>(
 );
 
 const popStateListeners = new Set<(loc: RouteLocation) => void>();
+const popStateInterceptors: Array<(event: PopStateEvent) => boolean> = [];
+const navigateListeners = new Set<(to: string) => void>();
 
 if (typeof window !== "undefined") {
-  window.addEventListener("popstate", () => {
+  window.addEventListener("popstate", (event) => {
+    for (const interceptor of [...popStateInterceptors].reverse()) {
+      if (interceptor(event)) {
+        return;
+      }
+    }
     const loc = readLocation();
     setLocationSignal(loc);
     for (const listener of popStateListeners) {
@@ -42,13 +49,37 @@ export function onPopState(listener: (loc: RouteLocation) => void): () => void {
   };
 }
 
+/**
+ * Registers a LIFO `popstate` interceptor that runs before route listeners.
+ * Returning `true` consumes the event so the router does not navigate.
+ */
+export function interceptPopState(
+  interceptor: (event: PopStateEvent) => boolean
+): () => void {
+  popStateInterceptors.push(interceptor);
+  return () => {
+    const idx = popStateInterceptors.lastIndexOf(interceptor);
+    if (idx !== -1) {
+      popStateInterceptors.splice(idx, 1);
+    }
+  };
+}
+
+export function onNavigate(listener: (to: string) => void): () => void {
+  navigateListeners.add(listener);
+  return () => {
+    navigateListeners.delete(listener);
+  };
+}
+
 export function navigate(
   to: string,
   options?: { replace?: boolean; scrollToTop?: boolean }
 ) {
   if (typeof window === "undefined") return;
   const current = `${window.location.pathname}${window.location.search}`;
-  if (current !== to) {
+  const changed = current !== to;
+  if (changed) {
     if (options?.replace) {
       window.history.replaceState(null, "", to);
     } else {
@@ -56,6 +87,11 @@ export function navigate(
     }
   }
   setLocationSignal(readLocation());
+  if (changed) {
+    for (const listener of navigateListeners) {
+      listener(to);
+    }
+  }
   if (options?.scrollToTop !== false) {
     window.scrollTo({ top: 0 });
   }

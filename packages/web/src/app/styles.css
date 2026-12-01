@@ -811,6 +811,7 @@
   background: color-mix(in srgb, var(--bg) 97%, transparent);
   backdrop-filter: blur(6px);
   -webkit-backdrop-filter: blur(6px);
+  overscroll-behavior: none;
   animation: art-lightbox-in 0.18s ease-out;
   outline: none;
 }
@@ -835,6 +836,7 @@
   overflow: hidden;
   cursor: grab;
   touch-action: none;
+  overscroll-behavior: none;
   user-select: none;
   -webkit-user-select: none;
 }

@@ -12,6 +12,8 @@
  * - Keys: Esc close · +/- zoom · 0 fit · 1 actual size · arrows pan
  */
 
+import { interceptPopState, onNavigate } from "./router.js";
+
 const MIN_SCALE = 0.1;
 const MAX_SCALE = 8;
 const FIT_PADDING = 48;
@@ -19,6 +21,7 @@ const MAX_FIT_SCALE = 2.5;
 const BUTTON_ZOOM_STEP = 1.4;
 /** Space kept clear under the fitted diagram for the floating toolbar. */
 const TOOLBAR_RESERVE = 64;
+const LIGHTBOX_HISTORY_KEY = "__pushdocDiagramLightbox";
 
 const ICONS = {
   expand:
@@ -33,7 +36,96 @@ const ICONS = {
     '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>',
 };
 
-let activeClose: (() => void) | null = null;
+interface CloseLightboxOptions {
+  fromPopState?: boolean;
+  skipHistoryBack?: boolean;
+}
+
+interface ActiveLightbox {
+  openedUrl: string;
+  hasHistoryEntry: boolean;
+  close: (options?: CloseLightboxOptions) => void;
+}
+
+interface PendingHistoryBack {
+  expectedUrl: string;
+  timerId: number | null;
+}
+
+let lightboxHistorySeq = 0;
+let activeLightbox: ActiveLightbox | null = null;
+const pendingHistoryBacks: PendingHistoryBack[] = [];
+let stopPopStateIntercept: (() => void) | null = null;
+let stopNavigateListener: (() => void) | null = null;
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function readCurrentUrlKey(): string {
+  return `${window.location.pathname}${window.location.search}${window.location.hash}`;
+}
+
+function syncRouterHooks(): void {
+  const needsHooks = activeLightbox !== null || pendingHistoryBacks.length > 0;
+  if (needsHooks && !stopPopStateIntercept) {
+    stopPopStateIntercept = interceptPopState(() => {
+      if (pendingHistoryBacks.length > 0) {
+        const pending = pendingHistoryBacks.shift()!;
+        if (pending.timerId !== null) {
+          window.clearTimeout(pending.timerId);
+        }
+        syncRouterHooks();
+        return readCurrentUrlKey() === pending.expectedUrl;
+      }
+      if (activeLightbox) {
+        const current = activeLightbox;
+        const sameUrl = readCurrentUrlKey() === current.openedUrl;
+        current.close({ fromPopState: true });
+        return sameUrl;
+      }
+      return false;
+    });
+    stopNavigateListener = onNavigate(() => {
+      while (pendingHistoryBacks.length > 0) {
+        const pending = pendingHistoryBacks.shift()!;
+        if (pending.timerId !== null) {
+          window.clearTimeout(pending.timerId);
+        }
+      }
+      if (activeLightbox) {
+        activeLightbox.close({ skipHistoryBack: true });
+      }
+      syncRouterHooks();
+    });
+  } else if (!needsHooks && stopPopStateIntercept) {
+    stopPopStateIntercept();
+    stopPopStateIntercept = null;
+    stopNavigateListener?.();
+    stopNavigateListener = null;
+  }
+}
+
+function scheduleHistoryBack(expectedUrl: string): void {
+  const entry: PendingHistoryBack = {
+    expectedUrl,
+    timerId: null,
+  };
+  entry.timerId = window.setTimeout(() => {
+    const idx = pendingHistoryBacks.indexOf(entry);
+    if (idx !== -1) {
+      pendingHistoryBacks.splice(idx, 1);
+      syncRouterHooks();
+    }
+  }, 1000);
+  pendingHistoryBacks.push(entry);
+  syncRouterHooks();
+  window.history.back();
+}
+
+export function closeDiagramLightbox(): void {
+  activeLightbox?.close();
+}
 
 function clamp(v: number, lo: number, hi: number): number {
   return Math.min(hi, Math.max(lo, v));
@@ -92,7 +184,26 @@ export function openDiagramLightbox(
   source: SVGSVGElement,
   renderInto?: DiagramRenderer
 ): () => void {
-  activeClose?.();
+  const reuseHistoryEntry = activeLightbox?.hasHistoryEntry ?? false;
+  activeLightbox?.close({ skipHistoryBack: reuseHistoryEntry });
+
+  const openedUrl = readCurrentUrlKey();
+  const historyToken = ++lightboxHistorySeq;
+  let hasHistoryEntry = false;
+  if (typeof window !== "undefined" && window.history) {
+    try {
+      const prevState = isRecord(window.history.state) ? window.history.state : {};
+      const nextState = { ...prevState, [LIGHTBOX_HISTORY_KEY]: historyToken };
+      if (reuseHistoryEntry) {
+        window.history.replaceState(nextState, "");
+      } else {
+        window.history.pushState(nextState, "");
+      }
+      hasHistoryEntry = true;
+    } catch {
+      // Ignore history errors in restricted / sandboxed frames.
+    }
+  }
 
   const previouslyFocused = document.activeElement as HTMLElement | null;
   const prevOverflow = document.body.style.overflow;
@@ -128,7 +239,7 @@ export function openDiagramLightbox(
 
   const hint = document.createElement("div");
   hint.className = "art-lightbox-hint";
-  hint.textContent = window.matchMedia("(hover: none)").matches
+  hint.textContent = window.matchMedia?.("(hover: none)")?.matches
     ? "Pinch to zoom · drag to pan"
     : "Scroll to zoom · drag to pan · double-click to toggle";
 
@@ -379,7 +490,7 @@ export function openDiagramLightbox(
   window.addEventListener("resize", onResize);
 
   let closed = false;
-  function close() {
+  function close(options?: CloseLightboxOptions) {
     if (closed) return;
     closed = true;
     document.removeEventListener("keydown", onKeyDown, true);
@@ -394,16 +505,38 @@ export function openDiagramLightbox(
     const remove = () => overlay.remove();
     overlay.addEventListener("animationend", remove, { once: true });
     window.setTimeout(remove, 220);
-    if (activeClose === close) activeClose = null;
+    if (activeLightbox === activeEntry) {
+      activeLightbox = null;
+    }
+    const shouldPopHistory =
+      !options?.fromPopState &&
+      !options?.skipHistoryBack &&
+      hasHistoryEntry &&
+      typeof window !== "undefined" &&
+      Boolean(window.history) &&
+      isRecord(window.history.state) &&
+      window.history.state[LIGHTBOX_HISTORY_KEY] === historyToken;
+    if (shouldPopHistory) {
+      scheduleHistoryBack(openedUrl);
+    } else {
+      syncRouterHooks();
+    }
     previouslyFocused?.focus?.({ preventScroll: true });
   }
-  activeClose = close;
+
+  const activeEntry: ActiveLightbox = {
+    openedUrl,
+    hasHistoryEntry,
+    close,
+  };
+  activeLightbox = activeEntry;
+  syncRouterHooks();
 
   fit();
   closeBtn.focus({ preventScroll: true });
   window.setTimeout(() => hint.classList.add("is-hidden"), 2600);
 
-  return close;
+  return () => close();
 }
 
 /**
