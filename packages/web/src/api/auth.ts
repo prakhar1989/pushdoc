@@ -50,7 +50,8 @@ function buildAuth(env: Env, origin: string) {
       env.BETTER_AUTH_SECRET || "artifacts-local-dev-auth-secret-please-change",
     trustedOrigins: [...trustedOrigins],
     emailAndPassword: {
-      enabled: providers.email,
+      enabled: true,
+      disableSignUp: !providers.email,
     },
     socialProviders: {
       ...(providers.github

@@ -130,6 +130,13 @@ function renderOAuthPage(title: string, bodyHtml: string): string {
     .btn-primary:hover { background: #2563eb; }
     .btn:hover { background: #242b3d; }
     .stack { display: flex; flex-direction: column; gap: 10px; }
+    .divider {
+      display: flex; align-items: center; gap: 10px;
+      font-size: 12px; color: #6b7280; margin: 4px 0;
+    }
+    .divider::before, .divider::after {
+      content: ""; flex: 1; height: 1px; background: #262c3a;
+    }
     input {
       width: 100%; box-sizing: border-box; height: 40px; border-radius: 10px;
       border: 1px solid #2d3548; background: #0f131b; color: #f3f4f6;
@@ -364,13 +371,17 @@ oauthRoutes.get("/oauth/authorize", async (c) => {
         `<button type="button" class="btn btn-primary" onclick="socialSignIn('google')">Sign in with Google</button>`
       );
     }
-    const emailForm = providers.email
-      ? `<form class="stack" onsubmit="emailSignIn(event)">
-          <input id="email" type="email" placeholder="Email" required />
-          <input id="password" type="password" placeholder="Password" required />
-          <button type="submit" class="btn btn-primary">Sign in</button>
-        </form>`
+    const hasSocial = socialButtons.length > 0;
+    const emailDivider = hasSocial
+      ? `<div class="divider">or sign in with email</div>`
       : "";
+    const emailBtnClass = hasSocial ? "btn" : "btn btn-primary";
+    const emailForm = `${emailDivider}
+        <form class="stack" onsubmit="emailSignIn(event)">
+          <input id="email" type="email" placeholder="Email" autocomplete="email" required />
+          <input id="password" type="password" placeholder="Password" autocomplete="current-password" required />
+          <button type="submit" class="${emailBtnClass}">Sign in with email</button>
+        </form>`;
 
     return c.html(
       renderOAuthPage(

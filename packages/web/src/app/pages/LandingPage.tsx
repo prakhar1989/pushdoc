@@ -23,6 +23,7 @@ export function LandingPage(props: LandingPageProps) {
   const [isSignUp, setIsSignUp] = createSignal(false);
   const [authError, setAuthError] = createSignal<string | null>(null);
   const [copied, setCopied] = createSignal(false);
+  const [showEmailSignIn, setShowEmailSignIn] = createSignal(false);
   const [tab, setTab] = createSignal<InstallTab>("agent");
 
   const origin =
@@ -183,15 +184,30 @@ export function LandingPage(props: LandingPageProps) {
                     Continue with Google
                   </button>
                 </Show>
+                <Show when={!props.providers.email}>
+                  <button
+                    type="button"
+                    class="text-xs text-[var(--text-muted)] hover:text-[var(--text)] bg-transparent border-0 px-1 py-1 cursor-pointer transition-colors"
+                    onClick={() => {
+                      setIsSignUp(false);
+                      setAuthError(null);
+                      setShowEmailSignIn((v) => !v);
+                    }}
+                  >
+                    {showEmailSignIn() ? "Hide email sign-in" : "Sign in with email"}
+                  </button>
+                </Show>
               </div>
 
-              <Show when={props.providers.email}>
+              <Show when={props.providers.email || showEmailSignIn()}>
                 <form
                   class="space-y-2.5 p-4 rounded-xl border border-[var(--border)] bg-[var(--surface)]"
                   onSubmit={(e) => void handleEmailAuth(e)}
                 >
-                  <div class="text-xs font-medium text-[var(--text-secondary)]">Local Dev Sign In</div>
-                  <Show when={isSignUp()}>
+                  <div class="text-xs font-medium text-[var(--text-secondary)]">
+                    {props.providers.email ? "Local Dev Sign In" : "Email Sign In"}
+                  </div>
+                  <Show when={props.providers.email && isSignUp()}>
                     <input
                       type="text"
                       class="art-input"
@@ -204,6 +220,7 @@ export function LandingPage(props: LandingPageProps) {
                     type="email"
                     class="art-input"
                     placeholder="you@example.com"
+                    autocomplete="email"
                     required
                     value={email()}
                     onInput={(e) => setEmail(e.currentTarget.value)}
@@ -212,21 +229,24 @@ export function LandingPage(props: LandingPageProps) {
                     type="password"
                     class="art-input"
                     placeholder="Password (min 8 chars)"
+                    autocomplete="current-password"
                     required
                     minlength={8}
                     value={password()}
                     onInput={(e) => setPassword(e.currentTarget.value)}
                   />
                   <button type="submit" class="art-btn art-btn-primary w-full" disabled={authLoading()}>
-                    {authLoading() ? "Please wait..." : isSignUp() ? "Create local account" : "Sign in"}
+                    {authLoading() ? "Please wait..." : props.providers.email && isSignUp() ? "Create local account" : "Sign in"}
                   </button>
-                  <button
-                    type="button"
-                    class="text-xs text-[var(--accent)] hover:underline bg-transparent border-0 p-0 cursor-pointer"
-                    onClick={() => setIsSignUp((v) => !v)}
-                  >
-                    {isSignUp() ? "Already have a local account? Sign in" : "Need a local account? Sign up"}
-                  </button>
+                  <Show when={props.providers.email}>
+                    <button
+                      type="button"
+                      class="text-xs text-[var(--accent)] hover:underline bg-transparent border-0 p-0 cursor-pointer"
+                      onClick={() => setIsSignUp((v) => !v)}
+                    >
+                      {isSignUp() ? "Already have a local account? Sign in" : "Need a local account? Sign up"}
+                    </button>
+                  </Show>
                 </form>
               </Show>
 
