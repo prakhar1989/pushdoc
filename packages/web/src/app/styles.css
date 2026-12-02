@@ -37,7 +37,7 @@
   --font-mono: "JetBrains Mono Variable", "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
 
   /* Pele Mermaid diagram theme tokens (light) */
-  --pele-bg: transparent;
+  --pele-bg: var(--surface);
   --pele-fg: #181715;
   --pele-muted: #6c685e;
   --pele-line: #4d4a42;
@@ -75,7 +75,7 @@
   --shadow-md: 0 12px 36px rgba(0, 0, 0, 0.45), 0 1px 3px rgba(0, 0, 0, 0.3);
 
   /* Pele Mermaid diagram theme tokens (dark) */
-  --pele-bg: transparent;
+  --pele-bg: var(--surface);
   --pele-fg: #ecebe4;
   --pele-muted: #9b988e;
   --pele-line: #a8a59b;
@@ -867,6 +867,7 @@
 }
 
 .art-lightbox-stage {
+  --pele-bg: var(--bg);
   position: absolute;
   top: 0;
   left: 0;
