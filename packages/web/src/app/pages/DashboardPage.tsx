@@ -337,6 +337,7 @@ export function DashboardPage(props: DashboardPageProps) {
     return !t || t.role === "admin" || t.role === "editor";
   });
   const [workspaceMenuOpen, setWorkspaceMenuOpen] = createSignal(false);
+  const [mobileWorkspaceMenuOpen, setMobileWorkspaceMenuOpen] = createSignal(false);
   const [createTeamOpen, setCreateTeamOpen] = createSignal(false);
   const [teamSettingsOpen, setTeamSettingsOpen] = createSignal(false);
   const [moveToTeamArtifact, setMoveToTeamArtifact] =
@@ -745,6 +746,7 @@ export function DashboardPage(props: DashboardPageProps) {
 
   function switchWorkspace(nextTeamSlug: string | null) {
     setWorkspaceMenuOpen(false);
+    setMobileWorkspaceMenuOpen(false);
     nextUrlNavMode = "push";
     setActiveTeamSlug(nextTeamSlug);
     setSearch("");
@@ -2195,6 +2197,178 @@ export function DashboardPage(props: DashboardPageProps) {
   // Shared pane builders (reused identically by desktop Sashay & mobile drill-down)
   // ---------------------------------------------------------------------------
 
+  function renderWorkspaceMenuContent(closeMenu: () => void) {
+    return (
+      <>
+        <div class="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+          Workspaces
+        </div>
+
+        <button
+          type="button"
+          class={[
+            "w-full px-2 py-1.5 rounded-md flex items-center justify-between gap-2 text-xs border-0 cursor-pointer text-left",
+            !activeTeam()
+              ? "bg-[var(--accent-soft)] text-[var(--text)] font-medium"
+              : "bg-transparent text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)]",
+          ]}
+          onClick={() => switchWorkspace(null)}
+        >
+          <span class="flex items-center gap-2 truncate">
+            <span class="w-4 h-4 rounded bg-[var(--accent)] text-white text-[9px] font-semibold flex items-center justify-center shrink-0">
+              {(props.user.name || props.user.email)[0]?.toUpperCase() || "P"}
+            </span>
+            <span class="truncate">Personal</span>
+          </span>
+          <Show when={!activeTeam()}>
+            <CheckIcon class="w-3.5 h-3.5 text-[var(--accent)] shrink-0" />
+          </Show>
+        </button>
+
+        <For each={teams()}>
+          {(team) => {
+            const isCurrent = () => activeTeam()?.id === team.id;
+            return (
+              <button
+                type="button"
+                class={[
+                  "w-full px-2 py-1.5 rounded-md flex items-center justify-between gap-2 text-xs border-0 cursor-pointer text-left mt-0.5",
+                  isCurrent()
+                    ? "bg-[var(--accent-soft)] text-[var(--text)] font-medium"
+                    : "bg-transparent text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)]",
+                ]}
+                onClick={() => switchWorkspace(team.slug)}
+              >
+                <span class="flex items-center gap-2 min-w-0">
+                  <span
+                    class="w-4 h-4 rounded text-white flex items-center justify-center shrink-0"
+                    style={{ background: team.color || "var(--accent)" }}
+                  >
+                    <UsersIcon class="w-2.5 h-2.5" />
+                  </span>
+                  <span class="truncate">{team.name}</span>
+                </span>
+                <span class="flex items-center gap-1 shrink-0">
+                  <span class="text-[10px] font-mono text-[var(--text-muted)] capitalize">
+                    {team.role}
+                  </span>
+                  <Show when={isCurrent()}>
+                    <CheckIcon class="w-3.5 h-3.5 text-[var(--accent)]" />
+                  </Show>
+                </span>
+              </button>
+            );
+          }}
+        </For>
+
+        <Show when={pendingInvites().length > 0}>
+          <div class="my-1.5 border-t border-[var(--border)]" />
+          <div class="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+            Pending invites
+          </div>
+          <div class="space-y-1 px-1">
+            <For each={pendingInvites()}>
+              {(inv) => (
+                <div class="flex items-center justify-between gap-2 rounded-md border border-[var(--accent)]/25 bg-[var(--accent-soft)]/50 px-2 py-1.5 text-xs">
+                  <div class="min-w-0">
+                    <div class="font-medium text-[var(--text)] truncate">
+                      {inv.teamName}
+                    </div>
+                    <div class="text-[10px] text-[var(--text-muted)] truncate">
+                      <span class="capitalize">{inv.role}</span> · {inv.email}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    class="art-btn art-btn-sm art-btn-primary shrink-0 text-[11px] py-0.5 px-2"
+                    disabled={acceptingInviteId() === inv.id}
+                    onClick={() => void handleAcceptPendingInvite(inv)}
+                  >
+                    {acceptingInviteId() === inv.id ? "Joining…" : "Join"}
+                  </button>
+                </div>
+              )}
+            </For>
+          </div>
+        </Show>
+
+        <div class="my-1.5 border-t border-[var(--border)]" />
+
+        <Show when={activeTeam()}>
+          <button
+            type="button"
+            class="w-full px-2 py-1.5 rounded-md flex items-center gap-2 text-xs text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text)] bg-transparent border-0 cursor-pointer text-left"
+            onClick={() => {
+              closeMenu();
+              setTeamSettingsOpen(true);
+            }}
+          >
+            <SettingsIcon class="w-3.5 h-3.5" />
+            <span>Team settings &amp; invites</span>
+          </button>
+        </Show>
+
+        <button
+          type="button"
+          class="w-full px-2 py-1.5 rounded-md flex items-center gap-2 text-xs text-[var(--accent)] hover:bg-[var(--bg-subtle)] bg-transparent border-0 cursor-pointer text-left font-medium"
+          onClick={() => {
+            closeMenu();
+            setCreateTeamOpen(true);
+          }}
+        >
+          <PlusIcon class="w-3.5 h-3.5" />
+          <span>Create team workspace</span>
+        </button>
+
+        <button
+          type="button"
+          class="w-full px-2 py-1.5 rounded-md flex items-center gap-2 text-xs text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text)] bg-transparent border-0 cursor-pointer text-left"
+          onClick={() => setShowPasteInvite((v) => !v)}
+        >
+          <UsersIcon class="w-3.5 h-3.5" />
+          <span>Join with invite link</span>
+        </button>
+
+        <Show when={showPasteInvite()}>
+          <form
+            onSubmit={(e) => handleOpenInviteLink(e)}
+            class="px-1.5 pt-1.5 pb-1 space-y-1.5"
+          >
+            <div class="flex items-center gap-1">
+              <input
+                type="text"
+                class="art-input flex-1 text-[11px] py-1 px-2"
+                placeholder="Paste invite link or code"
+                value={inviteLinkInput()}
+                onInput={(e) => setInviteLinkInput(e.currentTarget.value)}
+              />
+              <button
+                type="submit"
+                class="art-btn art-btn-sm art-btn-primary text-[11px] py-1 px-2 shrink-0"
+              >
+                Open
+              </button>
+            </div>
+            <Show when={pendingInvites().length === 0}>
+              <p class="text-[10px] text-[var(--text-muted)] leading-snug">
+                Signed in as{" "}
+                <span class="font-mono text-[var(--text-secondary)]">
+                  {props.user.email}
+                </span>
+                <Show when={checkedEmails().length > 1}>
+                  {" "}
+                  (+{checkedEmails().length - 1} verified GitHub email
+                  {checkedEmails().length - 1 === 1 ? "" : "s"} checked)
+                </Show>
+                . No pending team invite matches these emails.
+              </p>
+            </Show>
+          </form>
+        </Show>
+      </>
+    );
+  }
+
   function renderFoldersTree() {
     return (
       <div class="flex-1 overflow-y-auto art-thin-scroll p-2.5 space-y-3.5">
@@ -2253,173 +2427,7 @@ export function DashboardPage(props: DashboardPageProps) {
               align="start"
               sideOffset={6}
             >
-              <div class="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                Workspaces
-              </div>
-
-              <button
-                type="button"
-                class={[
-                  "w-full px-2 py-1.5 rounded-md flex items-center justify-between gap-2 text-xs border-0 cursor-pointer text-left",
-                  !activeTeam()
-                    ? "bg-[var(--accent-soft)] text-[var(--text)] font-medium"
-                    : "bg-transparent text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)]",
-                ]}
-                onClick={() => switchWorkspace(null)}
-              >
-                <span class="flex items-center gap-2 truncate">
-                  <span class="w-4 h-4 rounded bg-[var(--accent)] text-white text-[9px] font-semibold flex items-center justify-center shrink-0">
-                    {(props.user.name || props.user.email)[0]?.toUpperCase() ||
-                      "P"}
-                  </span>
-                  <span class="truncate">Personal</span>
-                </span>
-                <Show when={!activeTeam()}>
-                  <CheckIcon class="w-3.5 h-3.5 text-[var(--accent)] shrink-0" />
-                </Show>
-              </button>
-
-              <For each={teams()}>
-                {(team) => {
-                  const isCurrent = () => activeTeam()?.id === team.id;
-                  return (
-                    <button
-                      type="button"
-                      class={[
-                        "w-full px-2 py-1.5 rounded-md flex items-center justify-between gap-2 text-xs border-0 cursor-pointer text-left mt-0.5",
-                        isCurrent()
-                          ? "bg-[var(--accent-soft)] text-[var(--text)] font-medium"
-                          : "bg-transparent text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)]",
-                      ]}
-                      onClick={() => switchWorkspace(team.slug)}
-                    >
-                      <span class="flex items-center gap-2 min-w-0">
-                        <span
-                          class="w-4 h-4 rounded text-white flex items-center justify-center shrink-0"
-                          style={{ background: team.color || "var(--accent)" }}
-                        >
-                          <UsersIcon class="w-2.5 h-2.5" />
-                        </span>
-                        <span class="truncate">{team.name}</span>
-                      </span>
-                      <span class="flex items-center gap-1 shrink-0">
-                        <span class="text-[10px] font-mono text-[var(--text-muted)] capitalize">
-                          {team.role}
-                        </span>
-                        <Show when={isCurrent()}>
-                          <CheckIcon class="w-3.5 h-3.5 text-[var(--accent)]" />
-                        </Show>
-                      </span>
-                    </button>
-                  );
-                }}
-              </For>
-
-              <Show when={pendingInvites().length > 0}>
-                <div class="my-1.5 border-t border-[var(--border)]" />
-                <div class="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                  Pending invites
-                </div>
-                <div class="space-y-1 px-1">
-                  <For each={pendingInvites()}>
-                    {(inv) => (
-                      <div class="flex items-center justify-between gap-2 rounded-md border border-[var(--accent)]/25 bg-[var(--accent-soft)]/50 px-2 py-1.5 text-xs">
-                        <div class="min-w-0">
-                          <div class="font-medium text-[var(--text)] truncate">
-                            {inv.teamName}
-                          </div>
-                          <div class="text-[10px] text-[var(--text-muted)] truncate">
-                            <span class="capitalize">{inv.role}</span> ·{" "}
-                            {inv.email}
-                          </div>
-                        </div>
-                        <button
-                          type="button"
-                          class="art-btn art-btn-sm art-btn-primary shrink-0 text-[11px] py-0.5 px-2"
-                          disabled={acceptingInviteId() === inv.id}
-                          onClick={() => void handleAcceptPendingInvite(inv)}
-                        >
-                          {acceptingInviteId() === inv.id ? "Joining…" : "Join"}
-                        </button>
-                      </div>
-                    )}
-                  </For>
-                </div>
-              </Show>
-
-              <div class="my-1.5 border-t border-[var(--border)]" />
-
-              <Show when={activeTeam()}>
-                <button
-                  type="button"
-                  class="w-full px-2 py-1.5 rounded-md flex items-center gap-2 text-xs text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text)] bg-transparent border-0 cursor-pointer text-left"
-                  onClick={() => {
-                    setWorkspaceMenuOpen(false);
-                    setTeamSettingsOpen(true);
-                  }}
-                >
-                  <SettingsIcon class="w-3.5 h-3.5" />
-                  <span>Team settings &amp; invites</span>
-                </button>
-              </Show>
-
-              <button
-                type="button"
-                class="w-full px-2 py-1.5 rounded-md flex items-center gap-2 text-xs text-[var(--accent)] hover:bg-[var(--bg-subtle)] bg-transparent border-0 cursor-pointer text-left font-medium"
-                onClick={() => {
-                  setWorkspaceMenuOpen(false);
-                  setCreateTeamOpen(true);
-                }}
-              >
-                <PlusIcon class="w-3.5 h-3.5" />
-                <span>Create team workspace</span>
-              </button>
-
-              <button
-                type="button"
-                class="w-full px-2 py-1.5 rounded-md flex items-center gap-2 text-xs text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text)] bg-transparent border-0 cursor-pointer text-left"
-                onClick={() => setShowPasteInvite((v) => !v)}
-              >
-                <UsersIcon class="w-3.5 h-3.5" />
-                <span>Join with invite link</span>
-              </button>
-
-              <Show when={showPasteInvite()}>
-                <form
-                  onSubmit={(e) => handleOpenInviteLink(e)}
-                  class="px-1.5 pt-1.5 pb-1 space-y-1.5"
-                >
-                  <div class="flex items-center gap-1">
-                    <input
-                      type="text"
-                      class="art-input flex-1 text-[11px] py-1 px-2"
-                      placeholder="Paste invite link or code"
-                      value={inviteLinkInput()}
-                      onInput={(e) => setInviteLinkInput(e.currentTarget.value)}
-                    />
-                    <button
-                      type="submit"
-                      class="art-btn art-btn-sm art-btn-primary text-[11px] py-1 px-2 shrink-0"
-                    >
-                      Open
-                    </button>
-                  </div>
-                  <Show when={pendingInvites().length === 0}>
-                    <p class="text-[10px] text-[var(--text-muted)] leading-snug">
-                      Signed in as{" "}
-                      <span class="font-mono text-[var(--text-secondary)]">
-                        {props.user.email}
-                      </span>
-                      <Show when={checkedEmails().length > 1}>
-                        {" "}
-                        (+{checkedEmails().length - 1} verified GitHub email
-                        {checkedEmails().length - 1 === 1 ? "" : "s"} checked)
-                      </Show>
-                      . No pending team invite matches these emails.
-                    </p>
-                  </Show>
-                </form>
-              </Show>
+              {renderWorkspaceMenuContent(() => setWorkspaceMenuOpen(false))}
             </PopoverContent>
           </Popover>
 
@@ -4265,25 +4273,82 @@ export function DashboardPage(props: DashboardPageProps) {
     <div class="h-dvh w-screen overflow-hidden flex flex-col bg-[var(--bg)]">
       {/* Slim Workspace Header */}
       <header class="art-sash-header shrink-0 h-12 px-3 sm:px-4 flex items-center justify-between gap-2 z-30 relative">
-        <div class="flex items-center gap-2 min-w-0">
+        <div class="flex items-center gap-1.5 sm:gap-2 min-w-0">
           <a
             href="/"
             class="flex items-center gap-2 text-inherit font-semibold tracking-tight bg-transparent border-0 p-0 cursor-pointer hover:opacity-90 shrink-0"
             title="Home (H)"
+            aria-label="Pushdoc Home"
             onClick={(e) => {
               e.preventDefault();
               resetToHome();
             }}
           >
             <LogoIcon class="w-5 h-5 shrink-0" />
-            <span class="text-[15px] font-semibold tracking-[-0.02em]">
-              pushdoc
-            </span>
+            <Show when={!isMobile()}>
+              <span class="text-[15px] font-semibold tracking-[-0.02em]">
+                pushdoc
+              </span>
+            </Show>
           </a>
+
+          <Show when={isMobile()}>
+            <span class="opacity-30 text-xs select-none">/</span>
+            <Popover
+              open={mobileWorkspaceMenuOpen()}
+              onOpenChange={setMobileWorkspaceMenuOpen}
+            >
+              <PopoverTrigger
+                class="flex items-center gap-1.5 min-w-0 px-1.5 py-1 -ml-0.5 rounded-lg hover:bg-[var(--bg-subtle)] cursor-pointer transition-colors bg-transparent border-0 text-left"
+                aria-label="Switch workspace"
+              >
+                <span
+                  class="w-4 h-4 rounded flex items-center justify-center text-white text-[9px] font-semibold shrink-0"
+                  style={{
+                    background: activeTeam()?.color || "var(--accent)",
+                  }}
+                >
+                  <Show
+                    when={activeTeam()}
+                    fallback={
+                      (props.user.name || props.user.email)[0]?.toUpperCase() ||
+                      "P"
+                    }
+                  >
+                    <UsersIcon class="w-2.5 h-2.5" />
+                  </Show>
+                </span>
+                <span class="text-[14px] font-semibold tracking-[-0.015em] text-[var(--text)] truncate max-w-[130px]">
+                  {activeTeam()?.name ?? "Personal"}
+                </span>
+                <Show when={pendingInvites().length > 0}>
+                  <span
+                    class="px-1.5 py-0.5 rounded-full bg-[var(--accent)] text-white text-[10px] font-semibold leading-none shrink-0"
+                    title={`${pendingInvites().length} pending team invite${pendingInvites().length === 1 ? "" : "s"}`}
+                  >
+                    {pendingInvites().length}
+                  </span>
+                </Show>
+                <ChevronDownIcon class="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
+              </PopoverTrigger>
+
+              <PopoverContent
+                class="art-popover-content w-64 p-1.5"
+                side="bottom"
+                align="start"
+                sideOffset={6}
+              >
+                {renderWorkspaceMenuContent(() =>
+                  setMobileWorkspaceMenuOpen(false)
+                )}
+              </PopoverContent>
+            </Popover>
+          </Show>
 
           <Show
             when={
-              selection().kind !== "all" || isTwoPane() || isFullWidth()
+              !isMobile() &&
+              (selection().kind !== "all" || isTwoPane() || isFullWidth())
             }
           >
             <span class="opacity-30 hidden md:inline">/</span>
