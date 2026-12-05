@@ -50,7 +50,7 @@ Usage:
   pushdoc auth login [--url <url>] [--token <token>] [--no-switch]
                                                     Add/update a logged-in account (alias: pushdoc login)
     --no-wait                                       Print verification URL + code and exit (for agents)
-    --wait [--timeout <sec>]                        Finish a --no-wait login (exit 2 = still pending)
+    --wait [--timeout <sec>]                        Poll pending login until approved (run in background for agents; exit 2 on --timeout)
     --no-browser                                    Don't try to open a browser
     --no-switch                                     Save account without changing the active account
   pushdoc auth switch [<user> | -u <user>] [--url <url>] [--json]
@@ -228,6 +228,11 @@ export async function runCli(
           error: err.message,
           status: err.status,
           ...(err.code ? { code: err.code } : {}),
+          ...(err.status === 401
+            ? {
+                hint: "Token expired or revoked. Run `pushdoc login --no-wait`, start `pushdoc login --wait` in the background, then share the URL with the user.",
+              }
+            : {}),
         };
         console.error(JSON.stringify(payload, null, 2));
       } else {
@@ -242,6 +247,10 @@ export async function runCli(
     } else if (isVersionConflictError(err)) {
       console.error(
         `Error: ${formatVersionConflictMessage(err, artifactIdHint)}`
+      );
+    } else if (err instanceof ApiError && err.status === 401) {
+      console.error(
+        `Error: ${err.message} (HTTP 401 — token expired or revoked).\nRe-authorize with \`pushdoc login\` (agents: run \`pushdoc login --no-wait\`, start \`pushdoc login --wait\` in the background, then share the URL with the user).`
       );
     } else {
       const message = err instanceof Error ? err.message : String(err);

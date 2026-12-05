@@ -14,8 +14,9 @@ export interface AgentOnboardingCardProps {
 export function buildAgentDevicePrompt(origin: string): string {
   return `Onboard me to Pushdoc so you can publish HTML prototypes and Markdown docs for me. Read ${origin}/llms.txt and follow the "Agent onboarding" steps:
 1. Run: curl -fsSL ${origin}/install.sh | sh
-2. Run: ~/.local/bin/pushdoc login --no-wait — then show me the verification URL and code so I can approve it in my browser.
-3. Run: ~/.local/bin/pushdoc login --wait --timeout 90 (re-run if it exits with code 2), then verify with ~/.local/bin/pushdoc whoami.`;
+2. Run: ~/.local/bin/pushdoc login --no-wait
+3. Start ~/.local/bin/pushdoc login --wait in the background, then show me the verification URL and code so I can approve it in my browser and you'll resume automatically.
+4. Once signed in, verify with ~/.local/bin/pushdoc whoami.`;
 }
 
 export function buildAgentInstantPrompt(origin: string, token: string): string {

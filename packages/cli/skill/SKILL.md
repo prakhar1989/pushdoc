@@ -127,11 +127,11 @@ If `pushdoc` is not installed yet:
 curl -fsSL {{ORIGIN}}/install.sh | sh
 ```
 
-If `pushdoc push` reports `Not logged in`, sign in without blocking your shell:
+If `pushdoc` reports `Not logged in` or `401 Authentication required`, sign in and auto-resume without making the user reply "done":
 1. Run `pushdoc login --no-wait` — it prints a verification URL + code and exits immediately.
-2. Show the URL and code to the user verbatim and ask them to approve it in their browser.
-3. Run `pushdoc login --wait --timeout 90`. Exit code `2` means still pending — re-run it. If it reports expired, restart at step 1.
-4. Confirm with `pushdoc whoami`.
+2. **Before** replying to the user, start `pushdoc login --wait` in the **background** (async shell / `run_in_background`, without `--timeout`, so it polls for the full ~10 min window).
+3. Now show the verification URL and code to the user verbatim and end your turn (let them know you're polling in the background and will continue automatically once they click **Approve** — no reply needed).
+4. When the background `pushdoc login --wait` exits `0`, confirm with `pushdoc whoami` or retry the command. (Fallback if your environment cannot run background commands: run `pushdoc login --wait --timeout 90` after sharing the URL; exit code `2` means still pending — re-run it; if expired, restart at step 1.)
 
 No browser available (cloud/sandboxed agent or CI)? Ask the user for a personal API token from **CLI & Tokens** (or a team-scoped `art_team_...` bot token from **Team Settings → CI / Bots**) at {{ORIGIN}}, then run `pushdoc login --token <token>` or set `PUSHDOC_TOKEN`. Never echo the token.
 

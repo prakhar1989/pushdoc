@@ -37,9 +37,10 @@ describe("onboarding doc", () => {
     expect(doc).toContain("curl -fsSL https://pushdoc.dev/install.sh | sh");
   });
 
-  it("documents the non-blocking login flow", () => {
+  it("documents the non-blocking background-polling login flow", () => {
     expect(doc).toContain("pushdoc login --no-wait");
     expect(doc).toContain("pushdoc login --wait");
+    expect(doc).toContain("background");
     expect(doc).toContain("PUSHDOC_TOKEN");
     expect(doc).not.toMatch(/\bartifacts login\b/);
   });

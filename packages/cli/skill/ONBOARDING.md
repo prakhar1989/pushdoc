@@ -26,15 +26,17 @@ Requirements: `curl` and Node.js >= 18 on the machine where you run shell comman
    ```
    It prints a verification URL and a short code, then exits immediately.
 
-4. **Hand off to the user.** Show them the verification URL and code verbatim and ask them to open the URL, sign in (GitHub or Google), check that the code matches, and click **Approve**. Never ask for their password.
-
-5. **Finish sign-in:**
+4. **Start polling in the background before messaging the user:**
    ```bash
-   ~/.local/bin/pushdoc login --wait --timeout 90
+   ~/.local/bin/pushdoc login --wait
    ```
-   - Exit code `0`: signed in.
-   - Exit code `2`: still waiting for approval — re-run the same command (the pending code stays valid for 10 minutes).
-   - Expired: start again from step 3.
+   Run this in the **background** (async shell / `run_in_background`, without `--timeout`) so it polls automatically for the full 10-minute window and wakes you up as soon as the user approves.
+
+5. **Hand off to the user (no reply needed):**
+   Show them the verification URL and code verbatim, ask them to open the URL, sign in (GitHub or Google), check that the code matches, and click **Approve** — and let them know you're polling in the background and will continue automatically once approved (they don't need to reply "done"). Never ask for their password.
+   - When the background `pushdoc login --wait` exits `0`, you're signed in.
+   - If expired, restart from step 3.
+   - Fallback (only if your harness has no background shell support): run `~/.local/bin/pushdoc login --wait --timeout 90` after showing the URL — exit code `2` means still waiting, re-run it.
 
 6. **Verify and confirm:**
    ```bash

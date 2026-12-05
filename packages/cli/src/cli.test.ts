@@ -1623,3 +1623,247 @@ describe("Multi-account auth CLI (login, switch, status, logout, --user, PUSHDOC
   });
 });
 
+describe("Device login background polling & 401 recovery hints", () => {
+  async function freshConfigDir(): Promise<string> {
+    const dir = await mkdtemp(join(tmpDir, "login-poll-"));
+    process.env.XDG_CONFIG_HOME = dir;
+    delete process.env.PUSHDOC_TOKEN;
+    delete process.env.PUSHDOC_USER;
+    return dir;
+  }
+
+  it("prints background-polling guidance on --no-wait and rejects --wait + --no-wait", async () => {
+    await freshConfigDir();
+    currentHandler = (req) => {
+      if (req.pathname === "/api/auth/device/start" && req.method === "POST") {
+        return {
+          status: 201,
+          body: {
+            deviceCode: "dev_code_poll_1",
+            userCode: "LHHN-U2R2",
+            verificationUrl: `${baseUrl}/cli-auth?code=LHHN-U2R2`,
+            expiresIn: 600,
+            interval: 2,
+          },
+        };
+      }
+      return { status: 404, body: { error: "Not found" } };
+    };
+
+    const textRes = await invokeCli(["login", "--no-wait", "--no-browser"]);
+    expect(textRes.exitCode).toBe(0);
+    expect(textRes.stdout).toContain(`${baseUrl}/cli-auth?code=LHHN-U2R2`);
+    expect(textRes.stdout).toContain("LHHN-U2R2");
+    expect(textRes.stdout).toContain("pushdoc login --wait");
+    expect(textRes.stdout).toContain("in the background");
+
+    const jsonRes = await invokeCli([
+      "login",
+      "--no-wait",
+      "--no-browser",
+      "--json",
+    ]);
+    expect(jsonRes.exitCode).toBe(0);
+    const parsed = JSON.parse(jsonRes.stdout);
+    expect(parsed.userCode).toBe("LHHN-U2R2");
+    expect(parsed.next).toBe("pushdoc login --wait");
+    expect(parsed.expiresIn).toBeGreaterThan(0);
+    expect(parsed.hint).toContain("in the background");
+
+    const conflict = await invokeCli([
+      "login",
+      "--wait",
+      "--no-wait",
+      "--no-browser",
+    ]);
+    expect(conflict.exitCode).toBe(1);
+    expect(conflict.stderr).toContain("Cannot combine --wait and --no-wait");
+  });
+
+  it("polls through pending and transient 503/429 responses until approved", async () => {
+    const dir = await freshConfigDir();
+    const { existsSync, mkdirSync, writeFileSync } = await import("node:fs");
+    mkdirSync(join(dir, "pushdoc"), { recursive: true });
+    writeFileSync(
+      join(dir, "pushdoc", "pending-login.json"),
+      JSON.stringify({
+        url: baseUrl,
+        deviceCode: "dev_code_retry",
+        userCode: "RETRY-1234",
+        verificationUrl: `${baseUrl}/cli-auth?code=RETRY-1234`,
+        expiresAt: Date.now() + 30_000,
+        interval: 0.02,
+      }),
+      "utf8"
+    );
+
+    let pollAttempt = 0;
+    currentHandler = (req) => {
+      if (req.pathname === "/api/auth/device/poll") {
+        pollAttempt++;
+        if (pollAttempt === 1) {
+          return { status: 503, body: { error: "Temporary outage" } };
+        }
+        if (pollAttempt === 2) {
+          return { status: 429, body: { error: "Slow down" } };
+        }
+        if (pollAttempt === 3) {
+          return { status: 200, body: { status: "pending" } };
+        }
+        return {
+          status: 200,
+          body: {
+            status: "approved",
+            token: "tok_approved_after_retry",
+            user: {
+              id: "u_retry",
+              email: "retry@example.com",
+              name: "Retry User",
+              image: null,
+              username: "retryuser",
+            },
+          },
+        };
+      }
+      if (req.pathname === "/api/me") {
+        return {
+          status: 200,
+          body: {
+            user: {
+              id: "u_retry",
+              email: "retry@example.com",
+              name: "Retry User",
+              image: null,
+              username: "retryuser",
+            },
+            tokenScope: null,
+          },
+        };
+      }
+      return { status: 404, body: { error: "Not found" } };
+    };
+
+    const waitRes = await invokeCli(["login", "--wait", "--no-browser"]);
+    expect(waitRes.exitCode).toBe(0);
+    expect(pollAttempt).toBe(4);
+    expect(waitRes.stdout).toContain("@retryuser");
+    expect(existsSync(join(dir, "pushdoc", "pending-login.json"))).toBe(false);
+  });
+
+  it("returns exit code 2 on --timeout when still pending, and expires cleanly without --timeout", async () => {
+    const dir = await freshConfigDir();
+    const { existsSync, mkdirSync, writeFileSync } = await import("node:fs");
+    mkdirSync(join(dir, "pushdoc"), { recursive: true });
+    const pendingPath = join(dir, "pushdoc", "pending-login.json");
+
+    currentHandler = (req) => {
+      if (req.pathname === "/api/auth/device/poll") {
+        return { status: 200, body: { status: "pending" } };
+      }
+      return { status: 404, body: { error: "Not found" } };
+    };
+
+    // 1. With finite --timeout while code still valid -> exit code 2 (EXIT_PENDING)
+    writeFileSync(
+      pendingPath,
+      JSON.stringify({
+        url: baseUrl,
+        deviceCode: "dev_code_timeout",
+        userCode: "TIME-0001",
+        verificationUrl: `${baseUrl}/cli-auth?code=TIME-0001`,
+        expiresAt: Date.now() + 60_000,
+        interval: 0.02,
+      }),
+      "utf8"
+    );
+    const timeoutRes = await invokeCli([
+      "login",
+      "--wait",
+      "--timeout",
+      "0.05",
+      "--no-browser",
+    ]);
+    expect(timeoutRes.exitCode).toBe(2);
+    expect(timeoutRes.stderr).toContain("Still waiting for approval");
+    expect(existsSync(pendingPath)).toBe(true);
+
+    // 2. Without --timeout -> polls until expiresAt and exits 1 with expired message
+    writeFileSync(
+      pendingPath,
+      JSON.stringify({
+        url: baseUrl,
+        deviceCode: "dev_code_expire",
+        userCode: "EXP-0002",
+        verificationUrl: `${baseUrl}/cli-auth?code=EXP-0002`,
+        expiresAt: Date.now() + 60,
+        interval: 0.02,
+      }),
+      "utf8"
+    );
+    const expireRes = await invokeCli(["login", "--wait", "--no-browser"]);
+    expect(expireRes.exitCode).toBe(1);
+    expect(expireRes.stderr).toContain("Device login expired");
+    expect(existsSync(pendingPath)).toBe(false);
+  });
+
+  it("fails fast on permanent 4xx poll errors and emits re-auth background-poll hints on 401", async () => {
+    const dir = await freshConfigDir();
+    const { mkdirSync, writeFileSync } = await import("node:fs");
+    mkdirSync(join(dir, "pushdoc"), { recursive: true });
+    writeFileSync(
+      join(dir, "pushdoc", "pending-login.json"),
+      JSON.stringify({
+        url: baseUrl,
+        deviceCode: "dev_code_400",
+        userCode: "BAD-0003",
+        verificationUrl: `${baseUrl}/cli-auth?code=BAD-0003`,
+        expiresAt: Date.now() + 60_000,
+        interval: 0.02,
+      }),
+      "utf8"
+    );
+
+    let pollCount = 0;
+    currentHandler = (req) => {
+      if (req.pathname === "/api/auth/device/poll") {
+        pollCount++;
+        return { status: 400, body: { error: "Invalid deviceCode" } };
+      }
+      if (req.pathname === "/api/artifacts/Hg48jsl4vjgW/comments") {
+        return { status: 401, body: { error: "Authentication required" } };
+      }
+      return { status: 404, body: { error: "Not found" } };
+    };
+
+    const badPoll = await invokeCli(["login", "--wait", "--no-browser"]);
+    expect(badPoll.exitCode).toBe(1);
+    expect(pollCount).toBe(1);
+    expect(badPoll.stderr).toContain("Invalid deviceCode");
+
+    process.env.PUSHDOC_TOKEN = "tok_expired";
+    const text401 = await invokeCli([
+      "comment",
+      "add",
+      "Hg48jsl4vjgW",
+      "Looks good",
+    ]);
+    expect(text401.exitCode).toBe(1);
+    expect(text401.stderr).toContain("Authentication required");
+    expect(text401.stderr).toContain("pushdoc login --no-wait");
+    expect(text401.stderr).toContain("in the background");
+
+    const json401 = await invokeCli([
+      "comment",
+      "add",
+      "Hg48jsl4vjgW",
+      "Looks good",
+      "--json",
+    ]);
+    expect(json401.exitCode).toBe(1);
+    const parsed401 = JSON.parse(json401.stderr);
+    expect(parsed401.status).toBe(401);
+    expect(parsed401.hint).toContain("pushdoc login --wait");
+    expect(parsed401.hint).toContain("in the background");
+  });
+});
+

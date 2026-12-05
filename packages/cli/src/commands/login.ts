@@ -20,7 +20,7 @@ import {
   type StoredTokenScope,
 } from "../config.js";
 import type { FlagMap } from "../flags.js";
-import { apiRequest } from "../http.js";
+import { ApiError, apiRequest } from "../http.js";
 import {
   formatUserIdentity,
   migrateLegacyConfigIfNeeded,
@@ -162,12 +162,46 @@ async function waitForDeviceLogin(
       ? pending.expiresAt
       : Math.min(pending.expiresAt, Date.now() + timeoutSec * 1000);
 
+  let consecutiveErrors = 0;
+  let lastTransientError: unknown = null;
+  let sawPending = false;
+
   while (true) {
-    const poll = await apiRequest<DevicePollResponse>(
-      pending.url,
-      "/api/auth/device/poll",
-      { method: "POST", body: { deviceCode: pending.deviceCode } }
-    );
+    let poll: DevicePollResponse;
+    try {
+      poll = await apiRequest<DevicePollResponse>(
+        pending.url,
+        "/api/auth/device/poll",
+        { method: "POST", body: { deviceCode: pending.deviceCode } }
+      );
+      consecutiveErrors = 0;
+      lastTransientError = null;
+    } catch (err) {
+      const isPermanentClientError =
+        err instanceof ApiError &&
+        err.status >= 400 &&
+        err.status < 500 &&
+        err.status !== 408 &&
+        err.status !== 429;
+      if (isPermanentClientError) {
+        throw err;
+      }
+      consecutiveErrors++;
+      lastTransientError = err;
+      const backoffMs = Math.min(
+        intervalMs * Math.min(consecutiveErrors, 5),
+        10_000
+      );
+      const remainingMs = deadline - Date.now();
+      if (remainingMs <= 0) break;
+      if (timeoutSec !== null && remainingMs < backoffMs) break;
+      const sleepMs =
+        timeoutSec === null
+          ? Math.max(250, Math.min(backoffMs, remainingMs))
+          : backoffMs;
+      await new Promise((r) => setTimeout(r, sleepMs));
+      continue;
+    }
 
     if (poll.status === "approved") {
       let user = poll.user;
@@ -199,8 +233,16 @@ async function waitForDeviceLogin(
         "Device login expired. Start again with `pushdoc login --no-wait`."
       );
     }
-    if (Date.now() + intervalMs > deadline) break;
-    await new Promise((r) => setTimeout(r, intervalMs));
+
+    sawPending = true;
+    const remainingMs = deadline - Date.now();
+    if (remainingMs <= 0) break;
+    if (timeoutSec !== null && remainingMs < intervalMs) break;
+    const sleepMs =
+      timeoutSec === null
+        ? Math.max(250, Math.min(intervalMs, remainingMs))
+        : intervalMs;
+    await new Promise((r) => setTimeout(r, sleepMs));
   }
 
   if (Date.now() >= pending.expiresAt) {
@@ -208,6 +250,9 @@ async function waitForDeviceLogin(
     throw new Error(
       "Device login expired. Start again with `pushdoc login --no-wait`."
     );
+  }
+  if (!sawPending && lastTransientError !== null) {
+    throw lastTransientError;
   }
   throw new PendingError(
     `Still waiting for approval of code ${pending.userCode} at ${pending.verificationUrl}. Re-run \`pushdoc login --wait\` after approving.`
@@ -265,6 +310,10 @@ export async function cmdLogin(flags: FlagMap) {
   const timeoutSec = parseTimeout(flags);
   const openBrowser = !flags["no-browser"];
 
+  if (flags.wait === true && flags["no-wait"] === true) {
+    throw new Error("Cannot combine --wait and --no-wait.");
+  }
+
   // Step 2 of the agent flow: finish a login started with --no-wait
   if (flags.wait) {
     const pending = await loadPendingLogin();
@@ -289,7 +338,12 @@ export async function cmdLogin(flags: FlagMap) {
             verificationUrl: pending.verificationUrl,
             userCode: pending.userCode,
             expiresAt: new Date(pending.expiresAt).toISOString(),
+            expiresIn: Math.max(
+              0,
+              Math.round((pending.expiresAt - Date.now()) / 1000)
+            ),
             next: "pushdoc login --wait",
+            hint: "Start `pushdoc login --wait` in the background before sending the URL to the user so approval resumes execution automatically without requiring a user reply.",
           },
           null,
           2
@@ -298,7 +352,7 @@ export async function cmdLogin(flags: FlagMap) {
     } else {
       printVerificationInstructions(pending, true);
       console.log(
-        "Ask the user to open the URL, sign in, and approve the code above.\nThen run: pushdoc login --wait"
+        "Agents: start `pushdoc login --wait` in the background now (before replying to the user with the URL and code above) so execution resumes automatically once they approve—no reply needed.\nIf your environment cannot run background commands, run `pushdoc login --wait --timeout 90` after sharing the URL."
       );
     }
     if (openBrowser) tryOpenBrowser(pending.verificationUrl);
@@ -308,7 +362,7 @@ export async function cmdLogin(flags: FlagMap) {
   // Interactive (human) flow: print, open browser, and wait in one go
   printVerificationInstructions(pending, false);
   console.error(
-    "Waiting for approval... (coding agents: use `pushdoc login --no-wait` then `pushdoc login --wait`)\n"
+    "Waiting for approval... (coding agents: run `pushdoc login --no-wait`, start `pushdoc login --wait` in the background, then share the URL)\n"
   );
   if (openBrowser) tryOpenBrowser(pending.verificationUrl);
   await waitForDeviceLogin(pending, timeoutSec, { noSwitch, json: jsonMode });

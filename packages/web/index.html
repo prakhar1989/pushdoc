@@ -58,8 +58,8 @@
       <ol>
         <li>Install: <code>curl -fsSL https://pushdoc.dev/install.sh | sh</code></li>
         <li>Start sign-in (non-blocking): <code>~/.local/bin/pushdoc login --no-wait</code></li>
-        <li>Show the printed verification URL and code to the user and ask them to approve it in their browser.</li>
-        <li>Finish sign-in: <code>~/.local/bin/pushdoc login --wait --timeout 90</code> (exit code 2 means still waiting: re-run it).</li>
+        <li>Start polling in the background: <code>~/.local/bin/pushdoc login --wait</code> (before messaging the user).</li>
+        <li>Show the printed verification URL and code to the user and ask them to click Approve (no reply needed; execution resumes when background polling exits 0).</li>
         <li>Verify: <code>~/.local/bin/pushdoc whoami</code></li>
       </ol>
       <p>

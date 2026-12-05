@@ -406,6 +406,6 @@ export async function requireSession(
   }
 
   throw new Error(
-    "Not logged in. Run `pushdoc login` (agents: `pushdoc login --no-wait`, then `pushdoc login --wait`) or set PUSHDOC_TOKEN."
+    "Not logged in. Run `pushdoc login` (agents: run `pushdoc login --no-wait`, start `pushdoc login --wait` in the background, then share the URL with the user) or set PUSHDOC_TOKEN."
   );
 }
