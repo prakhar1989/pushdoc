@@ -19,7 +19,11 @@ import {
   type UserSummary,
   type VersionConflictResponse,
 } from "@artifacts/shared";
-import { formatBytes, formatRelativeTime } from "@artifacts/shared/utils";
+import {
+  formatAgentLabel,
+  formatBytes,
+  formatRelativeTime,
+} from "@artifacts/shared/utils";
 import {
   ArrowLeftIcon,
   CheckIcon,
@@ -978,6 +982,14 @@ export function ArtifactViewerPage(props: ArtifactViewerPageProps) {
                 <div class="flex items-center justify-between gap-3">
                   <dt class="text-[var(--text-muted)]">Author</dt>
                   <dd class="text-[var(--text)] truncate">{name()}</dd>
+                </div>
+              )}
+            </Show>
+            <Show when={formatAgentLabel(a().lastEditAgent)}>
+              {(agentLabel) => (
+                <div class="flex items-center justify-between gap-3">
+                  <dt class="text-[var(--text-muted)]">Agent</dt>
+                  <dd class="text-[var(--text)] truncate">{agentLabel()}</dd>
                 </div>
               )}
             </Show>

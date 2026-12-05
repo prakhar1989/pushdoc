@@ -105,6 +105,11 @@ const MCP_TOOL_GROUPS: ReadonlyArray<ToolGroup> = [
         summary: "Restore a previous version as the latest revision.",
       },
       {
+        name: "get_agent_stats",
+        access: "Read",
+        summary: "Inspect revision and document usage counts by coding agent.",
+      },
+      {
         name: "list_comments",
         access: "Read",
         summary: "Read threaded review comments anchored to headings or text quotes.",

@@ -146,6 +146,9 @@ export type TeamBotRole = z.infer<typeof TeamBotRoleSchema>;
 export const EditSourceSchema = z.enum(["web", "cli", "mcp", "ci"]);
 export type EditSource = z.infer<typeof EditSourceSchema>;
 
+export const EditAgentSchema = z.string().trim().max(100).nullable().optional();
+export type EditAgent = z.infer<typeof EditAgentSchema>;
+
 export const CommentStatusSchema = z.enum(["open", "resolved"]);
 export type CommentStatus = z.infer<typeof CommentStatusSchema>;
 
@@ -233,6 +236,7 @@ export const CreateArtifactSchema = z
     folderId: z.string().trim().min(1).nullable().optional(),
     folderPath: z.string().trim().max(160).nullable().optional(),
     message: z.string().trim().max(500).nullable().optional(),
+    agent: EditAgentSchema,
   })
   .transform((data) => ({
     ...data,
@@ -251,6 +255,7 @@ export const UpdateArtifactSchema = z
     folderPath: z.string().trim().max(160).nullable().optional(),
     expectedVersion: z.number().int().min(1).optional(),
     message: z.string().trim().max(500).nullable().optional(),
+    agent: EditAgentSchema,
   })
   .refine(
     (data) =>
@@ -281,11 +286,13 @@ export const PatchArtifactSchema = z.object({
   folderPath: z.string().trim().max(160).nullable().optional(),
   expectedVersion: z.number().int().min(1).optional(),
   message: z.string().trim().max(500).nullable().optional(),
+  agent: EditAgentSchema,
 });
 export type PatchArtifactInput = z.infer<typeof PatchArtifactSchema>;
 
 export const RestoreRevisionSchema = z.object({
   message: z.string().trim().max(500).nullable().optional(),
+  agent: EditAgentSchema,
 });
 export type RestoreRevisionInput = z.infer<typeof RestoreRevisionSchema>;
 
@@ -503,6 +510,7 @@ export interface ArtifactSummary {
   snippet?: string | null;
   version?: number;
   lastEditSource?: EditSource;
+  lastEditAgent?: string | null;
   openCommentCount?: number;
 }
 
@@ -521,6 +529,7 @@ export interface ArtifactRevisionSummary {
   authorId: string | null;
   authorName: string | null;
   source: EditSource;
+  agent?: string | null;
   message: string | null;
   createdAt: number;
 }
@@ -558,6 +567,22 @@ export interface VersionConflictResponse {
   latestContent: string;
   latestUpdatedAt: number;
   latestSource: EditSource;
+  latestAgent?: string | null;
+}
+
+export interface AgentUsageStat {
+  agent: string;
+  revisions: number;
+  artifacts: number;
+  lastUsedAt: number;
+}
+
+export interface AgentStatsResponse {
+  scope: "workspace" | "global";
+  teamId?: string | null;
+  totalRevisions: number;
+  totalAttributedRevisions: number;
+  agents: AgentUsageStat[];
 }
 
 export interface ApiTokenSummary {

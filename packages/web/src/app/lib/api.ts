@@ -102,6 +102,7 @@ export function getVersionConflict(err: unknown): VersionConflictResponse | null
     latestContent: d.latestContent,
     latestUpdatedAt: d.latestUpdatedAt,
     latestSource: d.latestSource,
+    latestAgent: typeof d.latestAgent === "string" ? d.latestAgent : null,
   };
 }
 

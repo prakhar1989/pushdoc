@@ -1,7 +1,6 @@
 import { Show } from "solid-js";
 import type { ArtifactRevisionDetail } from "@artifacts/shared";
-import { formatRelativeTime } from "@artifacts/shared/utils";
-import { formatSourceLabel } from "../lib/api.js";
+import { formatAgentLabel, formatRelativeTime } from "@artifacts/shared/utils";
 import { HistoryIcon, RotateCcwIcon } from "./Icons.js";
 
 export interface RevisionBannerProps {
@@ -13,6 +12,8 @@ export interface RevisionBannerProps {
 }
 
 export function RevisionBanner(props: RevisionBannerProps) {
+  const agentLabel = () => formatAgentLabel(props.revision.agent);
+
   return (
     <div class="art-history-banner" role="status">
       <div class="flex items-start gap-2 min-w-0 flex-1">
@@ -23,7 +24,8 @@ export function RevisionBanner(props: RevisionBannerProps) {
             <strong class="font-mono">v{props.revision.version}</strong>
             <span class="text-[var(--text-secondary)]">
               {" "}
-              ({formatSourceLabel(props.revision.source)},{" "}
+              (
+              <Show when={agentLabel()}>{(label) => `${label()}, `}</Show>
               {formatRelativeTime(props.revision.createdAt)}) — read-only
             </span>
           </div>

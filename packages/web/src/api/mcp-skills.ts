@@ -252,7 +252,7 @@ Use the Pushdoc MCP tools to publish self-contained **HTML** prototypes or **Mar
    - \`type: "markdown"\` — GFM Markdown, Shiki syntax-highlighted fenced code blocks, and theme-aware \`mermaid\` diagrams via Pele (all 32 Mermaid 12.1 diagram types — load the \`pushdoc-diagrams\` skill instead of defaulting to generic box flowcharts or sequence diagrams).
    - \`type: "html"\` — Self-contained HTML document rendered safely in the cookie-less \`${sandboxHost}\` sandbox.
 3. **Publish with \`push_doc\`**:
-   - Pass \`title\`, \`content\`, \`type\`, optional \`team\` (team slug or ID; requires \`editor\` or \`admin\` role), optional \`folderPath\` (up to 2 levels deep, auto-created if missing), optional \`message\` (initial revision note), and \`visibility\`.
+   - Pass \`title\`, \`content\`, \`type\`, optional \`team\` (team slug or ID; requires \`editor\` or \`admin\` role), optional \`folderPath\` (up to 2 levels deep, auto-created if missing), optional \`message\` (initial revision note), optional \`agent\` (e.g. \`"claude"\`, \`"antigravity"\`, \`"codex"\`, \`"pi"\`; auto-detected from OAuth client or headers when omitted), and \`visibility\`.
    - \`visibility\` defaults to \`"team"\` when \`team\` is set (team members only), or \`"private"\` for Personal docs (owner only). Pass \`visibility: "public"\` when the user asks for a shareable unlisted link (\`noindex, nofollow\`).
 4. **Iterate safely & fast in-place with \`patch_doc\` (or \`update_doc\`)**:
    - **Prefer \`patch_doc\`** for targeted search-and-replace edits on existing/large HTML or Markdown documents instead of re-streaming the full file through \`update_doc\`.
@@ -270,9 +270,10 @@ Use the Pushdoc MCP tools to publish self-contained **HTML** prototypes or **Mar
 
 Revision history is visible only to the owner (Personal) or team members (Team), and is **never** exposed to outsiders on \`public\` links:
 
-- \`list_revisions(id)\` — inspect the version timeline (\`version\`, \`source\` \`web\`/\`cli\`/\`mcp\`/\`ci\`, \`message\`, \`createdAt\`).
+- \`list_revisions(id)\` — inspect the version timeline (\`version\`, \`source\` \`web\`/\`cli\`/\`mcp\`/\`ci\`, \`agent\`, \`message\`, \`createdAt\`).
 - \`get_doc(id, version: N)\` — read a specific historical revision.
-- \`restore_revision(id, version, message?)\` — non-destructively restore an older revision as a new \`v(N+1)\` version.
+- \`restore_revision(id, version, message?, agent?)\` — non-destructively restore an older revision as a new \`v(N+1)\` version.
+- \`get_agent_stats(team?, scope?)\` — inspect revision and document counts broken down by coding agent (\`workspace\` or \`global\`).
 
 ## Comment Review Loop
 

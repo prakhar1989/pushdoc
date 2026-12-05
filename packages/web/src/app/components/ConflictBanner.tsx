@@ -1,6 +1,6 @@
 import { For, Show, createMemo, createSignal } from "solid-js";
 import type { VersionConflictResponse } from "@artifacts/shared";
-import { formatRelativeTime } from "@artifacts/shared/utils";
+import { formatAgentLabel, formatRelativeTime } from "@artifacts/shared/utils";
 import { formatSourceLabel } from "../lib/api.js";
 import { collapseDiffHunks, computeLineDiff } from "../lib/diff.js";
 import {
@@ -21,6 +21,7 @@ export interface ConflictBannerProps {
 
 export function ConflictBanner(props: ConflictBannerProps) {
   const [showDiff, setShowDiff] = createSignal(false);
+  const agentLabel = () => formatAgentLabel(props.conflict.latestAgent);
 
   const diffData = createMemo(() => {
     if (!showDiff()) return null;
@@ -46,8 +47,10 @@ export function ConflictBanner(props: ConflictBannerProps) {
                 v{props.conflict.currentVersion}
               </span>{" "}
               was saved via{" "}
-              <strong>{formatSourceLabel(props.conflict.latestSource)}</strong> (
-              {formatRelativeTime(props.conflict.latestUpdatedAt)}) while you
+              <strong>
+                {agentLabel() ?? formatSourceLabel(props.conflict.latestSource)}
+              </strong>{" "}
+              ({formatRelativeTime(props.conflict.latestUpdatedAt)}) while you
               were editing{" "}
               <span class="font-mono">v{props.expectedVersion}</span>. Your draft
               is safe.

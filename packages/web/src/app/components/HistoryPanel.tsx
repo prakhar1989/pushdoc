@@ -1,7 +1,10 @@
 import { For, Show } from "solid-js";
 import type { ArtifactRevisionSummary } from "@artifacts/shared";
-import { formatBytes, formatRelativeTime } from "@artifacts/shared/utils";
-import { formatSourceLabel } from "../lib/api.js";
+import {
+  formatAgentLabel,
+  formatBytes,
+  formatRelativeTime,
+} from "@artifacts/shared/utils";
 
 export interface HistoryPanelProps {
   revisions: ArtifactRevisionSummary[];
@@ -62,6 +65,7 @@ export function HistoryPanel(props: HistoryPanelProps) {
           const isActive = () =>
             (props.viewingVersion ?? props.currentVersion) === rev.version;
           const isLoadingThis = () => props.loadingVersion === rev.version;
+          const agentLabel = () => formatAgentLabel(rev.agent);
 
           return (
             <button
@@ -83,17 +87,18 @@ export function HistoryPanel(props: HistoryPanelProps) {
                     <span class="text-[11px] text-[var(--accent)]">Loading…</span>
                   </Show>
                 </div>
-                <span
-                  class={[
-                    "art-tag art-tag-source",
-                    {
-                      "is-mcp": rev.source === "mcp",
-                      "is-cli": rev.source === "cli",
-                    },
-                  ]}
-                >
-                  {formatSourceLabel(rev.source)}
-                </span>
+                <div class="flex items-center gap-1 shrink-0">
+                  <Show when={agentLabel()}>
+                    {(label) => (
+                      <span
+                        class="art-tag art-tag-agent"
+                        title={`Agent: ${rev.agent}`}
+                      >
+                        {label()}
+                      </span>
+                    )}
+                  </Show>
+                </div>
               </div>
 
               <div class="art-rev-msg">

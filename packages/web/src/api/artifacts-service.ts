@@ -3,7 +3,10 @@ import {
   generateArtifactId,
   generateCommentId,
   generateRevisionId,
+  normalizeAgentName,
   utf8ByteLength,
+  type AgentStatsResponse,
+  type AgentUsageStat,
   type ArtifactComment,
   type ArtifactDetail,
   type ArtifactRevisionDetail,
@@ -70,6 +73,7 @@ interface ArtifactRow {
   size_bytes: number;
   version?: number;
   last_edit_source?: EditSource;
+  last_edit_agent?: string | null;
   last_edited_by?: string | null;
   created_at: number;
   updated_at: number;
@@ -88,6 +92,7 @@ interface RevisionRow {
   author_id: string | null;
   author_name?: string | null;
   source: EditSource;
+  agent?: string | null;
   message: string | null;
   created_at: number;
 }
@@ -276,6 +281,7 @@ function serializeArtifactSummary(
   if (canComment) {
     summary.version = Number(row.version ?? 1);
     summary.lastEditSource = (row.last_edit_source ?? "web") as EditSource;
+    summary.lastEditAgent = row.last_edit_agent ?? null;
     summary.lastEditedBy = row.last_edited_by ?? row.user_id;
     if (
       row.open_comment_count !== undefined &&
@@ -298,6 +304,7 @@ function serializeRevisionSummary(row: RevisionRow): ArtifactRevisionSummary {
     authorId: row.author_id ?? null,
     authorName: row.author_name ?? null,
     source: row.source,
+    agent: row.agent ?? null,
     message: row.message ?? null,
     createdAt: Number(row.created_at),
   };
@@ -341,6 +348,7 @@ function synthesizeLegacyV1(artifact: ArtifactRow): RevisionRow {
     author_id: artifact.user_id,
     author_name: artifact.author_name ?? null,
     source: (artifact.last_edit_source ?? "web") as EditSource,
+    agent: artifact.last_edit_agent ?? null,
     message: null,
     created_at: Number(artifact.updated_at),
   };
@@ -354,7 +362,7 @@ async function resolveRevisionRow(
   const revRow = await db
     .prepare(
       `SELECT r.id, r.artifact_id, r.version, r.title, r.r2_key, r.size_bytes,
-              r.author_id, u.name AS author_name, r.source, r.message, r.created_at
+              r.author_id, u.name AS author_name, r.source, r.agent, r.message, r.created_at
        FROM artifact_revisions r
        LEFT JOIN user u ON u.id = r.author_id
        WHERE r.artifact_id = ? AND r.version = ?`
@@ -431,6 +439,7 @@ async function buildVersionConflictError(
     latestContent,
     latestUpdatedAt: Number(latest.updated_at),
     latestSource,
+    latestAgent: latest.last_edit_agent ?? null,
   };
 
   return new ServiceError(
@@ -993,6 +1002,7 @@ export async function createArtifactService(
   const r2Key = versionedR2KeyFor(actor.id, id, 1, type, targetTeamId);
   const now = Date.now();
   const message = input.message?.trim() || null;
+  const agent = normalizeAgentName(input.agent);
 
   await env.BUCKET.put(r2Key, content, {
     httpMetadata: {
@@ -1004,8 +1014,8 @@ export async function createArtifactService(
     await env.DB.batch([
       env.DB.prepare(
         `INSERT INTO artifacts
-           (id, user_id, team_id, title, type, visibility, folder_id, r2_key, size_bytes, version, last_edit_source, last_edited_by, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)`
+           (id, user_id, team_id, title, type, visibility, folder_id, r2_key, size_bytes, version, last_edit_source, last_edit_agent, last_edited_by, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?)`
       ).bind(
         id,
         actor.id,
@@ -1017,14 +1027,15 @@ export async function createArtifactService(
         r2Key,
         sizeBytes,
         source,
+        agent,
         actor.id,
         now,
         now
       ),
       env.DB.prepare(
         `INSERT INTO artifact_revisions
-           (id, artifact_id, version, title, r2_key, size_bytes, author_id, bot_token_id, source, message, created_at)
-         VALUES (?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?)`
+           (id, artifact_id, version, title, r2_key, size_bytes, author_id, bot_token_id, source, agent, message, created_at)
+         VALUES (?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       ).bind(
         revId,
         id,
@@ -1034,6 +1045,7 @@ export async function createArtifactService(
         actor.id,
         isTeamBotScope(teamTokenScope) ? teamTokenScope.tokenId : null,
         source,
+        agent,
         message,
         now
       ),
@@ -1063,6 +1075,7 @@ export async function createArtifactService(
     sizeBytes,
     version: 1,
     lastEditSource: source,
+    lastEditAgent: agent,
     lastEditedBy: actor.id,
     openCommentCount: 0,
     createdAt: now,
@@ -1192,6 +1205,7 @@ export async function getArtifactService(
       sizeBytes: Number(rev.size_bytes),
       version: Number(rev.version),
       lastEditSource: rev.source,
+      lastEditAgent: rev.agent ?? null,
       lastEditedBy: rev.author_id ?? row.user_id,
       openCommentCount,
       createdAt: Number(row.created_at),
@@ -1449,6 +1463,7 @@ export async function updateArtifactService(
       sizeBytes: Number(existing.size_bytes),
       version: currentVersion,
       lastEditSource: (existing.last_edit_source ?? "web") as EditSource,
+      lastEditAgent: existing.last_edit_agent ?? null,
       lastEditedBy: existing.last_edited_by ?? existing.user_id,
       openCommentCount,
       createdAt: Number(existing.created_at),
@@ -1499,6 +1514,7 @@ export async function updateArtifactService(
   );
   const now = Date.now();
   const normalizedMessage = input.message?.trim() || null;
+  const agent = normalizeAgentName(input.agent);
 
   // Write immutable v(N+1) blob atomically (create-only) — NEVER overwrite a winner or delete existing.r2_key
   await putImmutableRevisionBlob(env, {
@@ -1515,8 +1531,8 @@ export async function updateArtifactService(
     stmts.push(
       env.DB.prepare(
         `INSERT OR IGNORE INTO artifact_revisions
-           (id, artifact_id, version, title, r2_key, size_bytes, author_id, source, message, created_at)
-         SELECT ?, ?, 1, ?, ?, ?, ?, ?, NULL, ?
+           (id, artifact_id, version, title, r2_key, size_bytes, author_id, source, agent, message, created_at)
+         SELECT ?, ?, 1, ?, ?, ?, ?, ?, ?, NULL, ?
          WHERE EXISTS (SELECT 1 FROM artifacts WHERE id = ? AND user_id = ? AND version = 1)`
       ).bind(
         generateRevisionId(),
@@ -1526,6 +1542,7 @@ export async function updateArtifactService(
         Number(existing.size_bytes),
         existing.user_id,
         existing.last_edit_source ?? "web",
+        existing.last_edit_agent ?? null,
         Number(existing.updated_at),
         id,
         existing.user_id
@@ -1537,7 +1554,7 @@ export async function updateArtifactService(
   stmts.push(
     env.DB.prepare(
       `UPDATE artifacts
-       SET title = ?, type = ?, visibility = ?, folder_id = ?, r2_key = ?, size_bytes = ?, version = ?, last_edit_source = ?, last_edited_by = ?, updated_at = ?
+       SET title = ?, type = ?, visibility = ?, folder_id = ?, r2_key = ?, size_bytes = ?, version = ?, last_edit_source = ?, last_edit_agent = ?, last_edited_by = ?, updated_at = ?
        WHERE id = ? AND user_id = ? AND version = ?`
     ).bind(
       nextTitle,
@@ -1548,6 +1565,7 @@ export async function updateArtifactService(
       nextSizeBytes,
       nextVersion,
       source,
+      agent,
       actor.id,
       now,
       id,
@@ -1559,8 +1577,8 @@ export async function updateArtifactService(
   stmts.push(
     env.DB.prepare(
       `INSERT INTO artifact_revisions
-         (id, artifact_id, version, title, r2_key, size_bytes, author_id, bot_token_id, source, message, created_at)
-       SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+         (id, artifact_id, version, title, r2_key, size_bytes, author_id, bot_token_id, source, agent, message, created_at)
+       SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
        WHERE EXISTS (
          SELECT 1 FROM artifacts
          WHERE id = ? AND user_id = ? AND version = ? AND r2_key = ? AND updated_at = ?
@@ -1575,6 +1593,7 @@ export async function updateArtifactService(
       actor.id,
       isTeamBotScope(teamTokenScope) ? teamTokenScope.tokenId : null,
       source,
+      agent,
       normalizedMessage,
       now,
       id,
@@ -1650,6 +1669,7 @@ export async function updateArtifactService(
     sizeBytes: nextSizeBytes,
     version: nextVersion,
     lastEditSource: source,
+    lastEditAgent: agent,
     lastEditedBy: actor.id,
     openCommentCount,
     createdAt: Number(existing.created_at),
@@ -1748,6 +1768,7 @@ export async function patchArtifactService(
       folderPath: input.folderPath,
       expectedVersion: input.expectedVersion ?? currentVersion,
       message: input.message,
+      agent: input.agent,
     },
     source,
     teamTokenScope
@@ -1841,7 +1862,7 @@ export async function listRevisionsService(
 
   const res = await env.DB.prepare(
     `SELECT r.id, r.artifact_id, r.version, r.title, r.r2_key, r.size_bytes,
-            r.author_id, u.name AS author_name, r.source, r.message, r.created_at
+            r.author_id, u.name AS author_name, r.source, r.agent, r.message, r.created_at
      FROM artifact_revisions r
      LEFT JOIN user u ON u.id = r.author_id
      WHERE r.artifact_id = ?
@@ -1942,6 +1963,7 @@ export async function restoreRevisionService(
   source: EditSource,
   options: {
     message?: string | null;
+    agent?: string | null;
     teamTokenScope?: TeamTokenScope | null;
   } = {}
 ): Promise<ArtifactDetail> {
@@ -2006,6 +2028,7 @@ export async function restoreRevisionService(
   const restoreMessage = options.message?.trim()
     ? options.message.trim()
     : `Restored from v${targetVersion}`;
+  const agent = normalizeAgentName(options.agent);
 
   await putImmutableRevisionBlob(env, {
     artifactId: existing.id,
@@ -2021,8 +2044,8 @@ export async function restoreRevisionService(
     stmts.push(
       env.DB.prepare(
         `INSERT OR IGNORE INTO artifact_revisions
-           (id, artifact_id, version, title, r2_key, size_bytes, author_id, source, message, created_at)
-         SELECT ?, ?, 1, ?, ?, ?, ?, ?, NULL, ?
+           (id, artifact_id, version, title, r2_key, size_bytes, author_id, source, agent, message, created_at)
+         SELECT ?, ?, 1, ?, ?, ?, ?, ?, ?, NULL, ?
          WHERE EXISTS (SELECT 1 FROM artifacts WHERE id = ? AND user_id = ? AND version = 1)`
       ).bind(
         generateRevisionId(),
@@ -2032,6 +2055,7 @@ export async function restoreRevisionService(
         Number(existing.size_bytes),
         existing.user_id,
         existing.last_edit_source ?? "web",
+        existing.last_edit_agent ?? null,
         Number(existing.updated_at),
         existing.id,
         existing.user_id
@@ -2043,7 +2067,7 @@ export async function restoreRevisionService(
   stmts.push(
     env.DB.prepare(
       `UPDATE artifacts
-       SET title = ?, type = ?, r2_key = ?, size_bytes = ?, version = ?, last_edit_source = ?, last_edited_by = ?, updated_at = ?
+       SET title = ?, type = ?, r2_key = ?, size_bytes = ?, version = ?, last_edit_source = ?, last_edit_agent = ?, last_edited_by = ?, updated_at = ?
        WHERE id = ? AND user_id = ? AND version = ?`
     ).bind(
       targetRev.title,
@@ -2052,6 +2076,7 @@ export async function restoreRevisionService(
       restoredSizeBytes,
       nextVersion,
       source,
+      agent,
       actor.id,
       now,
       existing.id,
@@ -2063,8 +2088,8 @@ export async function restoreRevisionService(
   stmts.push(
     env.DB.prepare(
       `INSERT INTO artifact_revisions
-         (id, artifact_id, version, title, r2_key, size_bytes, author_id, bot_token_id, source, message, created_at)
-       SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+         (id, artifact_id, version, title, r2_key, size_bytes, author_id, bot_token_id, source, agent, message, created_at)
+       SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
        WHERE EXISTS (
          SELECT 1 FROM artifacts
          WHERE id = ? AND user_id = ? AND version = ? AND r2_key = ? AND updated_at = ?
@@ -2079,6 +2104,7 @@ export async function restoreRevisionService(
       actor.id,
       isTeamBotScope(teamTokenScope) ? teamTokenScope.tokenId : null,
       source,
+      agent,
       restoreMessage,
       now,
       existing.id,
@@ -2159,6 +2185,7 @@ export async function restoreRevisionService(
     sizeBytes: restoredSizeBytes,
     version: nextVersion,
     lastEditSource: source,
+    lastEditAgent: agent,
     lastEditedBy: actor.id,
     openCommentCount,
     createdAt: Number(existing.created_at),
@@ -2562,4 +2589,151 @@ export async function moveArtifactToTeamService(
     actor.id,
     role
   );
+}
+
+export interface GetAgentStatsOptions {
+  scope?: "workspace" | "global";
+  team?: string;
+  teamTokenScope?: TeamTokenScope | null;
+}
+
+export async function getAgentStatsService(
+  env: Env,
+  actor: UserSummary,
+  options: GetAgentStatsOptions = {}
+): Promise<AgentStatsResponse> {
+  const teamTokenScope = options.teamTokenScope ?? null;
+  const scope = options.scope === "global" ? "global" : "workspace";
+
+  if (scope === "global") {
+    if (teamTokenScope) {
+      throw new ServiceError(
+        403,
+        "FORBIDDEN",
+        "Scoped tokens can only view workspace agent stats"
+      );
+    }
+
+    const totalsRow = await env.DB.prepare(
+      `SELECT COUNT(*) AS total_revisions,
+              SUM(CASE WHEN agent IS NOT NULL THEN 1 ELSE 0 END) AS attributed_revisions
+       FROM artifact_revisions`
+    ).first<{
+      total_revisions: number | null;
+      attributed_revisions: number | null;
+    }>();
+
+    const rowsRes = await env.DB.prepare(
+      `SELECT agent,
+              COUNT(*) AS revisions,
+              COUNT(DISTINCT artifact_id) AS artifacts,
+              MAX(created_at) AS last_used_at
+       FROM artifact_revisions
+       WHERE agent IS NOT NULL
+       GROUP BY agent
+       ORDER BY revisions DESC, last_used_at DESC, agent ASC
+       LIMIT 50`
+    ).all<{
+      agent: string;
+      revisions: number;
+      artifacts: number;
+      last_used_at: number;
+    }>();
+
+    const agents: AgentUsageStat[] = (rowsRes.results ?? []).map((row) => ({
+      agent: row.agent,
+      revisions: Number(row.revisions ?? 0),
+      artifacts: Number(row.artifacts ?? 0),
+      lastUsedAt: Number(row.last_used_at ?? 0),
+    }));
+
+    return {
+      scope: "global",
+      teamId: null,
+      totalRevisions: Number(totalsRow?.total_revisions ?? 0),
+      totalAttributedRevisions: Number(totalsRow?.attributed_revisions ?? 0),
+      agents,
+    };
+  }
+
+  let targetTeamId: string | null = null;
+  const requestedTeam = options.team?.trim() || getScopedTeamId(teamTokenScope);
+
+  if (requestedTeam) {
+    const resolved = await resolveTeamForUser(
+      env.DB,
+      requestedTeam,
+      actor.id,
+      teamTokenScope
+    );
+    targetTeamId = resolved.team.id;
+  }
+
+  const conditions: string[] = [];
+  const params: (string | number)[] = [];
+
+  if (targetTeamId) {
+    conditions.push("a.team_id = ?");
+    params.push(targetTeamId);
+    if (isTeamBotScope(teamTokenScope)) {
+      conditions.push("a.visibility != 'private'");
+    } else {
+      conditions.push("(a.visibility != 'private' OR a.user_id = ?)");
+      params.push(actor.id);
+    }
+  } else {
+    conditions.push("a.user_id = ?");
+    params.push(actor.id);
+    conditions.push("a.team_id IS NULL");
+  }
+
+  const whereSql = conditions.join(" AND ");
+
+  const totalsRow = await env.DB.prepare(
+    `SELECT COUNT(*) AS total_revisions,
+            SUM(CASE WHEN r.agent IS NOT NULL THEN 1 ELSE 0 END) AS attributed_revisions
+     FROM artifact_revisions r
+     JOIN artifacts a ON a.id = r.artifact_id
+     WHERE ${whereSql}`
+  )
+    .bind(...params)
+    .first<{
+      total_revisions: number | null;
+      attributed_revisions: number | null;
+    }>();
+
+  const rowsRes = await env.DB.prepare(
+    `SELECT r.agent AS agent,
+            COUNT(*) AS revisions,
+            COUNT(DISTINCT r.artifact_id) AS artifacts,
+            MAX(r.created_at) AS last_used_at
+     FROM artifact_revisions r
+     JOIN artifacts a ON a.id = r.artifact_id
+     WHERE ${whereSql} AND r.agent IS NOT NULL
+     GROUP BY r.agent
+     ORDER BY revisions DESC, last_used_at DESC, r.agent ASC
+     LIMIT 50`
+  )
+    .bind(...params)
+    .all<{
+      agent: string;
+      revisions: number;
+      artifacts: number;
+      last_used_at: number;
+    }>();
+
+  const agents: AgentUsageStat[] = (rowsRes.results ?? []).map((row) => ({
+    agent: row.agent,
+    revisions: Number(row.revisions ?? 0),
+    artifacts: Number(row.artifacts ?? 0),
+    lastUsedAt: Number(row.last_used_at ?? 0),
+  }));
+
+  return {
+    scope: "workspace",
+    teamId: targetTeamId,
+    totalRevisions: Number(totalsRow?.total_revisions ?? 0),
+    totalAttributedRevisions: Number(totalsRow?.attributed_revisions ?? 0),
+    agents,
+  };
 }

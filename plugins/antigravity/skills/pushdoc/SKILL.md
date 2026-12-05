@@ -17,15 +17,16 @@ Use the bundled **Pushdoc** MCP server (`https://pushdoc.dev/mcp`) to publish se
 Prefer the Pushdoc MCP tools directly:
 
 - `list_teams` — List Team workspaces you belong to (`slug`, `role`, member/doc counts). Call this before targeting a team with `team: "<slug>"`.
-- `push_doc` — Publish a new document (`title`, `content`, `type`: `"html"` | `"markdown"`, optional `team`, optional `visibility`: `"private"` | `"team"` | `"public"`, optional `folderPath`: `"project"` or `"project/subfolder"`, optional `message` revision note).
+- `push_doc` — Publish a new document (`title`, `content`, `type`: `"html"` | `"markdown"`, optional `team`, optional `visibility`: `"private"` | `"team"` | `"public"`, optional `folderPath`: `"project"` or `"project/subfolder"`, optional `message` revision note, optional `agent`: e.g. `"claude"`, `"antigravity"`, `"codex"`, `"pi"` — auto-detected from OAuth client or headers when omitted).
   - Note: `visibility` defaults to `"team"` when `team` is set, or `"private"` for Personal docs. Pass `visibility: "public"` when the user wants an unlisted shareable link (`noindex, nofollow`).
-- `patch_doc` — Apply one or more targeted search-and-replace `edits` (`[{ oldText, newText, replaceAll? }]`) to an existing document in-place without re-sending the entire file. **Strongly preferred over `update_doc` when iterating on large HTML prototypes or Markdown docs.** Pass `expectedVersion` (from `list_comments` or `get_doc`) and `message`.
-- `update_doc` — Replace full `content` or update metadata (`title`, `type`, `visibility`, `folderPath`) of an existing document in-place by its 12-character `id` so the URL stays stable. Pass `expectedVersion` and `message` (returns `VERSION_CONFLICT` if stale; re-fetch with `get_doc` before retrying).
+- `patch_doc` — Apply one or more targeted search-and-replace `edits` (`[{ oldText, newText, replaceAll? }]`) to an existing document in-place without re-sending the entire file. **Strongly preferred over `update_doc` when iterating on large HTML prototypes or Markdown docs.** Pass `expectedVersion` (from `list_comments` or `get_doc`), `message`, and optional `agent`.
+- `update_doc` — Replace full `content` or update metadata (`title`, `type`, `visibility`, `folderPath`) of an existing document in-place by its 12-character `id` so the URL stays stable. Pass `expectedVersion`, `message`, and optional `agent` (returns `VERSION_CONFLICT` if stale; re-fetch with `get_doc` before retrying).
 - `list_docs` — List published documents (optional `team`, `q` full-text search, `type`, `visibility`, `folder`, `unfiled`, `limit`).
 - `get_doc` — Fetch metadata and content of a document by `id` (optional `includeContent: false` to fetch lightweight metadata/version/comments without downloading large payloads; optional `version` to read a historical revision; optional `includeComments: true` to include review comment threads).
 - `delete_doc` — Permanently delete a document by `id` (confirm with the user before deleting).
-- `list_revisions` — List revision history for a document by `id` (owner or team members).
-- `restore_revision` — Restore a historical `version` as a new `v(N+1)` revision (optional `message`; owner or team editors/admins).
+- `list_revisions` — List revision history for a document by `id` (owner or team members), including `source` and `agent`.
+- `restore_revision` — Restore a historical `version` as a new `v(N+1)` revision (optional `message`, `agent`; owner or team editors/admins).
+- `get_agent_stats` — Inspect revision and document usage counts broken down by coding agent (optional `team`, `scope`: `"workspace"` | `"global"`).
 - `list_comments` — List threaded review comments by `id` (optional `status`: `"open"` | `"resolved"` | `"all"`). Also returns `documentVersion`, `documentType`, and `visibility` so you can check feedback and version in one lightweight call.
 - `add_comment` — Add a comment or reply (`id`, `body`, optional `parentId`, `anchorHeading`, `anchorQuote`; owner or team members).
 - `resolve_comment` — Resolve or reopen a comment thread (`id`, `commentId`, optional `reply`, optional `status`: `"resolved"` | `"open"`; owner or team members).

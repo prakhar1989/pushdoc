@@ -83,10 +83,11 @@ pushdoc push ./report.md --title "Architecture RFC"                             
 pushdoc push ./rfc.md --team acme --folder payments/rfcs                           # publish to team (defaults to visibility: team)
 pushdoc push ./prototype.html --visibility private                                 # creator-only draft link
 pushdoc push ./report.md --id <id> --expected-version 2 --message "Revise spec"    # safe versioned update (409 on conflict)
-pushdoc push ./report.md --json                                                    # structured output incl. id & version
+pushdoc push ./report.md --agent claude --json                                     # record coding agent & return structured metadata
 pushdoc list [--team <slug>]                                                       # recent docs
-pushdoc history <id>                                                               # revision timeline
+pushdoc history <id>                                                               # revision timeline (incl. source & agent)
 pushdoc restore <id> <version>                                                     # restore as new v(N+1)
+pushdoc stats [--team <slug>] [--global]                                           # agent usage breakdown
 pushdoc comments <id> --open                                                       # list open review comments
 pushdoc comment add <id> "Clarify latency SLA" --quote "p99 < 200ms"               # add comment (optional --heading)
 pushdoc comment reply <id> <comment-id> "Updated in v3" --resolve                  # reply & resolve thread

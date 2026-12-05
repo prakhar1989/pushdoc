@@ -21,6 +21,7 @@ export const BOOLEAN_FLAGS = new Set([
   "resolve",
   "personal",
   "update",
+  "global",
 ]);
 
 export interface RepoPushdocConfig {

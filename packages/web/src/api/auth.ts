@@ -213,6 +213,7 @@ interface TokenUserRow {
 export const authMiddleware: MiddlewareHandler<AppEnv> = async (c, next) => {
   c.set("user", null);
   c.set("authSource", null);
+  c.set("authTokenName", null);
   c.set("teamTokenScope", null);
 
   const authHeader = c.req.header("Authorization");
@@ -272,6 +273,7 @@ export const authMiddleware: MiddlewareHandler<AppEnv> = async (c, next) => {
           username: normalizeUsername(row.username),
         };
         c.set("user", user);
+        c.set("authTokenName", row.token_name);
         if (row.team_id && row.team_role && row.team_slug) {
           c.set("authSource", "team_token");
           c.set("teamTokenScope", {

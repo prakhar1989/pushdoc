@@ -10,6 +10,7 @@ import {
   type ArtifactType,
   type ArtifactVisibility,
 } from "@artifacts/shared";
+import { resolveCliAgent } from "../agent.js";
 import {
   loadRepoPushdocConfig,
   parseOptionalStringFlag,
@@ -30,7 +31,7 @@ export async function cmdPush(positionals: string[], flags: FlagMap) {
   const fileArg = positionals[0];
   if (!fileArg) {
     throw new Error(
-      "Usage: pushdoc push <file|-> [--title ...] [--type html|markdown] [--team <slug>] [--visibility public|team|private] [--id <id>] [--expected-version <n>] [--message <text>]"
+      "Usage: pushdoc push <file|-> [--title ...] [--type html|markdown] [--team <slug>] [--visibility public|team|private] [--id <id>] [--expected-version <n>] [--message <text>] [--agent <name>]"
     );
   }
 
@@ -50,6 +51,7 @@ export async function cmdPush(positionals: string[], flags: FlagMap) {
   }
 
   const message = parseOptionalStringFlag(flags.message, "--message", 500);
+  const agent = resolveCliAgent(flags);
 
   const { url, token } = await requireSession(flags);
 
@@ -126,6 +128,7 @@ export async function cmdPush(positionals: string[], flags: FlagMap) {
         {
           method: "PUT",
           token,
+          agent,
           body: {
             title: typeof flags.title === "string" ? title : undefined,
             type,
@@ -134,12 +137,14 @@ export async function cmdPush(positionals: string[], flags: FlagMap) {
             content,
             ...(expectedVersion !== undefined ? { expectedVersion } : {}),
             ...(message !== undefined ? { message } : {}),
+            ...(agent !== undefined ? { agent } : {}),
           },
         }
       )
     : await apiRequest<ArtifactSummary>(url, "/api/artifacts", {
         method: "POST",
         token,
+        agent,
         body: {
           title,
           type,
@@ -147,6 +152,7 @@ export async function cmdPush(positionals: string[], flags: FlagMap) {
           ...(team ? { teamId: team } : {}),
           ...(folderPath ? { folderPath } : {}),
           ...(message !== undefined ? { message } : {}),
+          ...(agent !== undefined ? { agent } : {}),
           content,
         },
       });

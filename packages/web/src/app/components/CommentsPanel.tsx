@@ -1,7 +1,7 @@
 import { For, Show, createEffect, createSignal, onSettled } from "solid-js";
 import type { ArtifactComment, ArtifactType } from "@artifacts/shared";
 import { formatRelativeTime } from "@artifacts/shared/utils";
-import { formatSourceLabel, type CommentStatusFilter } from "../lib/api.js";
+import { type CommentStatusFilter } from "../lib/api.js";
 import { CommentMarkdown } from "./CommentMarkdown.js";
 import {
   CheckIcon,
@@ -327,17 +327,6 @@ export function CommentsPanel(props: CommentsPanelProps) {
                     <span class="art-tag art-tag-version">
                       v{comment.revisionVersion}
                     </span>
-                    <span
-                      class={[
-                        "art-tag art-tag-source",
-                        {
-                          "is-mcp": comment.source === "mcp",
-                          "is-cli": comment.source === "cli",
-                        },
-                      ]}
-                    >
-                      {formatSourceLabel(comment.source)}
-                    </span>
                   </div>
                   <span class="text-[11px] text-[var(--text-muted)] shrink-0">
                     {formatRelativeTime(comment.createdAt)}
@@ -360,17 +349,6 @@ export function CommentsPanel(props: CommentsPanelProps) {
                               </span>
                               <span class="text-[11px] font-medium text-[var(--text)] truncate">
                                 {reply.authorName || "You"}
-                              </span>
-                              <span
-                                class={[
-                                  "art-tag art-tag-source",
-                                  {
-                                    "is-mcp": reply.source === "mcp",
-                                    "is-cli": reply.source === "cli",
-                                  },
-                                ]}
-                              >
-                                {formatSourceLabel(reply.source)}
                               </span>
                               <span class="text-[10.5px] text-[var(--text-muted)] shrink-0">
                                 {formatRelativeTime(reply.createdAt)}

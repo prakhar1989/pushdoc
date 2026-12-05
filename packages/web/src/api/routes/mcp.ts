@@ -4,6 +4,7 @@ import {
   CommentStatusSchema,
   CreateArtifactSchema,
   CreateCommentSchema,
+  EditAgentSchema,
   FolderColorSchema,
   PatchArtifactSchema,
   UpdateArtifactSchema,
@@ -18,6 +19,7 @@ import {
   createArtifactService,
   createCommentService,
   deleteArtifactService,
+  getAgentStatsService,
   getArtifactService,
   listArtifactsService,
   listCommentsService,
@@ -27,7 +29,7 @@ import {
   updateArtifactService,
   updateCommentService,
 } from "../artifacts-service.js";
-import { canEditTeamContent } from "../access.js";
+import { canEditTeamContent, resolveRequestAgent } from "../access.js";
 import {
   getAppOrigin,
   getSandboxOrigin,
@@ -67,7 +69,7 @@ const SERVER_NAME = "pushdoc";
 const SERVER_TITLE = "Pushdoc";
 const SERVER_VERSION = "0.3.0";
 const MCP_INSTRUCTIONS =
-  "Call list_teams first when working with Team workspaces (or to see which teams the user belongs to), then pass `team` to list_folders, list_docs, and push_doc (defaults to visibility: 'team'). Call list_folders first to reuse existing 1- or 2-level folders. Use push_doc to publish HTML prototypes or Markdown documents (with optional folderPath and revision message) and share the returned URL. Use get_doc to read content (pass includeContent: false for lightweight metadata/version/comments without downloading large HTML, includeComments: true for review threads, or version: N for an older revision). Prefer patch_doc for targeted search-and-replace edits on existing/large documents instead of re-sending full content via update_doc; always pass expectedVersion and a concise message to prevent overwriting concurrent edits. Use list_revisions and restore_revision for version history, and list_comments (which also returns documentVersion), add_comment, and resolve_comment for review feedback (owner or team members only). Use list_docs to browse/search and delete_doc to remove one (confirm first). Load the bundled Pushdoc skills — especially `pushdoc-diagrams` for Pele's 32 rich Mermaid diagram types (architecture, agentflow, swimlane, C4, Wardley, Sankey, radar, quadrant, Ishikawa, and more) — for authoring, diagramming, team workflows, versioning, and organization playbooks.";
+  "Call list_teams first when working with Team workspaces (or to see which teams the user belongs to), then pass `team` to list_folders, list_docs, and push_doc (defaults to visibility: 'team'). Call list_folders first to reuse existing 1- or 2-level folders. Use push_doc to publish HTML prototypes or Markdown documents (with optional folderPath, revision message, and agent identifier such as 'claude', 'antigravity', 'codex', or 'pi') and share the returned URL. Use get_doc to read content (pass includeContent: false for lightweight metadata/version/comments without downloading large HTML, includeComments: true for review threads, or version: N for an older revision). Prefer patch_doc for targeted search-and-replace edits on existing/large documents instead of re-sending full content via update_doc; always pass expectedVersion and a concise message to prevent overwriting concurrent edits. Use list_revisions, restore_revision, and get_agent_stats for version history and agent usage analytics, and list_comments (which also returns documentVersion), add_comment, and resolve_comment for review feedback (owner or team members only). Use list_docs to browse/search and delete_doc to remove one (confirm first). Load the bundled Pushdoc skills — especially `pushdoc-diagrams` for Pele's 32 rich Mermaid diagram types (architecture, agentflow, swimlane, C4, Wardley, Sankey, radar, quadrant, Ishikawa, and more) — for authoring, diagramming, team workflows, versioning, and organization playbooks.";
 
 const BASE64_SENTINEL_PREFIX = "=?base64?";
 const BASE64_SENTINEL_SUFFIX = "?=";
@@ -137,6 +139,11 @@ const MCP_TOOLS = [
           description:
             "Optional revision note describing this initial version (max 500 characters).",
         },
+        agent: {
+          type: "string",
+          description:
+            "Optional coding agent identifier creating this version (e.g. 'claude', 'antigravity', 'codex', 'pi', 'cursor'). Auto-detected from OAuth client or headers when omitted.",
+        },
       },
       required: ["title", "content", "type"],
       additionalProperties: false,
@@ -186,6 +193,11 @@ const MCP_TOOLS = [
           type: "string",
           description:
             "Optional revision note describing what changed (max 500 characters).",
+        },
+        agent: {
+          type: "string",
+          description:
+            "Optional coding agent identifier editing this version (e.g. 'claude', 'antigravity', 'codex', 'pi', 'cursor'). Auto-detected from OAuth client or headers when omitted.",
         },
       },
       required: ["id"],
@@ -260,6 +272,11 @@ const MCP_TOOLS = [
           type: "string",
           description:
             "Optional revision note describing what changed (max 500 characters).",
+        },
+        agent: {
+          type: "string",
+          description:
+            "Optional coding agent identifier editing this version (e.g. 'claude', 'antigravity', 'codex', 'pi', 'cursor'). Auto-detected from OAuth client or headers when omitted.",
         },
       },
       required: ["id", "edits"],
@@ -480,7 +497,7 @@ const MCP_TOOLS = [
   {
     name: "list_revisions",
     description:
-      "List the revision history of a Pushdoc document (owner or team members), ordered newest first, including version numbers, edit sources (web/cli/mcp/ci), revision messages, and timestamps.",
+      "List the revision history of a Pushdoc document (owner or team members), ordered newest first, including version numbers, edit sources (web/cli/mcp/ci), coding agent identifiers (when recorded), revision messages, and timestamps.",
     inputSchema: {
       type: "object",
       properties: {
@@ -520,6 +537,11 @@ const MCP_TOOLS = [
           description:
             "Optional revision note for the restored version (max 500 characters; defaults to 'Restored from v<N>').",
         },
+        agent: {
+          type: "string",
+          description:
+            "Optional coding agent identifier performing this restore (e.g. 'claude', 'antigravity', 'codex', 'pi', 'cursor'). Auto-detected from OAuth client or headers when omitted.",
+        },
       },
       required: ["id", "version"],
       additionalProperties: false,
@@ -528,6 +550,35 @@ const MCP_TOOLS = [
       readOnlyHint: false,
       destructiveHint: false,
       idempotentHint: false,
+      openWorldHint: false,
+    },
+  },
+  {
+    name: "get_agent_stats",
+    description:
+      "Get revision and document usage counts broken down by coding agent (e.g. claude, antigravity, codex, pi) for your workspace or globally across Pushdoc.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        team: {
+          type: "string",
+          description:
+            "Optional team workspace slug or ID (for workspace scope). Omit for Personal workspace.",
+        },
+        scope: {
+          type: "string",
+          enum: ["workspace", "global"],
+          default: "workspace",
+          description:
+            "Stats scope: 'workspace' (your Personal or target Team workspace, default) or 'global' (anonymous popularity counts across all Pushdoc revisions).",
+        },
+      },
+      additionalProperties: false,
+    },
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
       openWorldHint: false,
     },
   },
@@ -666,6 +717,12 @@ const RestoreRevisionToolSchema = z.object({
   id: z.string().trim().min(1),
   version: z.number().int().min(1),
   message: z.string().trim().max(500).nullable().optional(),
+  agent: EditAgentSchema,
+});
+
+const GetAgentStatsToolSchema = z.object({
+  team: z.string().trim().min(1).optional(),
+  scope: z.enum(["workspace", "global"]).optional(),
 });
 
 const ListCommentsToolSchema = z.object({
@@ -736,7 +793,8 @@ async function callTool(
   user: UserSummary,
   env: Env,
   rawRequest: Request,
-  teamTokenScope: TeamTokenScope | null
+  teamTokenScope: TeamTokenScope | null,
+  authTokenName: string | null
 ) {
   const appOrigin = getAppOrigin(env, rawRequest);
   const editSource = isTeamBotScope(teamTokenScope) ? "ci" : "mcp";
@@ -770,12 +828,18 @@ async function callTool(
       );
     }
 
+    const agent = resolveRequestAgent(
+      rawRequest,
+      parsed.data.agent,
+      authTokenName
+    );
+
     try {
       const summary = await createArtifactService(
         env,
         appOrigin,
         user,
-        parsed.data,
+        { ...parsed.data, agent },
         editSource,
         teamTokenScope
       );
@@ -799,13 +863,19 @@ async function callTool(
       );
     }
 
+    const agent = resolveRequestAgent(
+      rawRequest,
+      parsed.data.agent,
+      authTokenName
+    );
+
     try {
       const summary = await updateArtifactService(
         env,
         appOrigin,
         user,
         id,
-        parsed.data,
+        { ...parsed.data, agent },
         editSource,
         teamTokenScope
       );
@@ -829,13 +899,19 @@ async function callTool(
       );
     }
 
+    const agent = resolveRequestAgent(
+      rawRequest,
+      parsed.data.agent,
+      authTokenName
+    );
+
     try {
       const result = await patchArtifactService(
         env,
         appOrigin,
         user,
         id,
-        parsed.data,
+        { ...parsed.data, agent },
         editSource,
         teamTokenScope
       );
@@ -1331,6 +1407,12 @@ async function callTool(
       );
     }
 
+    const agent = resolveRequestAgent(
+      rawRequest,
+      parsed.data.agent,
+      authTokenName
+    );
+
     try {
       const sandboxOrigin = getSandboxOrigin(env, rawRequest);
       const detail = await restoreRevisionService(
@@ -1341,9 +1423,29 @@ async function callTool(
         parsed.data.id,
         parsed.data.version,
         editSource,
-        { message: parsed.data.message, teamTokenScope }
+        { message: parsed.data.message, agent, teamTokenScope }
       );
       return toolOk({ ...detail });
+    } catch (err) {
+      return handleToolServiceError(err);
+    }
+  }
+
+  if (name === "get_agent_stats") {
+    const parsed = GetAgentStatsToolSchema.safeParse(args);
+    if (!parsed.success) {
+      return toolErr(
+        `Validation failed: ${parsed.error.issues.map((i) => i.message).join("; ")}`
+      );
+    }
+
+    try {
+      const stats = await getAgentStatsService(env, user, {
+        scope: parsed.data.scope,
+        team: parsed.data.team,
+        teamTokenScope,
+      });
+      return toolOk({ ...stats });
     } catch (err) {
       return handleToolServiceError(err);
     }
@@ -1686,7 +1788,8 @@ async function handleRpcMessage(
   user: UserSummary,
   env: Env,
   rawRequest: Request,
-  teamTokenScope: TeamTokenScope | null
+  teamTokenScope: TeamTokenScope | null,
+  authTokenName: string | null
 ): Promise<RpcOutcome | null> {
   if (!msg || typeof msg !== "object" || msg.jsonrpc !== "2.0" || !msg.method) {
     return rpcErr(400, msg?.id ?? null, -32600, "Invalid Request");
@@ -1802,7 +1905,8 @@ async function handleRpcMessage(
       user,
       env,
       rawRequest,
-      teamTokenScope
+      teamTokenScope,
+      authTokenName
     );
     if (!result) {
       return rpcErr(200, msg.id, -32602, `Unknown tool: ${toolName}`);
@@ -1947,6 +2051,7 @@ function unauthorizedMcpResponse(origin: string) {
 mcpRoutes.post("/", async (c) => {
   const user = c.get("user");
   const teamTokenScope = c.get("teamTokenScope");
+  const authTokenName = c.get("authTokenName") ?? null;
   const origin = getAppOrigin(c.env, c.req.raw);
 
   if (!isAllowedOrigin(c.req.header("Origin") ?? null, origin)) {
@@ -1996,7 +2101,8 @@ mcpRoutes.post("/", async (c) => {
             user,
             c.env,
             c.req.raw,
-            teamTokenScope
+            teamTokenScope,
+            authTokenName
           )
         )
       )
@@ -2016,7 +2122,8 @@ mcpRoutes.post("/", async (c) => {
     user,
     c.env,
     c.req.raw,
-    teamTokenScope
+    teamTokenScope,
+    authTokenName
   );
   if (outcome === null) {
     return c.body(null, 202);

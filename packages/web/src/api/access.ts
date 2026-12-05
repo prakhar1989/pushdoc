@@ -1,8 +1,9 @@
-import type {
-  ArtifactVisibility,
-  EditSource,
-  TeamRole,
-  UserSummary,
+import {
+  normalizeAgentName,
+  type ArtifactVisibility,
+  type EditSource,
+  type TeamRole,
+  type UserSummary,
 } from "@artifacts/shared";
 import type { AppVariables, TeamTokenScope } from "./env.js";
 
@@ -180,4 +181,79 @@ export function inferEditSource(
   if (explicit) return explicit;
   if (authSource === "team_token") return "ci";
   return authSource === "token" ? "cli" : "web";
+}
+
+/**
+ * Extracts and normalizes an MCP OAuth client name from an `api_tokens.name`
+ * minted during OAuth DCR (`MCP: <client_name>`).
+ */
+export function inferAgentFromTokenName(
+  tokenName: string | null | undefined
+): string | null {
+  if (!tokenName) return null;
+  const trimmed = tokenName.trim();
+  if (!/^mcp:\s*/i.test(trimmed)) return null;
+  const clientName = trimmed.replace(/^mcp:\s*/i, "");
+  return normalizeAgentName(clientName);
+}
+
+/**
+ * Infers a known coding agent from an HTTP User-Agent string without matching
+ * generic runtimes or browsers.
+ */
+export function inferAgentFromUserAgent(
+  userAgent: string | null | undefined
+): string | null {
+  if (!userAgent) return null;
+  const ua = userAgent.trim();
+  if (!ua) return null;
+
+  if (
+    /\bclaude[-_]?(?:code|desktop|cli)\b/i.test(ua) ||
+    /\bclaude\//i.test(ua)
+  ) {
+    return "claude";
+  }
+  if (/\bantigravity\b/i.test(ua)) return "antigravity";
+  if (/\b(?:openai[-_]?)?codex\b/i.test(ua)) return "codex";
+  if (/\bpi[-_]?(?:coding[-_]?agent|agent)\b/i.test(ua)) return "pi";
+  if (/\bcursor\b/i.test(ua)) return "cursor";
+  if (/\bopencode\b/i.test(ua)) return "opencode";
+  if (/\bgemini[-_]?cli\b/i.test(ua)) return "gemini";
+  if (/\bwindsurf\b/i.test(ua)) return "windsurf";
+  if (/\bcline\b/i.test(ua)) return "cline";
+  if (/\baider\b/i.test(ua)) return "aider";
+  if (/\bgoose\b/i.test(ua)) return "goose";
+  if (/\bamp[-_]?cli\b/i.test(ua)) return "amp";
+  return null;
+}
+
+/**
+ * Resolves the coding agent responsible for creating/editing a revision.
+ * Precedence: explicit input -> X-Pushdoc-Agent header -> MCP OAuth token client_name -> User-Agent.
+ */
+export function resolveRequestAgent(
+  request: Request | null | undefined,
+  explicitAgent?: string | null,
+  tokenName?: string | null
+): string | null {
+  const fromExplicit = normalizeAgentName(explicitAgent);
+  if (fromExplicit) return fromExplicit;
+
+  if (request) {
+    const fromHeader = normalizeAgentName(
+      request.headers.get("X-Pushdoc-Agent")
+    );
+    if (fromHeader) return fromHeader;
+  }
+
+  const fromToken = inferAgentFromTokenName(tokenName);
+  if (fromToken) return fromToken;
+
+  if (request) {
+    const fromUa = inferAgentFromUserAgent(request.headers.get("User-Agent"));
+    if (fromUa) return fromUa;
+  }
+
+  return null;
 }

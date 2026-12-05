@@ -107,6 +107,7 @@ export function toActiveTokenScopeSummary(
 export interface AppVariables {
   user: UserSummary | null;
   authSource: "session" | "token" | "team_token" | null;
+  authTokenName: string | null;
   teamTokenScope: TokenScope | null;
 }
 

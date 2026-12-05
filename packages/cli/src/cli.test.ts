@@ -14,12 +14,15 @@ import {
 import {
   ApiError,
   BOOLEAN_FLAGS,
+  CLI_AGENT_ENV_KEYS,
+  detectEnvAgent,
   extractArtifactId,
   formatVersionConflictMessage,
   isVersionConflictError,
   parseFlags,
   parseOptionalStringFlag,
   parsePositiveInt,
+  resolveCliAgent,
   runCli,
 } from "./cli.js";
 
@@ -29,6 +32,7 @@ interface RecordedRequest {
   pathname: string;
   searchParams: URLSearchParams;
   authorization?: string;
+  agentHeader?: string;
   body: unknown;
 }
 
@@ -56,6 +60,7 @@ const ENV_KEYS = [
   "ARTIFACTS_URL",
   "ARTIFACTS_TOKEN",
   "XDG_CONFIG_HOME",
+  ...CLI_AGENT_ENV_KEYS,
 ] as const;
 
 async function readBody(req: IncomingMessage): Promise<unknown> {
@@ -111,12 +116,15 @@ beforeAll(async () => {
   server = createServer(async (req, res) => {
     const urlObj = new URL(req.url || "/", "http://127.0.0.1");
     const body = await readBody(req);
+    const rawAgentHeader = req.headers["x-pushdoc-agent"];
     const recorded: RecordedRequest = {
       method: req.method || "GET",
       url: req.url || "/",
       pathname: urlObj.pathname,
       searchParams: urlObj.searchParams,
       authorization: req.headers.authorization,
+      agentHeader:
+        typeof rawAgentHeader === "string" ? rawAgentHeader : undefined,
       body,
     };
     recordedRequests.push(recorded);
@@ -151,6 +159,9 @@ beforeEach(() => {
   delete process.env.PUSHDOC_USER;
   delete process.env.ARTIFACTS_URL;
   delete process.env.ARTIFACTS_TOKEN;
+  for (const key of CLI_AGENT_ENV_KEYS) {
+    delete process.env[key];
+  }
   process.env.XDG_CONFIG_HOME = configDir;
 });
 
@@ -1620,6 +1631,166 @@ describe("Multi-account auth CLI (login, switch, status, logout, --user, PUSHDOC
       "partner_gh",
       "prakhar1989",
     ]);
+  });
+
+  it("records agent via --agent, PUSHDOC_AGENT, and auto-detected env vars on push and restore", async () => {
+    expect(detectEnvAgent({})).toBeNull();
+    expect(detectEnvAgent({ CLAUDECODE: "1" })).toBe("claude");
+    expect(detectEnvAgent({ ANTIGRAVITY_APP_DATA_DIR: "/tmp/ag" })).toBe(
+      "antigravity"
+    );
+    expect(detectEnvAgent({ CODEX_THREAD_ID: "thr_1" })).toBe("codex");
+    expect(detectEnvAgent({ PI_CODING_AGENT: "1" })).toBe("pi");
+    expect(
+      detectEnvAgent({
+        ANTIGRAVITY_APP_DATA_DIR: "/tmp/ag",
+        CLAUDECODE: "1",
+      })
+    ).toBe("claude");
+    expect(
+      detectEnvAgent({
+        CLAUDECODE: "1",
+        PUSHDOC_AGENT: "OpenAI Codex",
+      })
+    ).toBe("codex");
+    expect(resolveCliAgent({ agent: "Claude Code" }, {})).toBe("claude");
+    expect(() => resolveCliAgent({ agent: "unknown" }, {})).toThrow(
+      /Invalid --agent/
+    );
+
+    currentHandler = () => ({
+      status: 201,
+      body: {
+        id: "art_ag1",
+        url: `${baseUrl}/a/art_ag1`,
+        version: 1,
+        lastEditSource: "cli",
+        lastEditAgent: "claude",
+      },
+    });
+
+    // 1. Explicit --agent flag on push
+    const pushRes = await invokeCli([
+      "push",
+      sampleMdPath,
+      "--agent",
+      "Claude Code",
+      "--json",
+    ]);
+    expect(pushRes.exitCode).toBe(0);
+    expect(recordedRequests[0].agentHeader).toBe("claude");
+    expect(recordedRequests[0].body).toMatchObject({ agent: "claude" });
+
+    // 2. Auto-detected env var on update push
+    process.env.PI_CODING_AGENT = "1";
+    const updateRes = await invokeCli([
+      "push",
+      sampleMdPath,
+      "--id",
+      "art_ag1",
+      "--expected-version",
+      "1",
+    ]);
+    expect(updateRes.exitCode).toBe(0);
+    expect(recordedRequests[1].agentHeader).toBe("pi");
+    expect(recordedRequests[1].body).toMatchObject({ agent: "pi" });
+
+    // 3. PUSHDOC_AGENT overrides env auto-detection on restore
+    process.env.PUSHDOC_AGENT = "codex";
+    currentHandler = () => ({
+      status: 200,
+      body: {
+        id: "art_ag1",
+        version: 3,
+        url: `${baseUrl}/a/art_ag1`,
+        lastEditSource: "cli",
+        lastEditAgent: "codex",
+      },
+    });
+    const restoreRes = await invokeCli(["restore", "art_ag1", "1"]);
+    expect(restoreRes.exitCode).toBe(0);
+    expect(recordedRequests[2].agentHeader).toBe("codex");
+    expect(recordedRequests[2].body).toEqual({ agent: "codex" });
+  });
+
+  it("displays agent in history and runs stats command across workspace and global scopes", async () => {
+    const now = Date.now();
+    currentHandler = (req) => {
+      if (req.pathname.endsWith("/revisions")) {
+        return {
+          status: 200,
+          body: {
+            currentVersion: 2,
+            revisions: [
+              {
+                id: "rev_2",
+                artifactId: "art123",
+                version: 2,
+                title: "Spec v2",
+                sizeBytes: 512,
+                authorId: "u1",
+                authorName: "Dev",
+                source: "mcp",
+                agent: "antigravity",
+                message: "Polish flow",
+                createdAt: now - 10_000,
+              },
+            ],
+          },
+        };
+      }
+      return {
+        status: 200,
+        body: {
+          scope: req.searchParams.get("scope") === "global" ? "global" : "workspace",
+          teamId: req.searchParams.get("team") ? "team_1" : null,
+          totalRevisions: 10,
+          totalAttributedRevisions: 7,
+          agents: [
+            {
+              agent: "claude",
+              revisions: 4,
+              artifacts: 2,
+              lastUsedAt: now - 5_000,
+            },
+            {
+              agent: "pi",
+              revisions: 3,
+              artifacts: 1,
+              lastUsedAt: now - 60_000,
+            },
+          ],
+        },
+      };
+    };
+
+    const histRes = await invokeCli(["history", "art123"]);
+    expect(histRes.exitCode).toBe(0);
+    expect(histRes.stdout).toContain("[MCP] (antigravity)");
+
+    const statsRes = await invokeCli(["stats", "--team", "acme"]);
+    expect(statsRes.exitCode).toBe(0);
+    expect(recordedRequests[1].pathname).toBe("/api/artifacts/stats/agents");
+    expect(recordedRequests[1].searchParams.get("team")).toBe("acme");
+    expect(statsRes.stdout).toContain("team: acme");
+    expect(statsRes.stdout).toContain("7/10 attributed revisions");
+    expect(statsRes.stdout).toContain("claude");
+    expect(statsRes.stdout).toContain("4 revisions");
+    expect(statsRes.stdout).toContain("pi");
+
+    const globalJsonRes = await invokeCli(["stats", "--global", "--json"]);
+    expect(globalJsonRes.exitCode).toBe(0);
+    expect(recordedRequests[2].searchParams.get("scope")).toBe("global");
+    expect(JSON.parse(globalJsonRes.stdout).scope).toBe("global");
+
+    const conflictFlagsRes = await invokeCli([
+      "stats",
+      "--global",
+      "--team",
+      "acme",
+    ]);
+    expect(conflictFlagsRes.exitCode).toBe(1);
+    expect(conflictFlagsRes.stderr).toContain("Cannot combine --global");
   });
 });
 

@@ -33,6 +33,7 @@ const MIGRATION_FILES = [
   "0009_token_expiry.sql",
   "0010_token_workspace_scope.sql",
   "0011_user_username.sql",
+  "0012_revision_agent.sql",
 ] as const;
 
 const openDatabases: DatabaseSync[] = [];
@@ -344,6 +345,7 @@ function createTestApp(env: Env, sqlite: DatabaseSync) {
   app.use("*", async (c, next) => {
     c.set("user", null);
     c.set("authSource", null);
+    c.set("authTokenName", null);
 
     const authHeader = c.req.header("Authorization");
     if (authHeader?.startsWith("Bearer ")) {
@@ -351,15 +353,21 @@ function createTestApp(env: Env, sqlite: DatabaseSync) {
       const hash = await sha256Hex(raw);
       const row = sqlite
         .prepare(
-          `SELECT u.id, u.email, u.name, u.image
+          `SELECT u.id, u.email, u.name, u.image, t.name AS token_name
            FROM api_tokens t
            JOIN user u ON u.id = t.user_id
            WHERE t.token_hash = ?`
         )
-        .get(hash) as UserSummary | undefined;
+        .get(hash) as (UserSummary & { token_name?: string }) | undefined;
       if (row) {
-        c.set("user", { ...row });
+        c.set("user", {
+          id: row.id,
+          email: row.email,
+          name: row.name,
+          image: row.image,
+        });
         c.set("authSource", "token");
+        c.set("authTokenName", row.token_name ?? null);
       }
     } else if (c.req.header("X-Test-Session-User")) {
       const userId = c.req.header("X-Test-Session-User")!;
@@ -704,6 +712,7 @@ describe("MCP server & OAuth 2.1", () => {
       "delete_folder",
       "list_revisions",
       "restore_revision",
+      "get_agent_stats",
       "list_comments",
       "add_comment",
       "resolve_comment",
@@ -733,12 +742,15 @@ describe("MCP server & OAuth 2.1", () => {
       env
     );
     const pushJson = (await pushRes.json()) as {
-      result: { structuredContent: { id: string; url: string } };
+      result: {
+        structuredContent: { id: string; url: string; lastEditAgent?: string | null };
+      };
     };
     const docId = pushJson.result.structuredContent.id;
     expect(pushJson.result.structuredContent.url).toBe(
       `https://pushdoc.dev/a/${docId}`
     );
+    expect(pushJson.result.structuredContent.lastEditAgent).toBe("antigravity");
 
     const getRes = await app.request(
       "https://pushdoc.dev/mcp",
@@ -911,7 +923,7 @@ describe("MCP server & OAuth 2.1", () => {
       result: { resultType: string; tools: unknown[]; ttlMs: number; cacheScope: string };
     };
     expect(toolsJson.result.resultType).toBe("complete");
-    expect(toolsJson.result.tools.length).toBe(16);
+    expect(toolsJson.result.tools.length).toBe(17);
     expect(toolsJson.result.cacheScope).toBe("public");
 
     // 3. tools/call validates Mcp-Name (including Base64 sentinel decoding)
@@ -1990,5 +2002,168 @@ describe("MCP server & OAuth 2.1", () => {
     expect(mdMetaOnly.result.isError).toBeUndefined();
     expect(mdMetaOnly.result.structuredContent!.content).toBeUndefined();
     expect(mdMetaOnly.result.structuredContent!.title).toBe("Markdown Note");
+  });
+
+  it("infers agent from OAuth client_name / headers, supports explicit agent override, and serves get_agent_stats", async () => {
+    const { env, sqlite } = createTestEnv();
+    const app = createTestApp(env, sqlite);
+    const now = Date.now();
+
+    // Mint an OAuth-style MCP token for "Claude Code" and one for "Antigravity MCP"
+    const claudeToken = "art_mcp_claude_123";
+    const agToken = "art_mcp_ag_123";
+    const otherToken = "art_mcp_pi_123";
+    sqlite
+      .prepare(
+        `INSERT INTO api_tokens (id, user_id, token_hash, token_prefix, name, created_at)
+         VALUES (?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        "tok_claude",
+        "user_1",
+        await sha256Hex(claudeToken),
+        "art_mcp_clau",
+        "MCP: Claude Code",
+        now
+      );
+    sqlite
+      .prepare(
+        `INSERT INTO api_tokens (id, user_id, token_hash, token_prefix, name, created_at)
+         VALUES (?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        "tok_ag",
+        "user_1",
+        await sha256Hex(agToken),
+        "art_mcp_ag_1",
+        "MCP: Antigravity MCP",
+        now
+      );
+    sqlite
+      .prepare(
+        `INSERT INTO api_tokens (id, user_id, token_hash, token_prefix, name, created_at)
+         VALUES (?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        "tok_pi",
+        "user_2",
+        await sha256Hex(otherToken),
+        "art_mcp_pi_1",
+        "MCP: pi-coding-agent",
+        now
+      );
+
+    async function callWithToken<T = Record<string, unknown>>(
+      token: string,
+      toolName: string,
+      args: Record<string, unknown>,
+      extraHeaders: Record<string, string> = {}
+    ) {
+      const res = await app.request(
+        "https://pushdoc.dev/mcp",
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${token}`,
+            ...extraHeaders,
+          },
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: 1,
+            method: "tools/call",
+            params: { name: toolName, arguments: args },
+          }),
+        },
+        env
+      );
+      const json = (await res.json()) as ToolCallEnvelope<T>;
+      return json.result;
+    }
+
+    // 1. push_doc with Claude OAuth token infers agent: "claude"
+    const pushed = await callWithToken<ArtifactSummary>(claudeToken, "push_doc", {
+      title: "Agent Tracking Spec",
+      type: "markdown",
+      content: "# Spec v1",
+    });
+    expect(pushed.isError).toBeUndefined();
+    const docId = pushed.structuredContent!.id;
+    expect(pushed.structuredContent!.lastEditAgent).toBe("claude");
+
+    // 2. patch_doc with Antigravity OAuth token infers agent: "antigravity"
+    const patched = await callWithToken<ArtifactSummary>(agToken, "patch_doc", {
+      id: docId,
+      expectedVersion: 1,
+      edits: [{ oldText: "# Spec v1", newText: "# Spec v2" }],
+    });
+    expect(patched.isError).toBeUndefined();
+    expect(patched.structuredContent!.lastEditAgent).toBe("antigravity");
+
+    // 3. update_doc with explicit agent: "codex" overrides token name
+    const updated = await callWithToken<ArtifactSummary>(agToken, "update_doc", {
+      id: docId,
+      expectedVersion: 2,
+      content: "# Spec v3",
+      agent: "OpenAI Codex",
+    });
+    expect(updated.isError).toBeUndefined();
+    expect(updated.structuredContent!.lastEditAgent).toBe("codex");
+
+    // 4. restore_revision via X-Pushdoc-Agent header records "pi"
+    const restored = await callWithToken<ArtifactDetail>(
+      agToken,
+      "restore_revision",
+      { id: docId, version: 1 },
+      { "X-Pushdoc-Agent": "pi" }
+    );
+    expect(restored.isError).toBeUndefined();
+    expect(restored.structuredContent!.lastEditAgent).toBe("pi");
+
+    // 5. list_revisions includes agent on every version
+    const revs = await callWithToken<{
+      revisions: ArtifactRevisionSummary[];
+    }>(claudeToken, "list_revisions", { id: docId });
+    expect(revs.structuredContent!.revisions.map((r) => [r.version, r.agent])).toEqual([
+      [4, "pi"],
+      [3, "codex"],
+      [2, "antigravity"],
+      [1, "claude"],
+    ]);
+
+    // 6. Another user pushes with "pi-coding-agent" -> normalized to "pi"
+    await callWithToken(otherToken, "push_doc", {
+      title: "Other User Doc",
+      type: "markdown",
+      content: "# Pi note",
+    });
+
+    // 7. get_agent_stats returns workspace stats vs global popularity
+    const wsStats = await callWithToken<{
+      scope: string;
+      totalRevisions: number;
+      totalAttributedRevisions: number;
+      agents: Array<{ agent: string; revisions: number; artifacts: number }>;
+    }>(claudeToken, "get_agent_stats", { scope: "workspace" });
+    expect(wsStats.isError).toBeUndefined();
+    expect(wsStats.structuredContent!.scope).toBe("workspace");
+    expect(wsStats.structuredContent!.totalRevisions).toBe(4);
+    expect(wsStats.structuredContent!.totalAttributedRevisions).toBe(4);
+    expect(wsStats.structuredContent!.agents).toHaveLength(4);
+
+    const globalStats = await callWithToken<{
+      scope: string;
+      totalRevisions: number;
+      totalAttributedRevisions: number;
+      agents: Array<{ agent: string; revisions: number; artifacts: number }>;
+    }>(claudeToken, "get_agent_stats", { scope: "global" });
+    expect(globalStats.isError).toBeUndefined();
+    expect(globalStats.structuredContent!.scope).toBe("global");
+    expect(globalStats.structuredContent!.totalRevisions).toBe(5);
+    expect(globalStats.structuredContent!.agents[0]).toMatchObject({
+      agent: "pi",
+      revisions: 2,
+      artifacts: 2,
+    });
   });
 });

@@ -16,8 +16,11 @@ import type {
 import {
   canAccessArtifact,
   getArtifactAccessDenial,
+  inferAgentFromTokenName,
+  inferAgentFromUserAgent,
   inferEditSource,
   isArtifactOwner,
+  resolveRequestAgent,
 } from "./access.js";
 import {
   ServiceError,
@@ -48,6 +51,7 @@ const MIGRATION_FILES = [
   "0009_token_expiry.sql",
   "0010_token_workspace_scope.sql",
   "0011_user_username.sql",
+  "0012_revision_agent.sql",
 ] as const;
 
 function toSqlParam(v: unknown): SQLInputValue {
@@ -2202,5 +2206,174 @@ describe("Direct service layer (M3 MCP compatibility) & access.ts", () => {
     expect(inferEditSource("token")).toBe("cli");
     expect(inferEditSource(null)).toBe("web");
     expect(inferEditSource("token", "mcp")).toBe("mcp");
+  });
+
+  it("records coding agent on REST create, update, and restore, enforces zero-leakage, and serves /stats/agents", async () => {
+    const h = await createTestHarness();
+
+    // Unit checks on request agent resolution
+    expect(inferAgentFromTokenName("MCP: Claude Code")).toBe("claude");
+    expect(inferAgentFromTokenName("MCP: MCP Client")).toBeNull();
+    expect(inferAgentFromTokenName("MacBook Pro")).toBeNull();
+    expect(inferAgentFromUserAgent("claude-code/1.0.0")).toBe("claude");
+    expect(inferAgentFromUserAgent("pi-coding-agent/0.4.0")).toBe("pi");
+    expect(inferAgentFromUserAgent("Mozilla/5.0")).toBeNull();
+
+    const customReq = new Request("https://pushdoc.example/api/artifacts", {
+      headers: {
+        "X-Pushdoc-Agent": "pi-coding-agent",
+        "User-Agent": "claude-code/1.0.0",
+      },
+    });
+    expect(resolveRequestAgent(customReq, "codex", "MCP: Antigravity")).toBe("codex");
+    expect(resolveRequestAgent(customReq, undefined, "MCP: Antigravity")).toBe("pi");
+
+    // 1. Create via Bearer + explicit agent in body
+    const createRes = await h.req("/api/artifacts", {
+      method: "POST",
+      asBearer: h.bearerToken,
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        title: "Agent Demo",
+        type: "markdown",
+        visibility: "public",
+        content: "# v1",
+        agent: "Claude Code",
+      }),
+    });
+    expect(createRes.status).toBe(201);
+    const created = (await createRes.json()) as ArtifactSummary;
+    expect(created.lastEditAgent).toBe("claude");
+
+    // 2. Metadata-only update does NOT overwrite lastEditAgent
+    const metaRes = await h.req(`/api/artifacts/${created.id}`, {
+      method: "PUT",
+      asSession: USER_1.id,
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ folderPath: "eng/specs" }),
+    });
+    expect(metaRes.status).toBe(200);
+    const metaUpdated = (await metaRes.json()) as ArtifactSummary;
+    expect(metaUpdated.version).toBe(1);
+    expect(metaUpdated.lastEditAgent).toBe("claude");
+
+    // 3. Content update via X-Pushdoc-Agent header records "pi" on v2
+    const updateRes = await h.req(`/api/artifacts/${created.id}`, {
+      method: "PUT",
+      asBearer: h.bearerToken,
+      headers: {
+        "Content-Type": "application/json",
+        "X-Pushdoc-Agent": "pi",
+      },
+      body: JSON.stringify({
+        content: "# v2",
+        expectedVersion: 1,
+        message: "Updated by pi",
+      }),
+    });
+    expect(updateRes.status).toBe(200);
+    const updated = (await updateRes.json()) as ArtifactSummary;
+    expect(updated.version).toBe(2);
+    expect(updated.lastEditAgent).toBe("pi");
+
+    // 4. Restore via User-Agent header records "codex" on v3
+    const restoreRes = await h.req(
+      `/api/artifacts/${created.id}/revisions/1/restore`,
+      {
+        method: "POST",
+        asBearer: h.bearerToken,
+        headers: {
+          "Content-Type": "application/json",
+          "User-Agent": "openai-codex/0.9.0",
+        },
+        body: JSON.stringify({}),
+      }
+    );
+    expect(restoreRes.status).toBe(200);
+    const restored = (await restoreRes.json()) as ArtifactDetail;
+    expect(restored.version).toBe(3);
+    expect(restored.lastEditAgent).toBe("codex");
+
+    // 5. Revisions list includes agent per version
+    const revsRes = await h.req(`/api/artifacts/${created.id}/revisions`, {
+      asSession: USER_1.id,
+    });
+    expect(revsRes.status).toBe(200);
+    const revsBody = (await revsRes.json()) as {
+      revisions: ArtifactRevisionSummary[];
+    };
+    expect(revsBody.revisions.map((r) => [r.version, r.agent])).toEqual([
+      [3, "codex"],
+      [2, "pi"],
+      [1, "claude"],
+    ]);
+
+    // 6. Strict zero-leakage: guest & non-owner never see lastEditAgent
+    const guestGet = await h.req(`/api/artifacts/${created.id}`);
+    expect(guestGet.status).toBe(200);
+    const guestJson = (await guestGet.json()) as Record<string, unknown>;
+    expect("lastEditAgent" in guestJson).toBe(false);
+
+    const otherGet = await h.req(`/api/artifacts/${created.id}`, {
+      asSession: USER_2.id,
+    });
+    expect(otherGet.status).toBe(200);
+    const otherJson = (await otherGet.json()) as Record<string, unknown>;
+    expect("lastEditAgent" in otherJson).toBe(false);
+
+    // 7. /api/artifacts/stats/agents returns workspace and global stats
+    await h.req("/api/artifacts", {
+      method: "POST",
+      asSession: USER_2.id,
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        title: "User 2 Doc",
+        type: "markdown",
+        visibility: "private",
+        content: "# Other",
+        agent: "antigravity",
+      }),
+    });
+
+    const wsStatsRes = await h.req("/api/artifacts/stats/agents", {
+      asSession: USER_1.id,
+    });
+    expect(wsStatsRes.status).toBe(200);
+    const wsStats = (await wsStatsRes.json()) as {
+      scope: string;
+      totalRevisions: number;
+      agents: Array<{ agent: string; revisions: number }>;
+    };
+    expect(wsStats.scope).toBe("workspace");
+    expect(wsStats.totalRevisions).toBe(3);
+    expect(wsStats.agents.map((a) => a.agent).sort()).toEqual([
+      "claude",
+      "codex",
+      "pi",
+    ]);
+
+    const globalStatsRes = await h.req(
+      "/api/artifacts/stats/agents?scope=global",
+      { asSession: USER_1.id }
+    );
+    expect(globalStatsRes.status).toBe(200);
+    const globalStats = (await globalStatsRes.json()) as {
+      scope: string;
+      totalRevisions: number;
+      agents: Array<{ agent: string }>;
+    };
+    expect(globalStats.scope).toBe("global");
+    expect(globalStats.totalRevisions).toBe(4);
+    expect(globalStats.agents.map((a) => a.agent).sort()).toEqual([
+      "antigravity",
+      "claude",
+      "codex",
+      "pi",
+    ]);
+
+    const badScope = await h.req("/api/artifacts/stats/agents?scope=bogus", {
+      asSession: USER_1.id,
+    });
+    expect(badScope.status).toBe(400);
   });
 });

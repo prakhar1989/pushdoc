@@ -51,6 +51,7 @@ Use the `pushdoc` CLI to publish self-contained **HTML** prototypes or **Markdow
    - Every content, title, or type edit creates a new immutable version (`v2`, `v3`, ...).
    - Pass `--expected-version <N>` to prevent overwriting concurrent edits (from web, MCP, CLI, or CI). On HTTP `409 VERSION_CONFLICT`, inspect the latest version before merging and retrying — never blindly overwrite.
    - Pass `--message "..."` to record a short change summary in revision history.
+   - Pass `--agent <name>` (e.g. `claude`, `antigravity`, `codex`, `pi`, `cursor`) or set `PUSHDOC_AGENT=<name>` to record which coding agent created/edited the version (auto-detected automatically from common agent environments when omitted).
 5. **Return the URL** directly to the user, noting the workspace (`Personal` or team name) and visibility (`team`, `private`, or `public`).
 
 ## Organizing Docs with Folders (`n = 2`)
@@ -84,9 +85,11 @@ Pushdoc organizes artifacts into up to **2 levels** (`project` or `project/subfo
 Revision history is visible only to the owner (for Personal docs) or team members (for Team docs), and is **never** exposed to outsiders on `public` links:
 
 ```bash
-pushdoc history <id> [--json]                  # List revisions (version, source, message, time)
-pushdoc restore <id> <version> [--message "..."] [--json]
+pushdoc history <id> [--json]                  # List revisions (version, source, agent, message, time)
+pushdoc restore <id> <version> [--message "..."] [--agent <name>] [--json]
                                                # Restore an older version as a new v(N+1) revision
+pushdoc stats [--team <slug>] [--global] [--json]
+                                               # Show revision counts broken down by coding agent
 ```
 
 - `restore` is non-destructive: it publishes the historical snapshot as a new `v(N+1)` revision without rewriting or deleting prior versions.

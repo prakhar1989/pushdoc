@@ -7,16 +7,19 @@ import {
   CreateCommentSchema,
   EditSourceSchema,
   FOLDER_ID_LENGTH,
+  PatchArtifactSchema,
   REVISION_ID_LENGTH,
   RestoreRevisionSchema,
   UpdateArtifactSchema,
   UpdateCommentSchema,
+  formatAgentLabel,
   formatBytes,
   generateArtifactId,
   generateCommentId,
   generateFolderId,
   generateRevisionId,
   inferArtifactType,
+  normalizeAgentName,
   normalizeFolderSlug,
   parseFolderPath,
   utf8ByteLength,
@@ -237,5 +240,54 @@ describe("@artifacts/shared", () => {
     expect(
       UpdateCommentSchema.safeParse({ status: "archived" }).success
     ).toBe(false);
+  });
+
+  it("normalizes and formats coding agent identifiers", () => {
+    expect(normalizeAgentName("Claude Code")).toBe("claude");
+    expect(normalizeAgentName("claude-code")).toBe("claude");
+    expect(normalizeAgentName("Antigravity MCP")).toBe("antigravity");
+    expect(normalizeAgentName("OpenAI Codex")).toBe("codex");
+    expect(normalizeAgentName("pi-coding-agent")).toBe("pi");
+    expect(normalizeAgentName("pi")).toBe("pi");
+    expect(normalizeAgentName("Cursor")).toBe("cursor");
+    expect(normalizeAgentName("OpenCode")).toBe("opencode");
+    expect(normalizeAgentName("Gemini CLI")).toBe("gemini");
+    expect(normalizeAgentName("My Custom Agent!")).toBe("my-custom-agent");
+
+    expect(normalizeAgentName("")).toBeNull();
+    expect(normalizeAgentName("   ")).toBeNull();
+    expect(normalizeAgentName("MCP Client")).toBeNull();
+    expect(normalizeAgentName("unknown")).toBeNull();
+    expect(normalizeAgentName(null)).toBeNull();
+
+    expect(formatAgentLabel("claude")).toBe("Claude");
+    expect(formatAgentLabel("antigravity")).toBe("Antigravity");
+    expect(formatAgentLabel("codex")).toBe("Codex");
+    expect(formatAgentLabel("pi")).toBe("Pi");
+    expect(formatAgentLabel("custom-bot")).toBe("custom-bot");
+    expect(formatAgentLabel(null)).toBeNull();
+  });
+
+  it("accepts optional agent metadata on artifact/revision schemas without counting as mutation alone", () => {
+    expect(
+      CreateArtifactSchema.parse({
+        title: "Spec",
+        type: "markdown",
+        content: "# Hi",
+        agent: "  Claude Code  ",
+      }).agent
+    ).toBe("Claude Code");
+
+    expect(
+      PatchArtifactSchema.parse({
+        edits: [{ oldText: "a", newText: "b" }],
+        agent: "pi",
+      }).agent
+    ).toBe("pi");
+
+    expect(RestoreRevisionSchema.parse({ agent: "codex" }).agent).toBe("codex");
+    expect(UpdateArtifactSchema.safeParse({ agent: "claude" }).success).toBe(
+      false
+    );
   });
 });

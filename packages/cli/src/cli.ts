@@ -2,6 +2,11 @@ import { realpathSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  CLI_AGENT_ENV_KEYS,
+  detectEnvAgent,
+  resolveCliAgent,
+} from "./agent.js";
+import {
   cmdDelete,
   cmdList,
   cmdMove,
@@ -14,7 +19,7 @@ import { cmdComment, cmdComments } from "./commands/comments.js";
 import { cmdFolder, cmdFolderList } from "./commands/folders.js";
 import { cmdInstallSkill, cmdUpdate } from "./commands/install.js";
 import { cmdLogin, EXIT_PENDING, PendingError } from "./commands/login.js";
-import { cmdHistory, cmdRestore } from "./commands/revisions.js";
+import { cmdHistory, cmdRestore, cmdStats } from "./commands/revisions.js";
 import {
   BOOLEAN_FLAGS,
   loadRepoPushdocConfig,
@@ -33,6 +38,8 @@ import {
 export {
   ApiError,
   BOOLEAN_FLAGS,
+  CLI_AGENT_ENV_KEYS,
+  detectEnvAgent,
   extractArtifactId,
   formatVersionConflictMessage,
   isVersionConflictError,
@@ -40,6 +47,7 @@ export {
   parseFlags,
   parseOptionalStringFlag,
   parsePositiveInt,
+  resolveCliAgent,
   type RepoPushdocConfig,
 };
 
@@ -72,13 +80,16 @@ Usage:
     --id <existing-id>                              Update an existing doc in-place
     --expected-version <n>                          Fail with 409 if remote version differs (requires --id)
     --message <text>                                Revision note / commit message
+    --agent <name>                                  Record coding agent (e.g. claude, antigravity, codex, pi)
     --json                                          Output JSON instead of plain URL
   pushdoc pull <id|url> [-o|--out <file>] [--version <n>] [--json]
                                                     Download doc content (to file or stdout)
   pushdoc list [--team <slug>] [--folder <path>] [--unfiled] [--json]  List recent docs
   pushdoc history <id> [--json]                     Show revision history for a doc
-  pushdoc restore <id> <version> [--message <text>] [--json]
+  pushdoc restore <id> <version> [--message <text>] [--agent <name>] [--json]
                                                     Restore a historical revision as a new version
+  pushdoc stats [--team <slug>] [--personal] [--global] [--json]
+                                                    Show revision counts by coding agent
   pushdoc comments <id> [--open|--resolved|--all] [--json]
                                                     List comments on a doc
   pushdoc comment add <id> "<body>" [--quote "..."] [--heading "..."] [--json]
@@ -108,7 +119,8 @@ Global options (for authenticated commands):
 Environment variables:
   PUSHDOC_URL                                       Override API base URL
   PUSHDOC_TOKEN                                     Override Bearer API token
-  PUSHDOC_USER                                      Select a saved account by username or email for this shell`);
+  PUSHDOC_USER                                      Select a saved account by username or email for this shell
+  PUSHDOC_AGENT                                     Record coding agent (e.g. claude, antigravity, codex, pi)`);
 }
 
 export async function main(argv: string[] = process.argv.slice(2)) {
@@ -152,6 +164,9 @@ export async function main(argv: string[] = process.argv.slice(2)) {
       break;
     case "restore":
       await cmdRestore(positionals, flags);
+      break;
+    case "stats":
+      await cmdStats(flags);
       break;
     case "comments":
       await cmdComments(positionals, flags);

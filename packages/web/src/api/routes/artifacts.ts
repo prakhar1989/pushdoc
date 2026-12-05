@@ -9,13 +9,14 @@ import {
   type ArtifactType,
   type ArtifactVisibility,
 } from "@artifacts/shared";
-import { inferEditSource } from "../access.js";
+import { inferEditSource, resolveRequestAgent } from "../access.js";
 import {
   ServiceError,
   createArtifactService,
   createCommentService,
   deleteArtifactService,
   deleteCommentService,
+  getAgentStatsService,
   getArtifactService,
   getRevisionService,
   listArtifactsService,
@@ -115,6 +116,33 @@ artifactsRoutes.post("/reindex", requireAuth, async (c) => {
   return c.json({ ok: true, indexed });
 });
 
+// 2b. GET /api/artifacts/stats/agents — agent usage breakdown (must stay before /:id)
+artifactsRoutes.get("/stats/agents", requireAuth, async (c) => {
+  const user = c.get("user")!;
+  const teamTokenScope = c.get("teamTokenScope");
+  const rawScope = c.req.query("scope")?.trim();
+  const team = c.req.query("team")?.trim();
+
+  if (rawScope && rawScope !== "workspace" && rawScope !== "global") {
+    return c.json(
+      { error: "Invalid scope. Expected 'workspace' or 'global'" },
+      400
+    );
+  }
+  const scope = rawScope === "global" ? "global" : "workspace";
+
+  try {
+    const stats = await getAgentStatsService(c.env, user, {
+      scope,
+      team,
+      teamTokenScope,
+    });
+    return c.json(stats);
+  } catch (err) {
+    return handleServiceError(c, err);
+  }
+});
+
 // 3. POST /api/artifacts — create new artifact (creates immutable v1 revision)
 artifactsRoutes.post("/", requireAuth, async (c) => {
   const user = c.get("user")!;
@@ -140,13 +168,18 @@ artifactsRoutes.post("/", requireAuth, async (c) => {
 
   const appOrigin = getAppOrigin(c.env, c.req.raw);
   const source = inferEditSource(c.get("authSource"));
+  const agent = resolveRequestAgent(
+    c.req.raw,
+    parsed.data.agent,
+    c.get("authTokenName")
+  );
 
   try {
     const summary = await createArtifactService(
       c.env,
       appOrigin,
       user,
-      parsed.data,
+      { ...parsed.data, agent },
       source,
       teamTokenScope
     );
@@ -268,6 +301,11 @@ artifactsRoutes.post(
     const appOrigin = getAppOrigin(c.env, c.req.raw);
     const sandboxOrigin = getSandboxOrigin(c.env, c.req.raw);
     const source = inferEditSource(c.get("authSource"));
+    const agent = resolveRequestAgent(
+      c.req.raw,
+      parsed.data.agent,
+      c.get("authTokenName")
+    );
 
     try {
       const detail = await restoreRevisionService(
@@ -278,7 +316,7 @@ artifactsRoutes.post(
         id,
         version,
         source,
-        { message: parsed.data.message, teamTokenScope }
+        { message: parsed.data.message, agent, teamTokenScope }
       );
       return c.json(detail);
     } catch (err) {
@@ -447,6 +485,11 @@ artifactsRoutes.put("/:id", requireAuth, async (c) => {
 
   const appOrigin = getAppOrigin(c.env, c.req.raw);
   const source = inferEditSource(c.get("authSource"));
+  const agent = resolveRequestAgent(
+    c.req.raw,
+    parsed.data.agent,
+    c.get("authTokenName")
+  );
 
   try {
     const summary = await updateArtifactService(
@@ -454,7 +497,7 @@ artifactsRoutes.put("/:id", requireAuth, async (c) => {
       appOrigin,
       user,
       id,
-      parsed.data,
+      { ...parsed.data, agent },
       source,
       teamTokenScope
     );

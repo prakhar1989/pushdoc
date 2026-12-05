@@ -35,6 +35,7 @@ const MIGRATION_FILES = [
   "0009_token_expiry.sql",
   "0010_token_workspace_scope.sql",
   "0011_user_username.sql",
+  "0012_revision_agent.sql",
 ] as const;
 
 function toSqlParam(v: unknown): SQLInputValue {

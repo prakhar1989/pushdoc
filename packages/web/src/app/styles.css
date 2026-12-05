@@ -2101,22 +2101,10 @@
     color: var(--text-secondary);
   }
 
-  .art-tag-source {
+  .art-tag-agent {
     background: var(--bg-subtle);
     border: 1px solid var(--border);
-    color: var(--text-secondary);
-  }
-
-  .art-tag-source.is-mcp {
-    background: var(--purple-soft);
-    border-color: transparent;
-    color: var(--purple);
-  }
-
-  .art-tag-source.is-cli {
-    background: var(--accent-soft);
-    border-color: transparent;
-    color: var(--accent);
+    color: var(--text);
   }
 
   .art-tag-comment {

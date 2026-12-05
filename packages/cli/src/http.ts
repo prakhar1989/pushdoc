@@ -49,6 +49,8 @@ export function formatVersionConflictMessage(
     typeof data?.currentVersion === "number" ? data.currentVersion : undefined;
   const latestSource =
     typeof data?.latestSource === "string" ? data.latestSource : undefined;
+  const latestAgent =
+    typeof data?.latestAgent === "string" ? data.latestAgent : undefined;
   const latestUpdatedAt =
     typeof data?.latestUpdatedAt === "number"
       ? data.latestUpdatedAt
@@ -57,7 +59,11 @@ export function formatVersionConflictMessage(
   const lines: string[] = [err.message];
   const details: string[] = [];
   if (currentVersion !== undefined) details.push(`current: v${currentVersion}`);
-  if (latestSource) details.push(`source: ${latestSource}`);
+  if (latestSource) {
+    details.push(
+      `source: ${latestAgent ? `${latestSource} (${latestAgent})` : latestSource}`
+    );
+  }
   if (latestUpdatedAt !== undefined) {
     details.push(`updated ${formatRelativeTime(latestUpdatedAt)}`);
   }
@@ -77,12 +83,13 @@ export function formatVersionConflictMessage(
 export async function apiRequest<T>(
   baseUrl: string,
   path: string,
-  options: { method?: string; token?: string; body?: unknown } = {}
+  options: { method?: string; token?: string; body?: unknown; agent?: string } = {}
 ): Promise<T> {
   const res = await fetch(`${baseUrl.replace(/\/$/, "")}${path}`, {
     method: options.method || "GET",
     headers: {
       ...(options.token ? { Authorization: `Bearer ${options.token}` } : {}),
+      ...(options.agent ? { "X-Pushdoc-Agent": options.agent } : {}),
       ...(options.body !== undefined
         ? { "Content-Type": "application/json" }
         : {}),

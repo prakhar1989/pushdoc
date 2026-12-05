@@ -41,7 +41,11 @@ import type {
   UserSummary,
   VersionConflictResponse,
 } from "@artifacts/shared";
-import { formatBytes, formatRelativeTime } from "@artifacts/shared/utils";
+import {
+  formatAgentLabel,
+  formatBytes,
+  formatRelativeTime,
+} from "@artifacts/shared/utils";
 import { AgentOnboardingCard } from "../components/AgentOnboardingCard.js";
 import {
   ArtifactSideDrawer,
@@ -100,7 +104,6 @@ import { TeamSettingsDialog } from "../components/TeamSettingsDialog.js";
 import { TokensDialog } from "../components/TokensDialog.js";
 import {
   api,
-  formatSourceLabel,
   getVersionConflict,
   type CommentStatusFilter,
 } from "../lib/api.js";
@@ -2756,12 +2759,11 @@ export function DashboardPage(props: DashboardPageProps) {
       const folderColor = () =>
         item.folderId ? (folderColorById().get(item.folderId) ?? null) : null;
       const mobileMetaLabel = () => {
-        if (!item.version && !item.lastEditSource) return "";
+        const agent = formatAgentLabel(item.lastEditAgent);
+        if (!item.version && !agent) return "";
         const parts: string[] = [];
         if (item.version) parts.push(`v${item.version}`);
-        if (item.lastEditSource) {
-          parts.push(formatSourceLabel(item.lastEditSource));
-        }
+        if (agent) parts.push(agent);
         return parts.join(" · ");
       };
       return (
