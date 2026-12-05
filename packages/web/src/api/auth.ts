@@ -7,6 +7,7 @@ import {
   ensurePrimaryUserEmail,
   syncGitHubUserEmails,
 } from "./user-emails.js";
+import { normalizeUsername, syncGitHubUsername } from "./user-profile.js";
 
 export function getAuthProviders(env: Env) {
   const github = Boolean(env.GITHUB_CLIENT_ID && env.GITHUB_CLIENT_SECRET);
@@ -49,6 +50,15 @@ function buildAuth(env: Env, origin: string) {
     secret:
       env.BETTER_AUTH_SECRET || "artifacts-local-dev-auth-secret-please-change",
     trustedOrigins: [...trustedOrigins],
+    user: {
+      additionalFields: {
+        username: {
+          type: "string",
+          required: false,
+          input: false,
+        },
+      },
+    },
     emailAndPassword: {
       enabled: true,
       disableSignUp: !providers.email,
@@ -59,6 +69,9 @@ function buildAuth(env: Env, origin: string) {
             github: {
               clientId: env.GITHUB_CLIENT_ID!,
               clientSecret: env.GITHUB_CLIENT_SECRET!,
+              mapProfileToUser: (profile) => ({
+                username: normalizeUsername(profile.login),
+              }),
             },
           }
         : {}),
@@ -92,22 +105,36 @@ function buildAuth(env: Env, origin: string) {
         create: {
           after: async (account) => {
             if (account.providerId === "github" && account.accessToken) {
-              await syncGitHubUserEmails(
-                env.DB,
-                account.userId,
-                account.accessToken
-              ).catch(() => undefined);
+              await Promise.all([
+                syncGitHubUserEmails(
+                  env.DB,
+                  account.userId,
+                  account.accessToken
+                ).catch(() => undefined),
+                syncGitHubUsername(
+                  env.DB,
+                  account.userId,
+                  account.accessToken
+                ).catch(() => undefined),
+              ]);
             }
           },
         },
         update: {
           after: async (account) => {
             if (account.providerId === "github" && account.accessToken) {
-              await syncGitHubUserEmails(
-                env.DB,
-                account.userId,
-                account.accessToken
-              ).catch(() => undefined);
+              await Promise.all([
+                syncGitHubUserEmails(
+                  env.DB,
+                  account.userId,
+                  account.accessToken
+                ).catch(() => undefined),
+                syncGitHubUsername(
+                  env.DB,
+                  account.userId,
+                  account.accessToken
+                ).catch(() => undefined),
+              ]);
             }
           },
         },
@@ -143,6 +170,7 @@ interface TokenUserRow {
   email: string;
   name: string | null;
   image: string | null;
+  username: string | null;
 }
 
 export const authMiddleware: MiddlewareHandler<AppEnv> = async (c, next) => {
@@ -160,7 +188,7 @@ export const authMiddleware: MiddlewareHandler<AppEnv> = async (c, next) => {
                 t.team_id, t.team_role, tm.slug AS team_slug, tm.name AS team_name,
                 t.workspace_scope, t.scope_team_id,
                 stm.slug AS scope_team_slug, stm.name AS scope_team_name,
-                u.id AS user_id, u.email, u.name, u.image
+                u.id AS user_id, u.email, u.name, u.image, u.username
          FROM api_tokens t
          JOIN user u ON u.id = t.user_id
          LEFT JOIN teams tm ON tm.id = t.team_id
@@ -204,6 +232,7 @@ export const authMiddleware: MiddlewareHandler<AppEnv> = async (c, next) => {
           email: row.email,
           name: row.name,
           image: row.image,
+          username: normalizeUsername(row.username),
         };
         c.set("user", user);
         if (row.team_id && row.team_role && row.team_slug) {
@@ -276,11 +305,15 @@ export const authMiddleware: MiddlewareHandler<AppEnv> = async (c, next) => {
       // short-circuiting D1 on subsequent requests.
       refreshedCookies = sessionHeaders?.getSetCookie?.() ?? [];
       if (session?.user) {
+        const sessionUsername = (
+          session.user as { username?: string | null }
+        ).username;
         c.set("user", {
           id: session.user.id,
           email: session.user.email,
           name: session.user.name ?? null,
           image: session.user.image ?? null,
+          username: normalizeUsername(sessionUsername),
         });
         c.set("authSource", "session");
       }

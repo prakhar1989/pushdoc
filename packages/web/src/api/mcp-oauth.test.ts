@@ -32,6 +32,7 @@ const MIGRATION_FILES = [
   "0008_user_emails.sql",
   "0009_token_expiry.sql",
   "0010_token_workspace_scope.sql",
+  "0011_user_username.sql",
 ] as const;
 
 const openDatabases: DatabaseSync[] = [];

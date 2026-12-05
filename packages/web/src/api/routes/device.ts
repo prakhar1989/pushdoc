@@ -18,6 +18,7 @@ import {
 import { getAppOrigin, type AppEnv } from "../env.js";
 import { ServiceError } from "../errors.js";
 import { resolveTeamForUser } from "../teams-service.js";
+import { maybeRefreshGitHubUsernameForUser } from "../user-profile.js";
 
 const DEVICE_TTL_MS = 10 * 60 * 1000; // 10 minutes
 
@@ -31,6 +32,7 @@ interface DeviceCodeRow {
   email?: string;
   name?: string | null;
   image?: string | null;
+  username?: string | null;
 }
 
 export const deviceRoutes = new Hono<AppEnv>();
@@ -166,7 +168,7 @@ deviceRoutes.post("/poll", async (c) => {
 
   const now = Date.now();
   const row = await c.env.DB.prepare(
-    `SELECT d.*, u.email, u.name, u.image
+    `SELECT d.*, u.email, u.name, u.image, u.username
      FROM device_codes d
      LEFT JOIN user u ON u.id = d.user_id
      WHERE d.device_code = ?`
@@ -181,6 +183,12 @@ deviceRoutes.post("/poll", async (c) => {
   if (row.status === "pending" || !row.issued_token || !row.user_id) {
     return c.json({ status: "pending" } satisfies DevicePollResponse);
   }
+
+  const username = await maybeRefreshGitHubUsernameForUser(
+    c.env.DB,
+    row.user_id,
+    row.username
+  );
 
   // Consume once and wipe plaintext token from device_codes table
   await c.env.DB.prepare(
@@ -197,6 +205,7 @@ deviceRoutes.post("/poll", async (c) => {
       email: row.email ?? "",
       name: row.name ?? null,
       image: row.image ?? null,
+      username,
     },
   } satisfies DevicePollResponse);
 });

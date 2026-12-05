@@ -51,6 +51,7 @@ const savedEnv: Record<string, string | undefined> = {};
 const ENV_KEYS = [
   "PUSHDOC_URL",
   "PUSHDOC_TOKEN",
+  "PUSHDOC_USER",
   "PUSHDOC_BIN_DIR",
   "ARTIFACTS_URL",
   "ARTIFACTS_TOKEN",
@@ -147,6 +148,7 @@ beforeEach(() => {
   currentHandler = () => ({ status: 200, body: {} });
   process.env.PUSHDOC_URL = baseUrl;
   process.env.PUSHDOC_TOKEN = "tok_test_123";
+  delete process.env.PUSHDOC_USER;
   delete process.env.ARTIFACTS_URL;
   delete process.env.ARTIFACTS_TOKEN;
   process.env.XDG_CONFIG_HOME = configDir;
@@ -1099,3 +1101,344 @@ describe("CLI integration commands", () => {
     expect(revJson.content).toBeUndefined();
   });
 });
+
+describe("Multi-account auth CLI (login, switch, status, logout, --user, PUSHDOC_USER)", () => {
+  async function freshConfigDir(): Promise<string> {
+    const dir = await mkdtemp(join(tmpDir, "multi-auth-"));
+    process.env.XDG_CONFIG_HOME = dir;
+    delete process.env.PUSHDOC_TOKEN;
+    delete process.env.PUSHDOC_USER;
+    return dir;
+  }
+
+  function setupMockUsers() {
+    const byToken: Record<
+      string,
+      {
+        user: {
+          id: string;
+          email: string;
+          name: string;
+          image: null;
+          username: string | null;
+        };
+        tokenScope?: null;
+      }
+    > = {
+      "Bearer tok_prakhar": {
+        user: {
+          id: "u_prakhar",
+          email: "prakhar@example.com",
+          name: "Prakhar",
+          image: null,
+          username: "prakhar1989",
+        },
+        tokenScope: null,
+      },
+      "Bearer tok_prakhar_new": {
+        user: {
+          id: "u_prakhar",
+          email: "prakhar@example.com",
+          name: "Prakhar",
+          image: null,
+          username: "prakhar1989",
+        },
+        tokenScope: null,
+      },
+      "Bearer tok_partner": {
+        user: {
+          id: "u_partner",
+          email: "partner@example.com",
+          name: "Partner",
+          image: null,
+          username: "partner_gh",
+        },
+        tokenScope: null,
+      },
+      "Bearer tok_google_only": {
+        user: {
+          id: "u_google",
+          email: "alex@example.com",
+          name: "Alex",
+          image: null,
+          username: null,
+        },
+        tokenScope: null,
+      },
+    };
+
+    currentHandler = (req) => {
+      if (req.pathname === "/api/me") {
+        const entry = req.authorization ? byToken[req.authorization] : undefined;
+        return {
+          status: 200,
+          body: entry ?? { user: null },
+        };
+      }
+      if (req.pathname === "/api/artifacts" && req.method === "POST") {
+        const entry = req.authorization ? byToken[req.authorization] : undefined;
+        return {
+          status: 201,
+          body: {
+            id: "doc123456789",
+            userId: entry?.user.id ?? "unknown",
+            title: "Test",
+            type: "markdown",
+            visibility: "public",
+            url: `${baseUrl}/a/doc123456789`,
+          },
+        };
+      }
+      if (req.pathname === "/api/auth/device/start" && req.method === "POST") {
+        return {
+          status: 201,
+          body: {
+            deviceCode: "dev_code_1234567890abcdef",
+            userCode: "ABCD-EFGH",
+            verificationUrl: `${baseUrl}/cli-auth?code=ABCD-EFGH`,
+            expiresIn: 600,
+            interval: 2,
+          },
+        };
+      }
+      if (req.pathname === "/api/auth/device/poll" && req.method === "POST") {
+        return {
+          status: 200,
+          body: {
+            status: "approved",
+            token: "tok_partner",
+            user: byToken["Bearer tok_partner"].user,
+          },
+        };
+      }
+      return { status: 404, body: { error: "Not found" } };
+    };
+  }
+
+  it("parses -u / --user and --no-switch flags cleanly", () => {
+    const r1 = parseFlags(["-u", "partner_gh", "spec.md"]);
+    expect(r1.flags.user).toBe("partner_gh");
+    expect(r1.positionals).toEqual(["spec.md"]);
+
+    const r2 = parseFlags(["--no-switch", "--user=prakhar1989"]);
+    expect(r2.flags["no-switch"]).toBe(true);
+    expect(r2.flags.user).toBe("prakhar1989");
+    expect(BOOLEAN_FLAGS.has("no-switch")).toBe(true);
+  });
+
+  it("stores multiple users, switches with positional/-u/2-account toggle, and never leaks tokens in status", async () => {
+    const dir = await freshConfigDir();
+    setupMockUsers();
+
+    // 1. First user signs in
+    const l1 = await invokeCli(["auth", "login", "--token", "tok_prakhar"]);
+    expect(l1.exitCode).toBe(0);
+    expect(l1.stdout).toContain("@prakhar1989");
+
+    // 2. Second user signs in with --no-switch (keeps prakhar1989 active)
+    const l2 = await invokeCli([
+      "auth",
+      "login",
+      "--token",
+      "tok_partner",
+      "--no-switch",
+    ]);
+    expect(l2.exitCode).toBe(0);
+    expect(l2.stdout).toContain("@partner_gh");
+    expect(l2.stdout).toContain("active account remains @prakhar1989");
+
+    // 3. auth status --json lists both accounts and never includes raw tokens
+    const statusJsonRes = await invokeCli(["auth", "status", "--json"]);
+    expect(statusJsonRes.exitCode).toBe(0);
+    expect(statusJsonRes.stdout).not.toContain("tok_prakhar");
+    expect(statusJsonRes.stdout).not.toContain("tok_partner");
+    const statusJson = JSON.parse(statusJsonRes.stdout);
+    expect(statusJson.endpoints).toHaveLength(1);
+    expect(statusJson.endpoints[0].active).toBe("prakhar1989");
+    expect(statusJson.endpoints[0].accounts.map((a: { key: string }) => a.key)).toEqual([
+      "prakhar1989",
+      "partner_gh",
+    ]);
+
+    // 4. Bare `pushdoc auth switch` toggles between the 2 accounts
+    const toggle1 = await invokeCli(["auth", "switch"]);
+    expect(toggle1.exitCode).toBe(0);
+    expect(toggle1.stdout).toContain("Switched active account to @partner_gh");
+
+    // whoami now uses partner_gh
+    recordedRequests = [];
+    const who1 = await invokeCli(["whoami"]);
+    expect(who1.exitCode).toBe(0);
+    expect(who1.stdout).toContain("@partner_gh");
+    expect(recordedRequests[0].authorization).toBe("Bearer tok_partner");
+
+    // 5. Switch back via `-u @prakhar1989` (leading @ & case-insensitive)
+    const sw2 = await invokeCli(["auth", "switch", "-u", "@PRAKHAR1989"]);
+    expect(sw2.exitCode).toBe(0);
+    expect(sw2.stdout).toContain("Switched active account to @prakhar1989");
+
+    // 6. Switch via email also works
+    const sw3 = await invokeCli(["auth", "switch", "partner@example.com"]);
+    expect(sw3.exitCode).toBe(0);
+    expect(sw3.stdout).toContain("Switched active account to @partner_gh");
+
+    // 7. Re-logging in as prakhar1989 replaces token in place (still 1 token per user)
+    const l3 = await invokeCli(["auth", "login", "--token", "tok_prakhar_new"]);
+    expect(l3.exitCode).toBe(0);
+    const { readFileSync } = await import("node:fs");
+    const saved = JSON.parse(
+      readFileSync(join(dir, "pushdoc", "config.json"), "utf8")
+    );
+    expect(Object.keys(saved.endpoints[baseUrl].accounts)).toEqual([
+      "prakhar1989",
+      "partner_gh",
+    ]);
+    expect(saved.endpoints[baseUrl].accounts.prakhar1989.token).toBe(
+      "tok_prakhar_new"
+    );
+  });
+
+  it("enforces resolution precedence: --user > PUSHDOC_TOKEN > PUSHDOC_USER > active", async () => {
+    await freshConfigDir();
+    setupMockUsers();
+
+    await invokeCli(["auth", "login", "--token", "tok_prakhar"]);
+    await invokeCli(["auth", "login", "--token", "tok_partner", "--no-switch"]);
+
+    // Active is prakhar1989
+    recordedRequests = [];
+    const rActive = await invokeCli(["push", sampleMdPath]);
+    expect(rActive.exitCode).toBe(0);
+    expect(recordedRequests[0].authorization).toBe("Bearer tok_prakhar");
+
+    // PUSHDOC_USER overrides active without mutating config.json
+    process.env.PUSHDOC_USER = "partner_gh";
+    recordedRequests = [];
+    const rEnvUser = await invokeCli(["push", sampleMdPath]);
+    expect(rEnvUser.exitCode).toBe(0);
+    expect(recordedRequests[0].authorization).toBe("Bearer tok_partner");
+
+    // PUSHDOC_TOKEN overrides PUSHDOC_USER
+    process.env.PUSHDOC_TOKEN = "tok_google_only";
+    recordedRequests = [];
+    const rEnvToken = await invokeCli(["whoami", "--json"]);
+    expect(rEnvToken.exitCode).toBe(0);
+    expect(recordedRequests[0].authorization).toBe("Bearer tok_google_only");
+    expect(JSON.parse(rEnvToken.stdout).source).toBe("env_token");
+
+    // Explicit --user / -u flag wins over PUSHDOC_TOKEN and PUSHDOC_USER
+    recordedRequests = [];
+    const rFlag = await invokeCli(["whoami", "-u", "prakhar1989", "--json"]);
+    expect(rFlag.exitCode).toBe(0);
+    expect(recordedRequests[0].authorization).toBe("Bearer tok_prakhar");
+    expect(JSON.parse(rFlag.stdout).source).toBe("flag");
+
+    // Unknown --user errors clearly instead of falling back
+    const rMissing = await invokeCli(["push", sampleMdPath, "--user", "nobody"]);
+    expect(rMissing.exitCode).toBe(1);
+    expect(rMissing.stderr).toContain('Account "nobody" not found');
+    expect(rMissing.stderr).toContain("@prakhar1989");
+    expect(rMissing.stderr).toContain("@partner_gh");
+  });
+
+  it("leaves active account unset when logging out the active user (no auto-switch)", async () => {
+    await freshConfigDir();
+    setupMockUsers();
+
+    await invokeCli(["auth", "login", "--token", "tok_prakhar"]);
+    await invokeCli(["auth", "login", "--token", "tok_partner"]);
+    // Active is now partner_gh
+
+    // Log out active user (no argument)
+    const out = await invokeCli(["auth", "logout"]);
+    expect(out.exitCode).toBe(0);
+    expect(out.stdout).toContain("Logged out @partner_gh");
+    expect(out.stdout).toContain("No active account is set");
+    expect(out.stdout).toContain("@prakhar1989");
+
+    // Running push or whoami now fails cleanly rather than silently using prakhar1989
+    const blocked = await invokeCli(["whoami"]);
+    expect(blocked.exitCode).toBe(1);
+    expect(blocked.stderr).toContain("No active account");
+    expect(blocked.stderr).toContain("pushdoc auth switch");
+
+    // Explicit --user still works even with no active account
+    recordedRequests = [];
+    const explicit = await invokeCli(["whoami", "--user", "prakhar1989"]);
+    expect(explicit.exitCode).toBe(0);
+    expect(recordedRequests[0].authorization).toBe("Bearer tok_prakhar");
+
+    // Running `pushdoc auth switch` with 1 remaining account activates it
+    const reactivate = await invokeCli(["auth", "switch"]);
+    expect(reactivate.exitCode).toBe(0);
+    expect(reactivate.stdout).toContain("Switched active account to @prakhar1989");
+  });
+
+  it("falls back to email for non-GitHub users and errors on ambiguous non-TTY switch with 3+ accounts", async () => {
+    await freshConfigDir();
+    setupMockUsers();
+
+    await invokeCli(["auth", "login", "--token", "tok_prakhar"]);
+    await invokeCli(["auth", "login", "--token", "tok_partner"]);
+    const lGoogle = await invokeCli(["auth", "login", "--token", "tok_google_only"]);
+    expect(lGoogle.exitCode).toBe(0);
+    expect(lGoogle.stdout).toContain("alex@example.com");
+
+    // 3 accounts + no argument in non-TTY errors cleanly with saved handles
+    const ambig = await invokeCli(["auth", "switch"]);
+    expect(ambig.exitCode).toBe(1);
+    expect(ambig.stderr).toContain("Multiple accounts found");
+    expect(ambig.stderr).toContain("alex@example.com");
+
+    // Logging out a non-active user preserves current active user (alex@example.com)
+    const logoutOther = await invokeCli(["auth", "logout", "partner_gh"]);
+    expect(logoutOther.exitCode).toBe(0);
+    const statusAfter = JSON.parse(
+      (await invokeCli(["auth", "status", "--json"])).stdout
+    );
+    expect(statusAfter.endpoints[0].active).toBe("alex@example.com");
+
+    // --all clears all accounts
+    const logoutAll = await invokeCli(["auth", "logout", "--all"]);
+    expect(logoutAll.exitCode).toBe(0);
+    expect(logoutAll.stdout).toContain("Logged out 2 accounts");
+  });
+
+  it("migrates a legacy v1 config.json seamlessly without losing the existing login", async () => {
+    const dir = await freshConfigDir();
+    setupMockUsers();
+
+    // Seed a legacy v1 config.json for prakhar1989
+    const { mkdirSync, writeFileSync } = await import("node:fs");
+    mkdirSync(join(dir, "pushdoc"), { recursive: true });
+    writeFileSync(
+      join(dir, "pushdoc", "config.json"),
+      JSON.stringify({ url: baseUrl, token: "tok_prakhar" }),
+      "utf8"
+    );
+
+    // Partner runs device login (--no-wait then --wait)
+    const startRes = await invokeCli([
+      "auth",
+      "login",
+      "--no-wait",
+      "--no-browser",
+      "--json",
+    ]);
+    expect(startRes.exitCode).toBe(0);
+
+    const waitRes = await invokeCli(["auth", "login", "--wait", "--no-browser"]);
+    expect(waitRes.exitCode).toBe(0);
+    expect(waitRes.stdout).toContain("@partner_gh");
+
+    // Both prakhar1989 (migrated from v1) and partner_gh are now saved
+    const statusRes = await invokeCli(["auth", "status", "--json"]);
+    expect(statusRes.exitCode).toBe(0);
+    const parsed = JSON.parse(statusRes.stdout);
+    expect(parsed.endpoints[0].active).toBe("partner_gh");
+    expect(
+      parsed.endpoints[0].accounts.map((a: { key: string }) => a.key).sort()
+    ).toEqual(["partner_gh", "prakhar1989"]);
+  });
+});
+

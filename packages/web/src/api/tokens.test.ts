@@ -34,6 +34,7 @@ const MIGRATION_FILES = [
   "0008_user_emails.sql",
   "0009_token_expiry.sql",
   "0010_token_workspace_scope.sql",
+  "0011_user_username.sql",
 ] as const;
 
 function toSqlParam(v: unknown): SQLInputValue {
@@ -811,4 +812,102 @@ describe("workspace-scoped personal API tokens", () => {
     );
     expect(blockedApprove.status).toBe(403);
   });
+
+  it("exposes user.username via authMiddleware and device poll, and lazily backfills from GitHub", async () => {
+    const { app, env, sqlite, permanentToken } = await createTestApp();
+    const { maybeRefreshGitHubUsernameForUser } = await import(
+      "./user-profile.js"
+    );
+
+    // Seed a stored GitHub OAuth account for user-1 (username starts NULL)
+    const nowIso = new Date().toISOString();
+    sqlite
+      .prepare(
+        `INSERT INTO account (id, accountId, providerId, userId, accessToken, createdAt, updatedAt)
+         VALUES (?, ?, 'github', ?, ?, ?, ?)`
+      )
+      .run("acc-1", "12345", "user-1", "gho_test_access_token", nowIso, nowIso);
+
+    let githubCalls = 0;
+    const mockFetch: typeof fetch = async (input) => {
+      githubCalls++;
+      expect(String(input)).toBe("https://api.github.com/user");
+      return new Response(JSON.stringify({ login: "prakhar1989" }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    };
+
+    // First call fetches from GitHub and persists to user.username
+    const resolved1 = await maybeRefreshGitHubUsernameForUser(
+      env.DB,
+      "user-1",
+      null,
+      mockFetch
+    );
+    expect(resolved1).toBe("prakhar1989");
+    expect(githubCalls).toBe(1);
+
+    // Second call with currentUsername short-circuits without hitting GitHub
+    const resolved2 = await maybeRefreshGitHubUsernameForUser(
+      env.DB,
+      "user-1",
+      resolved1,
+      mockFetch
+    );
+    expect(resolved2).toBe("prakhar1989");
+    expect(githubCalls).toBe(1);
+
+    // /api/me via authMiddleware now includes username
+    const meRes = await app.request(
+      "/api/me",
+      { headers: { Authorization: `Bearer ${permanentToken}` } },
+      env
+    );
+    expect(meRes.status).toBe(200);
+    const meBody = (await meRes.json()) as {
+      user: { id: string; username: string | null };
+    };
+    expect(meBody.user.username).toBe("prakhar1989");
+
+    // Device poll also returns user.username
+    const startRes = await app.request(
+      "/api/auth/device/start",
+      { method: "POST" },
+      env
+    );
+    const started = (await startRes.json()) as {
+      deviceCode: string;
+      userCode: string;
+    };
+    await app.request(
+      "/api/auth/device/approve",
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${permanentToken}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ userCode: started.userCode }),
+      },
+      env
+    );
+    const pollRes = await app.request(
+      "/api/auth/device/poll",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ deviceCode: started.deviceCode }),
+      },
+      env
+    );
+    expect(pollRes.status).toBe(200);
+    const polled = (await pollRes.json()) as {
+      status: string;
+      user: { username: string | null };
+    };
+    expect(polled.status).toBe("approved");
+    expect(polled.user.username).toBe("prakhar1989");
+  });
 });
+

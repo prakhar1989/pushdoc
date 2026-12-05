@@ -59,6 +59,19 @@ Then run:
 
 With `PUSHDOC_TOKEN` set, the CLI works without `login`. Team bot tokens automatically scope all publishes and reads to their team (`source: "ci"`). Do not echo the token back into chat or logs. If network access is restricted, `{{ORIGIN}}` must be allow-listed.
 
+### Multiple accounts on a shared machine
+
+The CLI stores multiple logged-in accounts (keyed by GitHub username, falling back to email) without overwriting existing logins:
+
+```bash
+pushdoc auth status                  # list saved accounts (* = active)
+pushdoc auth switch [<username>]     # switch active account (toggles if 2 exist)
+pushdoc auth logout [<username>]     # remove saved account (leaves active unset)
+pushdoc push ./doc.md --user alice   # target a saved account without changing global active
+```
+
+Set `PUSHDOC_USER=<username>` in a shell or agent session to scope all commands in that session to one saved account without affecting concurrent sessions.
+
 ## Publishing & Team Workspaces
 
 ```bash

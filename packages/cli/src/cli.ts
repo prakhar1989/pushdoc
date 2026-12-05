@@ -4,6 +4,7 @@ import { existsSync, realpathSync } from "node:fs";
 import { chmod, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, extname, join, resolve } from "node:path";
+import { createInterface } from "node:readline/promises";
 import { fileURLToPath } from "node:url";
 import {
   formatBytes,
@@ -25,12 +26,22 @@ import {
 } from "@artifacts/shared";
 import {
   clearPendingLogin,
+  findAccountKey,
+  formatAccountHandle,
   getConfigPath,
+  LEGACY_ACCOUNT_KEY,
   loadConfig,
   loadPendingLogin,
+  normalizeEndpointUrl,
+  readConfigStore,
+  removeAccount,
   savePendingLogin,
-  saveConfig,
+  upsertAccount,
+  writeConfigStore,
   type PendingLogin,
+  type PushdocConfigV2,
+  type StoredAccount,
+  type StoredTokenScope,
 } from "./config.js";
 
 const DEFAULT_URL = "https://pushdoc.dev";
@@ -39,11 +50,19 @@ function printHelp() {
   console.log(`pushdoc — Publish and share HTML & Markdown docs
 
 Usage:
-  pushdoc login [--url <url>] [--token <token>]     Sign in via browser device flow or token
+  pushdoc auth login [--url <url>] [--token <token>] [--no-switch]
+                                                    Add/update a logged-in account (alias: pushdoc login)
     --no-wait                                       Print verification URL + code and exit (for agents)
     --wait [--timeout <sec>]                        Finish a --no-wait login (exit 2 = still pending)
     --no-browser                                    Don't try to open a browser
-  pushdoc whoami                                    Show signed-in account & endpoint
+    --no-switch                                     Save account without changing the active account
+  pushdoc auth switch [<user> | -u <user>] [--url <url>] [--json]
+                                                    Switch the active logged-in account (toggles if 2 accounts)
+  pushdoc auth status [--url <url>] [--json]        List all logged-in accounts and active overrides
+  pushdoc auth logout [<user> | --all] [--url <url>] [--json]
+                                                    Remove a saved account (does not auto-switch)
+  pushdoc login [--url <url>] [--token <token>]     Alias for \`pushdoc auth login\`
+  pushdoc whoami [--user <user>] [--json]           Show signed-in account & endpoint
   pushdoc teams [--json]                            List Team workspaces you belong to
   pushdoc push <file|-> [options]                   Publish or update a doc
     --title <title>                                 Title (defaults to filename)
@@ -84,9 +103,14 @@ Usage:
                                                     Self-update CLI & agent SKILL.md (preserves login)
   pushdoc install-skill [--dir <path>]              Install SKILL.md for coding agents
 
+Global options (for authenticated commands):
+  -u, --user <username|email>                       Use a specific saved account without switching global active
+  --url <url>                                       Override API base URL
+
 Environment variables:
   PUSHDOC_URL                                       Override API base URL
-  PUSHDOC_TOKEN                                     Override Bearer API token`);
+  PUSHDOC_TOKEN                                     Override Bearer API token
+  PUSHDOC_USER                                      Select a saved account by username or email for this shell`);
 }
 
 export const BOOLEAN_FLAGS = new Set([
@@ -96,6 +120,7 @@ export const BOOLEAN_FLAGS = new Set([
   "no-wait",
   "no-browser",
   "no-skill",
+  "no-switch",
   "unfiled",
   "open",
   "resolved",
@@ -214,6 +239,14 @@ export function parseFlags(args: string[]) {
         flags.out = true;
       } else {
         flags.out = next;
+        i++;
+      }
+    } else if (arg === "-u") {
+      const next = args[i + 1];
+      if (!next || (next.startsWith("--") && next !== "-")) {
+        flags.user = true;
+      } else {
+        flags.user = next;
         i++;
       }
     } else {
@@ -387,16 +420,204 @@ async function apiRequest<T>(
   return (raw ?? {}) as T;
 }
 
-async function requireSession(urlOverride?: string) {
-  const cfg = await loadConfig();
-  const url = (urlOverride || cfg.url || DEFAULT_URL).replace(/\/$/, "");
-  const token = cfg.token || "";
-  if (!token) {
+interface MeResponse {
+  user: UserSummary | null;
+  tokenScope?: StoredTokenScope | null;
+}
+
+type SessionSource = "flag" | "env_token" | "env_user" | "active";
+
+interface ResolvedSession {
+  url: string;
+  token: string;
+  accountKey: string | null;
+  account: StoredAccount | null;
+  source: SessionSource;
+}
+
+function resolveTargetEndpointUrl(
+  store: PushdocConfigV2,
+  urlOverride?: string
+): string {
+  const explicit =
+    (urlOverride && urlOverride.trim()) ||
+    process.env.PUSHDOC_URL?.trim() ||
+    process.env.ARTIFACTS_URL?.trim();
+  if (explicit) return normalizeEndpointUrl(explicit);
+  if (store.defaultUrl) return normalizeEndpointUrl(store.defaultUrl);
+  const first = Object.keys(store.endpoints)[0];
+  return first || DEFAULT_URL;
+}
+
+function formatAvailableAccounts(
+  store: PushdocConfigV2,
+  url: string
+): string {
+  const ep = store.endpoints[url];
+  if (!ep) return "(none)";
+  const keys = Object.keys(ep.accounts);
+  if (keys.length === 0) return "(none)";
+  return keys.map((k) => formatAccountHandle(k, ep.accounts[k])).join(", ");
+}
+
+function formatScopeLabel(scope: StoredTokenScope): string {
+  if (scope.workspaceScope === "personal") {
+    return "Personal workspace only";
+  }
+  const label = scope.teamName
+    ? `${scope.teamName} (${scope.teamSlug})`
+    : scope.teamSlug || scope.teamId || "team";
+  const botSuffix = scope.isBot ? ` [${scope.role ?? "bot"} bot]` : "";
+  return `Team ${label}${botSuffix}`;
+}
+
+function formatUserIdentity(user: UserSummary): string {
+  if (user.username) {
+    const details = [user.email, user.name].filter(Boolean).join(" · ");
+    return details ? `@${user.username} (${details})` : `@${user.username}`;
+  }
+  return `${user.email}${user.name ? ` (${user.name})` : ""}`;
+}
+
+/**
+ * If `~/.config/pushdoc/config.json` is still in legacy v1 `{ url, token }` format,
+ * resolves the existing token's identity via `/api/me` (best-effort) and upgrades
+ * the file to v2 so existing logins are preserved when adding another account.
+ */
+async function migrateLegacyConfigIfNeeded(): Promise<PushdocConfigV2> {
+  const loaded = await readConfigStore();
+  if (!loaded.isLegacyV1 || !loaded.legacyEntry) {
+    return loaded.store;
+  }
+
+  const { url, token } = loaded.legacyEntry;
+  const store = loaded.store;
+  try {
+    const res = await apiRequest<MeResponse>(url, "/api/me", { token });
+    if (res.user) {
+      const ep = store.endpoints[url];
+      if (ep?.accounts[LEGACY_ACCOUNT_KEY]) {
+        delete ep.accounts[LEGACY_ACCOUNT_KEY];
+        if (ep.active === LEGACY_ACCOUNT_KEY) {
+          ep.active = null;
+        }
+      }
+      upsertAccount(
+        store,
+        url,
+        {
+          token,
+          userId: res.user.id,
+          username: res.user.username ?? null,
+          email: res.user.email,
+          name: res.user.name,
+          tokenScope: res.tokenScope ?? null,
+        },
+        { setActive: true }
+      );
+    }
+  } catch {
+    // Offline or revoked legacy token — preserve under "default" so it is not dropped
+  }
+  await writeConfigStore(store);
+  return store;
+}
+
+async function requireSession(
+  flags: Record<string, string | boolean> = {}
+): Promise<ResolvedSession> {
+  const urlOverride = parseOptionalStringFlag(flags.url, "--url");
+  const userOverride = parseOptionalStringFlag(flags.user, "--user");
+
+  let loaded = await readConfigStore();
+  const envToken = (
+    process.env.PUSHDOC_TOKEN ||
+    process.env.ARTIFACTS_TOKEN ||
+    ""
+  ).trim();
+  const envUser = process.env.PUSHDOC_USER?.trim() || "";
+
+  // If selecting a named account while still on a legacy v1 config, migrate first
+  // so `--user <handle>` / `PUSHDOC_USER=<handle>` can match the existing login.
+  if (loaded.isLegacyV1 && (userOverride || (!envToken && envUser))) {
+    const migrated = await migrateLegacyConfigIfNeeded();
+    loaded = { store: migrated, isLegacyV1: false };
+  }
+
+  const store = loaded.store;
+  const url = resolveTargetEndpointUrl(store, urlOverride);
+  const endpoint = store.endpoints[url];
+
+  // 1. Explicit --user / -u flag always wins
+  if (userOverride) {
+    const key = findAccountKey(endpoint, userOverride);
+    if (!key || !endpoint?.accounts[key]) {
+      const available = formatAvailableAccounts(store, url);
+      throw new Error(
+        `Account "${userOverride}" not found for ${url}. Saved accounts: ${available}. Run \`pushdoc auth login\` to add it.`
+      );
+    }
+    return {
+      url,
+      token: endpoint.accounts[key].token,
+      accountKey: key,
+      account: endpoint.accounts[key],
+      source: "flag",
+    };
+  }
+
+  // 2. Raw token override in environment (CI / bot tokens)
+  if (envToken) {
+    return {
+      url,
+      token: envToken,
+      accountKey: null,
+      account: null,
+      source: "env_token",
+    };
+  }
+
+  // 3. Session-scoped PUSHDOC_USER environment variable
+  if (envUser) {
+    const key = findAccountKey(endpoint, envUser);
+    if (!key || !endpoint?.accounts[key]) {
+      const available = formatAvailableAccounts(store, url);
+      throw new Error(
+        `PUSHDOC_USER="${envUser}" not found for ${url}. Saved accounts: ${available}. Run \`pushdoc auth login\` to add it or unset PUSHDOC_USER.`
+      );
+    }
+    return {
+      url,
+      token: endpoint.accounts[key].token,
+      accountKey: key,
+      account: endpoint.accounts[key],
+      source: "env_user",
+    };
+  }
+
+  // 4. Active account in config.json
+  const activeKey = endpoint?.active ?? null;
+  if (activeKey && endpoint?.accounts[activeKey]) {
+    return {
+      url,
+      token: endpoint.accounts[activeKey].token,
+      accountKey: activeKey,
+      account: endpoint.accounts[activeKey],
+      source: "active",
+    };
+  }
+
+  const remainingKeys = endpoint ? Object.keys(endpoint.accounts) : [];
+  if (remainingKeys.length > 0) {
+    const available = formatAvailableAccounts(store, url);
     throw new Error(
-      "Not logged in. Run `pushdoc login` (agents: `pushdoc login --no-wait`, then `pushdoc login --wait`) or set PUSHDOC_TOKEN."
+      `No active account for ${url}. Saved accounts: ${available}. Run \`pushdoc auth switch <user>\` or pass \`--user <user>\`.`
     );
   }
-  return { url, token };
+
+  throw new Error(
+    "Not logged in. Run `pushdoc login` (agents: `pushdoc login --no-wait`, then `pushdoc login --wait`) or set PUSHDOC_TOKEN."
+  );
 }
 
 /** Exit code used by `login --wait --timeout` when approval is still pending. */
@@ -404,7 +625,10 @@ const EXIT_PENDING = 2;
 
 class PendingError extends Error {}
 
-async function startDeviceLogin(baseUrl: string): Promise<PendingLogin> {
+async function startDeviceLogin(
+  baseUrl: string,
+  noSwitch: boolean
+): Promise<PendingLogin> {
   const start = await apiRequest<DeviceStartResponse>(
     baseUrl,
     "/api/auth/device/start",
@@ -417,14 +641,73 @@ async function startDeviceLogin(baseUrl: string): Promise<PendingLogin> {
     verificationUrl: start.verificationUrl,
     expiresAt: Date.now() + start.expiresIn * 1000,
     interval: Math.max(start.interval || 2, 2),
+    ...(noSwitch ? { noSwitch: true } : {}),
   };
   await savePendingLogin(pending);
   return pending;
 }
 
+async function saveAuthenticatedAccount(params: {
+  url: string;
+  token: string;
+  user: UserSummary;
+  tokenScope?: StoredTokenScope | null;
+  noSwitch: boolean;
+  json: boolean;
+}) {
+  const store = await migrateLegacyConfigIfNeeded();
+  const prevActive = store.endpoints[normalizeEndpointUrl(params.url)]?.active ?? null;
+  const { key } = upsertAccount(
+    store,
+    params.url,
+    {
+      token: params.token,
+      userId: params.user.id,
+      username: params.user.username ?? null,
+      email: params.user.email,
+      name: params.user.name,
+      tokenScope: params.tokenScope ?? null,
+    },
+    { setActive: !params.noSwitch }
+  );
+  await writeConfigStore(store);
+  const endpoint = store.endpoints[normalizeEndpointUrl(params.url)];
+  const activeKey = endpoint?.active ?? null;
+
+  if (params.json) {
+    console.log(
+      JSON.stringify(
+        {
+          ok: true,
+          url: normalizeEndpointUrl(params.url),
+          account: key,
+          active: activeKey,
+          switched: activeKey === key,
+          user: params.user,
+          ...(params.tokenScope ? { tokenScope: params.tokenScope } : {}),
+          configPath: getConfigPath(),
+        },
+        null,
+        2
+      )
+    );
+    return;
+  }
+
+  const label = formatUserIdentity(params.user);
+  const activeNote =
+    params.noSwitch && prevActive && prevActive !== key
+      ? ` (active account remains ${formatAccountHandle(prevActive, endpoint?.accounts[prevActive])})`
+      : "";
+  console.log(
+    `Signed in as ${label} (${normalizeEndpointUrl(params.url)}). Saved to ${getConfigPath()}${activeNote}`
+  );
+}
+
 async function waitForDeviceLogin(
   pending: PendingLogin,
-  timeoutSec: number | null
+  timeoutSec: number | null,
+  options: { noSwitch: boolean; json: boolean }
 ): Promise<void> {
   const intervalMs = pending.interval * 1000;
   const deadline =
@@ -440,11 +723,27 @@ async function waitForDeviceLogin(
     );
 
     if (poll.status === "approved") {
-      await saveConfig({ url: pending.url, token: poll.token });
+      let user = poll.user;
+      let tokenScope: StoredTokenScope | null = null;
+      try {
+        const me = await apiRequest<MeResponse>(pending.url, "/api/me", {
+          token: poll.token,
+        });
+        if (me.user) user = me.user;
+        tokenScope = me.tokenScope ?? null;
+      } catch {
+        // Poll payload already includes user details; proceed even if /api/me fails
+      }
+
+      await saveAuthenticatedAccount({
+        url: pending.url,
+        token: poll.token,
+        user,
+        tokenScope,
+        noSwitch: Boolean(options.noSwitch || pending.noSwitch),
+        json: options.json,
+      });
       await clearPendingLogin();
-      console.log(
-        `Signed in as ${poll.user.email} (${pending.url}). Saved to ${getConfigPath()}`
-      );
       return;
     }
     if (poll.status === "expired") {
@@ -487,28 +786,29 @@ function parseTimeout(flags: Record<string, string | boolean>): number | null {
 }
 
 async function cmdLogin(flags: Record<string, string | boolean>) {
-  const cfg = await loadConfig();
-  const baseUrl = (
-    (typeof flags.url === "string" ? flags.url : "") ||
-    cfg.url ||
-    DEFAULT_URL
-  ).replace(/\/$/, "");
+  const { store } = await readConfigStore();
+  const baseUrl = resolveTargetEndpointUrl(
+    store,
+    typeof flags.url === "string" ? flags.url : undefined
+  );
+  const noSwitch = flags["no-switch"] === true;
+  const jsonMode = flags.json === true;
 
   if (typeof flags.token === "string" && flags.token.trim()) {
     const token = flags.token.trim();
-    const res = await apiRequest<{ user: UserSummary | null }>(
-      baseUrl,
-      "/api/me",
-      { token }
-    );
+    const res = await apiRequest<MeResponse>(baseUrl, "/api/me", { token });
     if (!res.user) {
       throw new Error("Invalid or revoked API token.");
     }
-    await saveConfig({ url: baseUrl, token });
+    await saveAuthenticatedAccount({
+      url: baseUrl,
+      token,
+      user: res.user,
+      tokenScope: res.tokenScope ?? null,
+      noSwitch,
+      json: jsonMode,
+    });
     await clearPendingLogin();
-    console.log(
-      `Signed in as ${res.user.email} (${baseUrl}). Saved to ${getConfigPath()}`
-    );
     return;
   }
   if (flags.token === true) {
@@ -527,15 +827,15 @@ async function cmdLogin(flags: Record<string, string | boolean>) {
         "No pending login found (or it expired). Start one with `pushdoc login --no-wait`."
       );
     }
-    await waitForDeviceLogin(pending, timeoutSec);
+    await waitForDeviceLogin(pending, timeoutSec, { noSwitch, json: jsonMode });
     return;
   }
 
-  const pending = await startDeviceLogin(baseUrl);
+  const pending = await startDeviceLogin(baseUrl, noSwitch);
 
   // Step 1 of the agent flow: print URL + code and exit immediately
   if (flags["no-wait"]) {
-    if (flags.json) {
+    if (jsonMode) {
       console.log(
         JSON.stringify(
           {
@@ -564,24 +864,427 @@ async function cmdLogin(flags: Record<string, string | boolean>) {
     "Waiting for approval... (coding agents: use `pushdoc login --no-wait` then `pushdoc login --wait`)\n"
   );
   if (openBrowser) tryOpenBrowser(pending.verificationUrl);
-  await waitForDeviceLogin(pending, timeoutSec);
+  await waitForDeviceLogin(pending, timeoutSec, { noSwitch, json: jsonMode });
+}
+
+function printAuthHelp() {
+  console.log(`Usage:
+  pushdoc auth login [--url <url>] [--token <token>] [--no-switch] [--no-wait | --wait]
+                                              Sign in and save an account
+  pushdoc auth switch [<user> | -u <user>] [--url <url>] [--json]
+                                              Switch the active account (toggles automatically when 2 accounts exist)
+  pushdoc auth status [--url <url>] [--json]  List all saved accounts and active overrides
+  pushdoc auth logout [<user> | --all] [--url <url>] [--json]
+                                              Remove a saved account (leaves active unset if active was removed)`);
+}
+
+function resolveRequestedUser(
+  positionalUser: string | undefined,
+  flags: Record<string, string | boolean>
+): string | undefined {
+  const fromFlag = parseOptionalStringFlag(flags.user, "--user");
+  const fromPos = positionalUser?.trim() || undefined;
+  if (fromFlag && fromPos && fromFlag.toLowerCase() !== fromPos.toLowerCase()) {
+    throw new Error(
+      `Conflicting account arguments: "${fromPos}" and --user "${fromFlag}". Specify only one.`
+    );
+  }
+  return fromFlag || fromPos;
+}
+
+async function promptForAccountChoice(
+  url: string,
+  keys: string[],
+  accounts: Record<string, StoredAccount>,
+  activeKey: string | null
+): Promise<string> {
+  console.error(`Select an account for ${url}:`);
+  keys.forEach((key, idx) => {
+    const acc = accounts[key];
+    const handle = formatAccountHandle(key, acc);
+    const email = acc?.email && acc.email !== key ? ` (${acc.email})` : "";
+    const marker = key === activeKey ? " [active]" : "";
+    console.error(`  ${idx + 1}. ${handle}${email}${marker}`);
+  });
+  const rl = createInterface({
+    input: process.stdin,
+    output: process.stderr,
+  });
+  try {
+    const answer = (await rl.question(`Enter number (1-${keys.length}): `)).trim();
+    const index = Number(answer);
+    if (!Number.isInteger(index) || index < 1 || index > keys.length) {
+      throw new Error(`Invalid selection "${answer}".`);
+    }
+    return keys[index - 1];
+  } finally {
+    rl.close();
+  }
+}
+
+async function cmdAuthSwitch(
+  positionals: string[],
+  flags: Record<string, string | boolean>
+) {
+  const store = await migrateLegacyConfigIfNeeded();
+  const urlOverride = parseOptionalStringFlag(flags.url, "--url");
+  const url = resolveTargetEndpointUrl(store, urlOverride);
+  const endpoint = store.endpoints[url];
+  const keys = endpoint ? Object.keys(endpoint.accounts) : [];
+
+  if (!endpoint || keys.length === 0) {
+    throw new Error(
+      `No logged-in accounts for ${url}. Run \`pushdoc auth login\` first.`
+    );
+  }
+
+  const requested = resolveRequestedUser(positionals[0], flags);
+  let targetKey: string;
+
+  if (requested) {
+    const matched = findAccountKey(endpoint, requested);
+    if (!matched) {
+      const available = formatAvailableAccounts(store, url);
+      throw new Error(
+        `Account "${requested}" not found for ${url}. Saved accounts: ${available}.`
+      );
+    }
+    targetKey = matched;
+  } else if (keys.length === 1) {
+    targetKey = keys[0];
+  } else if (keys.length === 2 && endpoint.active && endpoint.accounts[endpoint.active]) {
+    targetKey = keys[0] === endpoint.active ? keys[1] : keys[0];
+  } else if (process.stdin.isTTY && process.stdout.isTTY && !flags.json) {
+    targetKey = await promptForAccountChoice(
+      url,
+      keys,
+      endpoint.accounts,
+      endpoint.active
+    );
+  } else {
+    const available = formatAvailableAccounts(store, url);
+    throw new Error(
+      `Multiple accounts found for ${url}. Specify one: \`pushdoc auth switch <user>\`. Saved accounts: ${available}.`
+    );
+  }
+
+  const previousActive = endpoint.active;
+  const changed = previousActive !== targetKey || store.defaultUrl !== url;
+  endpoint.active = targetKey;
+  store.defaultUrl = url;
+  if (changed) {
+    await writeConfigStore(store);
+  }
+
+  const acc = endpoint.accounts[targetKey];
+  if (flags.json) {
+    console.log(
+      JSON.stringify(
+        {
+          ok: true,
+          url,
+          active: targetKey,
+          previousActive,
+          changed,
+          account: {
+            key: targetKey,
+            username: acc.username ?? null,
+            email: acc.email ?? null,
+            name: acc.name ?? null,
+            userId: acc.userId ?? null,
+            tokenScope: acc.tokenScope ?? null,
+          },
+        },
+        null,
+        2
+      )
+    );
+    return;
+  }
+
+  const handle = formatAccountHandle(targetKey, acc);
+  const emailSuffix =
+    acc.email && acc.email.toLowerCase() !== targetKey.toLowerCase()
+      ? ` (${acc.email})`
+      : "";
+  if (!changed) {
+    console.log(`Already using ${handle}${emailSuffix} (${url}).`);
+  } else {
+    console.log(`Switched active account to ${handle}${emailSuffix} (${url}).`);
+  }
+
+  if (process.env.PUSHDOC_TOKEN?.trim() || process.env.ARTIFACTS_TOKEN?.trim()) {
+    console.error(
+      "Note: PUSHDOC_TOKEN is set in this shell and takes precedence over the active account."
+    );
+  } else if (process.env.PUSHDOC_USER?.trim()) {
+    console.error(
+      `Note: PUSHDOC_USER="${process.env.PUSHDOC_USER.trim()}" is set in this shell and overrides the active account.`
+    );
+  }
+}
+
+async function cmdAuthStatus(flags: Record<string, string | boolean>) {
+  const store = await migrateLegacyConfigIfNeeded();
+  const urlOverride = parseOptionalStringFlag(flags.url, "--url");
+  const filterUrl = urlOverride ? normalizeEndpointUrl(urlOverride) : null;
+
+  const envUrl =
+    process.env.PUSHDOC_URL?.trim() || process.env.ARTIFACTS_URL?.trim() || null;
+  const envTokenSet = Boolean(
+    process.env.PUSHDOC_TOKEN?.trim() || process.env.ARTIFACTS_TOKEN?.trim()
+  );
+  const envUser = process.env.PUSHDOC_USER?.trim() || null;
+
+  const allUrls = Object.keys(store.endpoints);
+  allUrls.sort((a, b) => {
+    if (a === store.defaultUrl) return -1;
+    if (b === store.defaultUrl) return 1;
+    return a.localeCompare(b);
+  });
+  const targetUrls = filterUrl
+    ? allUrls.filter((u) => u === filterUrl)
+    : allUrls;
+
+  if (flags.json) {
+    console.log(
+      JSON.stringify(
+        {
+          defaultUrl: store.defaultUrl || null,
+          configPath: getConfigPath(),
+          envOverrides: {
+            url: envUrl ? normalizeEndpointUrl(envUrl) : null,
+            tokenSet: envTokenSet,
+            user: envUser,
+          },
+          endpoints: targetUrls.map((url) => {
+            const ep = store.endpoints[url];
+            return {
+              url,
+              active: ep.active,
+              accounts: Object.entries(ep.accounts).map(([key, acc]) => ({
+                key,
+                active: ep.active === key,
+                username: acc.username ?? null,
+                email: acc.email ?? null,
+                name: acc.name ?? null,
+                userId: acc.userId ?? null,
+                tokenScope: acc.tokenScope ?? null,
+                addedAt: acc.addedAt,
+              })),
+            };
+          }),
+        },
+        null,
+        2
+      )
+    );
+    return;
+  }
+
+  if (envTokenSet) {
+    console.log("Env override: PUSHDOC_TOKEN is set (takes precedence over saved accounts)");
+  } else if (envUser) {
+    console.log(`Env override: PUSHDOC_USER=${envUser} (overrides active account in this shell)`);
+  }
+  if (envUrl) {
+    console.log(`Env override: PUSHDOC_URL=${normalizeEndpointUrl(envUrl)}`);
+  }
+
+  if (targetUrls.length === 0) {
+    const scope = filterUrl ? ` for ${filterUrl}` : "";
+    console.log(
+      `No saved accounts${scope}. Run \`pushdoc auth login\` to sign in.`
+    );
+    return;
+  }
+
+  for (let i = 0; i < targetUrls.length; i++) {
+    const url = targetUrls[i];
+    const ep = store.endpoints[url];
+    const defaultTag = url === store.defaultUrl && targetUrls.length > 1 ? " (default)" : "";
+    console.log(`${url}${defaultTag}`);
+    if (!ep.active) {
+      console.log(
+        "  (no active account — run `pushdoc auth switch <user>` to activate one)"
+      );
+    }
+    for (const [key, acc] of Object.entries(ep.accounts)) {
+      const isActive = ep.active === key;
+      const marker = isActive ? "*" : " ";
+      const handle = formatAccountHandle(key, acc);
+      const parts: string[] = [handle];
+      if (acc.email && acc.email.toLowerCase() !== key.toLowerCase()) {
+        parts.push(acc.email);
+      }
+      if (acc.name) {
+        parts.push(`(${acc.name})`);
+      }
+      if (acc.tokenScope) {
+        parts.push(`[${formatScopeLabel(acc.tokenScope)}]`);
+      }
+      if (isActive) {
+        parts.push("[active]");
+      }
+      console.log(`  ${marker} ${parts.join("  ")}`);
+    }
+  }
+}
+
+async function cmdAuthLogout(
+  positionals: string[],
+  flags: Record<string, string | boolean>
+) {
+  const store = await migrateLegacyConfigIfNeeded();
+  const urlOverride = parseOptionalStringFlag(flags.url, "--url");
+  const requested = resolveRequestedUser(positionals[0], flags);
+
+  if (flags.all) {
+    if (requested) {
+      throw new Error("Cannot combine --all with a specific <user>.");
+    }
+    const removedCount = urlOverride
+      ? Object.keys(store.endpoints[normalizeEndpointUrl(urlOverride)]?.accounts ?? {}).length
+      : Object.values(store.endpoints).reduce(
+          (sum, ep) => sum + Object.keys(ep.accounts).length,
+          0
+        );
+
+    if (urlOverride) {
+      const url = normalizeEndpointUrl(urlOverride);
+      delete store.endpoints[url];
+      if (store.defaultUrl === url) {
+        store.defaultUrl = Object.keys(store.endpoints)[0] || "";
+      }
+    } else {
+      store.endpoints = {};
+      store.defaultUrl = "";
+    }
+    await writeConfigStore(store);
+
+    if (flags.json) {
+      console.log(
+        JSON.stringify(
+          {
+            ok: true,
+            all: true,
+            url: urlOverride ? normalizeEndpointUrl(urlOverride) : null,
+            removedCount,
+          },
+          null,
+          2
+        )
+      );
+      return;
+    }
+    if (removedCount === 0) {
+      console.log("No saved accounts to log out.");
+    } else {
+      const scope = urlOverride ? ` from ${normalizeEndpointUrl(urlOverride)}` : "";
+      console.log(
+        `Logged out ${removedCount} account${removedCount === 1 ? "" : "s"}${scope}.`
+      );
+    }
+    return;
+  }
+
+  const url = resolveTargetEndpointUrl(store, urlOverride);
+  const endpoint = store.endpoints[url];
+  if (!endpoint || Object.keys(endpoint.accounts).length === 0) {
+    throw new Error(`Not logged in for ${url}.`);
+  }
+
+  let targetKey: string;
+  if (requested) {
+    const matched = findAccountKey(endpoint, requested);
+    if (!matched) {
+      const available = formatAvailableAccounts(store, url);
+      throw new Error(
+        `Account "${requested}" not found for ${url}. Saved accounts: ${available}.`
+      );
+    }
+    targetKey = matched;
+  } else if (endpoint.active && endpoint.accounts[endpoint.active]) {
+    targetKey = endpoint.active;
+  } else {
+    const available = formatAvailableAccounts(store, url);
+    throw new Error(
+      `No active account is set for ${url}. Specify an account (\`pushdoc auth logout <user>\`) or use \`--all\`. Saved accounts: ${available}.`
+    );
+  }
+
+  const removedAccount = endpoint.accounts[targetKey];
+  const { wasActive, remainingKeys } = removeAccount(store, url, targetKey);
+  await writeConfigStore(store);
+
+  const handle = formatAccountHandle(targetKey, removedAccount);
+  const activeAfter = store.endpoints[url]?.active ?? null;
+
+  if (flags.json) {
+    console.log(
+      JSON.stringify(
+        {
+          ok: true,
+          url,
+          removed: targetKey,
+          wasActive,
+          active: activeAfter,
+          remainingAccounts: remainingKeys,
+        },
+        null,
+        2
+      )
+    );
+    return;
+  }
+
+  if (wasActive && remainingKeys.length > 0) {
+    const remaining = remainingKeys
+      .map((k) => formatAccountHandle(k, store.endpoints[url]?.accounts[k]))
+      .join(", ");
+    console.log(
+      `Logged out ${handle} (${url}). No active account is set. Saved accounts: ${remaining}. Run \`pushdoc auth switch <user>\` to activate one.`
+    );
+  } else {
+    console.log(`Logged out ${handle} (${url}).`);
+  }
+}
+
+async function cmdAuth(
+  positionals: string[],
+  flags: Record<string, string | boolean>
+) {
+  const [sub, ...rest] = positionals;
+  if (!sub || sub === "help") {
+    printAuthHelp();
+    return;
+  }
+  switch (sub) {
+    case "login":
+      await cmdLogin(flags);
+      break;
+    case "switch":
+      await cmdAuthSwitch(rest, flags);
+      break;
+    case "status":
+    case "list":
+    case "ls":
+      await cmdAuthStatus(flags);
+      break;
+    case "logout":
+      await cmdAuthLogout(rest, flags);
+      break;
+    default:
+      throw new Error(
+        `Unknown auth subcommand: ${sub}. Expected login, switch, status, or logout.`
+      );
+  }
 }
 
 async function cmdWhoami(flags: Record<string, string | boolean>) {
-  const { url, token } = await requireSession(
-    typeof flags.url === "string" ? flags.url : undefined
-  );
-  const res = await apiRequest<{
-    user: UserSummary | null;
-    tokenScope?: {
-      workspaceScope: "personal" | "team";
-      teamId: string | null;
-      teamSlug: string | null;
-      teamName: string | null;
-      isBot?: boolean;
-      role?: string;
-    } | null;
-  }>(url, "/api/me", {
+  const session = await requireSession(flags);
+  const { url, token } = session;
+  const res = await apiRequest<MeResponse>(url, "/api/me", {
     token,
   });
   if (!res.user) {
@@ -592,6 +1295,8 @@ async function cmdWhoami(flags: Record<string, string | boolean>) {
       JSON.stringify(
         {
           url,
+          account: session.accountKey,
+          source: session.source,
           user: res.user,
           ...(res.tokenScope ? { tokenScope: res.tokenScope } : {}),
         },
@@ -600,28 +1305,23 @@ async function cmdWhoami(flags: Record<string, string | boolean>) {
       )
     );
   } else {
-    console.log(`${res.user.email}${res.user.name ? ` (${res.user.name})` : ""}`);
+    console.log(formatUserIdentity(res.user));
     console.log(`Endpoint: ${url}`);
+    if (session.source === "flag") {
+      console.log(`Auth: --user ${session.accountKey}`);
+    } else if (session.source === "env_user") {
+      console.log(`Auth: PUSHDOC_USER=${session.accountKey}`);
+    } else if (session.source === "env_token") {
+      console.log("Auth: PUSHDOC_TOKEN");
+    }
     if (res.tokenScope) {
-      if (res.tokenScope.workspaceScope === "personal") {
-        console.log("Scope: Personal workspace only");
-      } else {
-        const label = res.tokenScope.teamName
-          ? `${res.tokenScope.teamName} (${res.tokenScope.teamSlug})`
-          : res.tokenScope.teamSlug || res.tokenScope.teamId;
-        const botSuffix = res.tokenScope.isBot
-          ? ` [${res.tokenScope.role ?? "bot"} bot]`
-          : "";
-        console.log(`Scope: Team ${label}${botSuffix}`);
-      }
+      console.log(`Scope: ${formatScopeLabel(res.tokenScope)}`);
     }
   }
 }
 
 async function cmdTeams(flags: Record<string, string | boolean>) {
-  const { url, token } = await requireSession(
-    typeof flags.url === "string" ? flags.url : undefined
-  );
+  const { url, token } = await requireSession(flags);
   const res = await apiRequest<{ teams: TeamSummary[] }>(url, "/api/teams", {
     token,
   });
@@ -671,9 +1371,7 @@ async function cmdPush(
 
   const message = parseOptionalStringFlag(flags.message, "--message", 500);
 
-  const { url, token } = await requireSession(
-    typeof flags.url === "string" ? flags.url : undefined
-  );
+  const { url, token } = await requireSession(flags);
 
   const isStdin = fileArg === "-";
   const content = isStdin
@@ -805,9 +1503,7 @@ async function cmdPull(
       : undefined;
   const outFlag = parseOptionalStringFlag(flags.out, "--out");
 
-  const { url, token } = await requireSession(
-    typeof flags.url === "string" ? flags.url : undefined
-  );
+  const { url, token } = await requireSession(flags);
 
   const endpoint =
     version !== undefined
@@ -842,9 +1538,7 @@ async function cmdPull(
 }
 
 async function cmdList(flags: Record<string, string | boolean>) {
-  const { url, token } = await requireSession(
-    typeof flags.url === "string" ? flags.url : undefined
-  );
+  const { url, token } = await requireSession(flags);
   const repoConfig = await loadRepoPushdocConfig();
   const team = resolveTeamFlag(flags, repoConfig);
   const query = new URLSearchParams();
@@ -902,9 +1596,7 @@ async function cmdDelete(
   if (!id) {
     throw new Error("Usage: pushdoc delete <id>");
   }
-  const { url, token } = await requireSession(
-    typeof flags.url === "string" ? flags.url : undefined
-  );
+  const { url, token } = await requireSession(flags);
   await apiRequest<{ ok: true }>(
     url,
     `/api/artifacts/${encodeURIComponent(id)}`,
@@ -936,9 +1628,7 @@ async function cmdMove(
   }
 
   const normalizedFolder = unfile ? null : parseFolderPath(rawFolder).normalized;
-  const { url, token } = await requireSession(
-    typeof flags.url === "string" ? flags.url : undefined
-  );
+  const { url, token } = await requireSession(flags);
 
   const updated: ArtifactSummary[] = [];
   for (const id of positionals) {
@@ -979,9 +1669,7 @@ async function fetchFolders(url: string, token: string, team?: string) {
 }
 
 async function cmdFolderList(flags: Record<string, string | boolean>) {
-  const { url, token } = await requireSession(
-    typeof flags.url === "string" ? flags.url : undefined
-  );
+  const { url, token } = await requireSession(flags);
   const repoConfig = await loadRepoPushdocConfig();
   const team = resolveTeamFlag(flags, repoConfig);
   const res = await fetchFolders(url, token, team);
@@ -1019,9 +1707,7 @@ async function cmdFolderCreate(
   }
   const parsed = parseFolderPath(rawPath);
   const color = typeof flags.color === "string" ? flags.color.trim() : undefined;
-  const { url, token } = await requireSession(
-    typeof flags.url === "string" ? flags.url : undefined
-  );
+  const { url, token } = await requireSession(flags);
   const repoConfig = await loadRepoPushdocConfig();
   const team = resolveTeamFlag(flags, repoConfig);
 
@@ -1084,9 +1770,7 @@ async function cmdFolderRename(
     );
   }
   const parsed = parseFolderPath(rawPath);
-  const { url, token } = await requireSession(
-    typeof flags.url === "string" ? flags.url : undefined
-  );
+  const { url, token } = await requireSession(flags);
 
   const { folders } = await fetchFolders(url, token);
   const target = folders.find((f) => f.path === parsed.normalized);
@@ -1120,9 +1804,7 @@ async function cmdFolderDelete(
     throw new Error("Usage: pushdoc folder delete <project[/subfolder]>");
   }
   const parsed = parseFolderPath(rawPath);
-  const { url, token } = await requireSession(
-    typeof flags.url === "string" ? flags.url : undefined
-  );
+  const { url, token } = await requireSession(flags);
 
   const { folders } = await fetchFolders(url, token);
   const target = folders.find((f) => f.path === parsed.normalized);
@@ -1177,9 +1859,7 @@ async function cmdHistory(
   if (!id) {
     throw new Error("Usage: pushdoc history <id> [--json]");
   }
-  const { url, token } = await requireSession(
-    typeof flags.url === "string" ? flags.url : undefined
-  );
+  const { url, token } = await requireSession(flags);
   const res = await apiRequest<{
     revisions: ArtifactRevisionSummary[];
     currentVersion: number;
@@ -1222,9 +1902,7 @@ async function cmdRestore(
   const version = parsePositiveInt(rawVersion, "<version>");
   const message = parseOptionalStringFlag(flags.message, "--message", 500);
 
-  const { url, token } = await requireSession(
-    typeof flags.url === "string" ? flags.url : undefined
-  );
+  const { url, token } = await requireSession(flags);
   const detail = await apiRequest<ArtifactDetail>(
     url,
     `/api/artifacts/${encodeURIComponent(id)}/revisions/${version}/restore`,
@@ -1267,9 +1945,7 @@ async function cmdComments(
   }
   const status = selectedFilters[0] ?? "all";
 
-  const { url, token } = await requireSession(
-    typeof flags.url === "string" ? flags.url : undefined
-  );
+  const { url, token } = await requireSession(flags);
   const res = await apiRequest<{
     comments: ArtifactComment[];
     openCount: number;
@@ -1344,9 +2020,7 @@ async function cmdCommentAdd(
   const anchorQuote = parseOptionalStringFlag(flags.quote, "--quote", 1000);
   const anchorHeading = parseOptionalStringFlag(flags.heading, "--heading", 200);
 
-  const { url, token } = await requireSession(
-    typeof flags.url === "string" ? flags.url : undefined
-  );
+  const { url, token } = await requireSession(flags);
   const comment = await apiRequest<ArtifactComment>(
     url,
     `/api/artifacts/${encodeURIComponent(id)}/comments`,
@@ -1388,9 +2062,7 @@ async function cmdCommentReply(
     throw new Error("Reply body cannot exceed 10000 characters.");
   }
 
-  const { url, token } = await requireSession(
-    typeof flags.url === "string" ? flags.url : undefined
-  );
+  const { url, token } = await requireSession(flags);
   const reply = await apiRequest<ArtifactComment>(
     url,
     `/api/artifacts/${encodeURIComponent(artifactId)}/comments`,
@@ -1456,9 +2128,7 @@ async function cmdCommentSetStatus(
     );
   }
 
-  const { url, token } = await requireSession(
-    typeof flags.url === "string" ? flags.url : undefined
-  );
+  const { url, token } = await requireSession(flags);
   const updated = await apiRequest<ArtifactComment>(
     url,
     `/api/artifacts/${encodeURIComponent(artifactId)}/comments/${encodeURIComponent(commentId)}`,
@@ -1774,6 +2444,9 @@ export async function main(argv: string[] = process.argv.slice(2)) {
   }
 
   switch (cmd) {
+    case "auth":
+      await cmdAuth(positionals, flags);
+      break;
     case "login":
       await cmdLogin(flags);
       break;

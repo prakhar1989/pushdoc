@@ -135,6 +135,20 @@ If `pushdoc push` reports `Not logged in`, sign in without blocking your shell:
 
 No browser available (cloud/sandboxed agent or CI)? Ask the user for a personal API token from **CLI & Tokens** (or a team-scoped `art_team_...` bot token from **Team Settings → CI / Bots**) at {{ORIGIN}}, then run `pushdoc login --token <token>` or set `PUSHDOC_TOKEN`. Never echo the token.
 
+### Multiple Accounts (Shared Devboxes & Agents)
+
+The CLI can store multiple logged-in accounts side by side (keyed by GitHub username, falling back to email):
+
+```bash
+pushdoc auth status                          # List all saved accounts (* = active) & env overrides
+pushdoc auth login [--no-switch]             # Add another account without logging out existing ones
+pushdoc auth switch [<username>]             # Switch active account (toggles automatically if 2 exist)
+pushdoc auth logout [<username> | --all]     # Remove a saved account (leaves active unset if active was removed)
+```
+
+- **Avoid clobbering concurrent sessions on a shared VM:** Instead of mutating the global active account with `auth switch`, pass `--user <username>` (or `-u <username>`) on any command (`pushdoc push ./spec.md --user alice`) or set `PUSHDOC_USER=<username>` in that shell/agent session.
+- **Resolution order:** `--user` / `-u` flag → `PUSHDOC_TOKEN` env var → `PUSHDOC_USER` env var → active account in `config.json`.
+
 Full onboarding guide: {{ORIGIN}}/llms.txt
 
 ## Curl Fallback (without CLI)

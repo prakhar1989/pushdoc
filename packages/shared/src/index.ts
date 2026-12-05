@@ -386,6 +386,7 @@ export interface UserSummary {
   email: string;
   name: string | null;
   image: string | null;
+  username?: string | null;
 }
 
 export interface FolderSummary {

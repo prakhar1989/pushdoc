@@ -12,6 +12,8 @@ import { sandboxRoutes } from "./api/routes/sandbox.js";
 import { invitesRoutes, teamsRoutes } from "./api/routes/teams.js";
 import { tokensRoutes } from "./api/routes/tokens.js";
 
+import { maybeRefreshGitHubUsernameForUser } from "./api/user-profile.js";
+
 const app = new Hono<AppEnv>();
 
 // Isolate cookie-less sandbox host (e.g. view.pushdoc.dev) to ONLY /raw/*
@@ -71,9 +73,20 @@ app.route("/", installRoutes);
 app.route("/raw", sandboxRoutes);
 
 // Current authenticated user
-app.get("/api/me", (c) => {
+app.get("/api/me", async (c) => {
+  let user = c.get("user");
+  if (user && !user.username && c.env.DB) {
+    const username = await maybeRefreshGitHubUsernameForUser(
+      c.env.DB,
+      user.id,
+      user.username
+    );
+    if (username) {
+      user = { ...user, username };
+    }
+  }
   return c.json({
-    user: c.get("user"),
+    user,
     authSource: c.get("authSource"),
     tokenScope: toActiveTokenScopeSummary(c.get("teamTokenScope")),
     providers: getAuthProviders(c.env),
