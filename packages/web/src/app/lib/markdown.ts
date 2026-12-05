@@ -30,6 +30,11 @@ export async function renderSanitizedMarkdown(markdown: string): Promise<string>
   return String(file);
 }
 
+export function renderSanitizedMarkdownSync(markdown: string): string {
+  const file = processor.processSync(markdown);
+  return String(file);
+}
+
 let highlighterPromise: Promise<HighlighterCore> | null = null;
 const loadingLangs = new Map<string, Promise<string>>();
 

@@ -2,6 +2,7 @@ import { For, Show, createEffect, createSignal, onSettled } from "solid-js";
 import type { ArtifactComment, ArtifactType } from "@artifacts/shared";
 import { formatRelativeTime } from "@artifacts/shared/utils";
 import { formatSourceLabel, type CommentStatusFilter } from "../lib/api.js";
+import { CommentMarkdown } from "./CommentMarkdown.js";
 import {
   CheckIcon,
   CloseIcon,
@@ -344,7 +345,7 @@ export function CommentsPanel(props: CommentsPanelProps) {
                 </div>
 
                 {/* Comment body */}
-                <div class="art-comment-body">{comment.body}</div>
+                <CommentMarkdown content={comment.body} />
 
                 {/* Nested replies */}
                 <Show when={(comment.replies?.length ?? 0) > 0}>
@@ -387,9 +388,10 @@ export function CommentsPanel(props: CommentsPanelProps) {
                               <TrashIcon class="w-3 h-3" />
                             </button>
                           </div>
-                          <div class="art-comment-body text-[0.78rem]">
-                            {reply.body}
-                          </div>
+                          <CommentMarkdown
+                            content={reply.body}
+                            class="text-[0.78rem]"
+                          />
                         </div>
                       )}
                     </For>

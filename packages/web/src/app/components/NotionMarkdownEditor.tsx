@@ -95,7 +95,7 @@ interface TableBarState {
   left: number;
 }
 
-const AUTOSAVE_DEBOUNCE_MS = 1200;
+const AUTOSAVE_DEBOUNCE_MS = 5000;
 
 function countWords(text: string): number {
   const cleaned = text.trim();
@@ -907,12 +907,21 @@ export function NotionMarkdownEditor(props: NotionMarkdownEditorProps) {
       }
     };
 
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      const status = saveStatus();
+      if (status === "dirty" || status === "saving" || status === "error") {
+        e.preventDefault();
+      }
+    };
+
     window.addEventListener("keydown", onGlobalKeyDown);
     window.addEventListener("pointerdown", onGlobalPointerDown);
+    window.addEventListener("beforeunload", onBeforeUnload);
 
     return () => {
       window.removeEventListener("keydown", onGlobalKeyDown);
       window.removeEventListener("pointerdown", onGlobalPointerDown);
+      window.removeEventListener("beforeunload", onBeforeUnload);
       clearSaveTimer();
       props.onHandle?.(null);
       ed.destroy();
