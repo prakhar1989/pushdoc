@@ -55,7 +55,6 @@ function buildAuth(env: Env, origin: string) {
         username: {
           type: "string",
           required: false,
-          input: false,
         },
       },
     },
@@ -69,9 +68,45 @@ function buildAuth(env: Env, origin: string) {
             github: {
               clientId: env.GITHUB_CLIENT_ID!,
               clientSecret: env.GITHUB_CLIENT_SECRET!,
-              mapProfileToUser: (profile) => ({
-                username: normalizeUsername(profile.login),
-              }),
+              mapProfileToUser: async (profile) => {
+                const username = normalizeUsername(profile.login);
+                if (username) {
+                  // Better Auth does not overwrite user fields on returning
+                  // OAuth sign-ins by default, so persist GitHub login here.
+                  const accountId =
+                    profile.id !== undefined && profile.id !== null
+                      ? String(profile.id)
+                      : null;
+                  if (accountId) {
+                    await env.DB.prepare(
+                      `UPDATE user
+                       SET username = ?
+                       WHERE id IN (
+                         SELECT userId FROM account
+                         WHERE providerId = 'github' AND accountId = ?
+                       )`
+                    )
+                      .bind(username, accountId)
+                      .run()
+                      .catch(() => undefined);
+                  }
+                  const email =
+                    typeof profile.email === "string" && profile.email.trim()
+                      ? profile.email.trim().toLowerCase()
+                      : null;
+                  if (email) {
+                    await env.DB.prepare(
+                      `UPDATE user
+                       SET username = ?
+                       WHERE LOWER(email) = ? AND (username IS NULL OR TRIM(username) = '')`
+                    )
+                      .bind(username, email)
+                      .run()
+                      .catch(() => undefined);
+                  }
+                }
+                return { username };
+              },
             },
           }
         : {}),
@@ -104,36 +139,38 @@ function buildAuth(env: Env, origin: string) {
       account: {
         create: {
           after: async (account) => {
-            if (account.providerId === "github" && account.accessToken) {
+            if (account.providerId === "github") {
               await Promise.all([
-                syncGitHubUserEmails(
-                  env.DB,
-                  account.userId,
-                  account.accessToken
-                ).catch(() => undefined),
-                syncGitHubUsername(
-                  env.DB,
-                  account.userId,
-                  account.accessToken
-                ).catch(() => undefined),
+                account.accessToken
+                  ? syncGitHubUserEmails(
+                      env.DB,
+                      account.userId,
+                      account.accessToken
+                    ).catch(() => undefined)
+                  : Promise.resolve(),
+                syncGitHubUsername(env.DB, account.userId, {
+                  accessToken: account.accessToken,
+                  accountId: account.accountId,
+                }).catch(() => undefined),
               ]);
             }
           },
         },
         update: {
           after: async (account) => {
-            if (account.providerId === "github" && account.accessToken) {
+            if (account.providerId === "github") {
               await Promise.all([
-                syncGitHubUserEmails(
-                  env.DB,
-                  account.userId,
-                  account.accessToken
-                ).catch(() => undefined),
-                syncGitHubUsername(
-                  env.DB,
-                  account.userId,
-                  account.accessToken
-                ).catch(() => undefined),
+                account.accessToken
+                  ? syncGitHubUserEmails(
+                      env.DB,
+                      account.userId,
+                      account.accessToken
+                    ).catch(() => undefined)
+                  : Promise.resolve(),
+                syncGitHubUsername(env.DB, account.userId, {
+                  accessToken: account.accessToken,
+                  accountId: account.accountId,
+                }).catch(() => undefined),
               ]);
             }
           },

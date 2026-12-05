@@ -29,10 +29,12 @@ import {
   findAccountKey,
   formatAccountHandle,
   getConfigPath,
+  isUnnamedLegacyAccount,
   LEGACY_ACCOUNT_KEY,
   loadConfig,
   loadPendingLogin,
   normalizeEndpointUrl,
+  normalizeHandle,
   readConfigStore,
   removeAccount,
   savePendingLogin,
@@ -58,7 +60,8 @@ Usage:
     --no-switch                                     Save account without changing the active account
   pushdoc auth switch [<user> | -u <user>] [--url <url>] [--json]
                                                     Switch the active logged-in account (toggles if 2 accounts)
-  pushdoc auth status [--url <url>] [--json]        List all logged-in accounts and active overrides
+  pushdoc auth status [--url <url>] [--no-verify] [--json]
+                                                    List all logged-in accounts, token validity & overrides
   pushdoc auth logout [<user> | --all] [--url <url>] [--json]
                                                     Remove a saved account (does not auto-switch)
   pushdoc login [--url <url>] [--token <token>]     Alias for \`pushdoc auth login\`
@@ -121,6 +124,7 @@ export const BOOLEAN_FLAGS = new Set([
   "no-browser",
   "no-skill",
   "no-switch",
+  "no-verify",
   "unfiled",
   "open",
   "resolved",
@@ -479,10 +483,162 @@ function formatUserIdentity(user: UserSummary): string {
   return `${user.email}${user.name ? ` (${user.name})` : ""}`;
 }
 
+type TokenCheckResult =
+  | {
+      status: "valid";
+      user: UserSummary;
+      tokenScope: StoredTokenScope | null;
+    }
+  | { status: "invalid" }
+  | { status: "unreachable" };
+
+async function verifyAccountToken(
+  url: string,
+  token: string
+): Promise<TokenCheckResult> {
+  try {
+    const res = await apiRequest<MeResponse>(url, "/api/me", { token });
+    if (res.user) {
+      return {
+        status: "valid",
+        user: res.user,
+        tokenScope: res.tokenScope ?? null,
+      };
+    }
+    return { status: "invalid" };
+  } catch (err) {
+    if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
+      return { status: "invalid" };
+    }
+    return { status: "unreachable" };
+  }
+}
+
+function accountNeedsMetadataSync(
+  acc: StoredAccount,
+  user: UserSummary,
+  tokenScope: StoredTokenScope | null
+): boolean {
+  const nextUsername = normalizeHandle(user.username);
+  if ((acc.username ?? null) !== nextUsername) return true;
+  if ((acc.email ?? "") !== (user.email ?? "")) return true;
+  if ((acc.name ?? null) !== (user.name ?? null)) return true;
+  if ((acc.userId ?? "") !== user.id) return true;
+  if (JSON.stringify(acc.tokenScope ?? null) !== JSON.stringify(tokenScope ?? null)) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Verifies saved accounts for `url` against `/api/me`:
+ * - Prunes stale unnamed `default` accounts whose token is invalid/revoked
+ * - Re-keys unnamed `default` accounts or email-keyed accounts when `/api/me`
+ *   returns a GitHub `username` (preserving which account is active)
+ * - Returns per-account validity (`valid` | `invalid` | `unreachable`)
+ */
+async function reconcileEndpointAccounts(
+  store: PushdocConfigV2,
+  rawUrl: string,
+  options?: { onlyMissingMetadata?: boolean }
+): Promise<{
+  validityByKey: Record<string, "valid" | "invalid" | "unreachable">;
+  dirty: boolean;
+}> {
+  const url = normalizeEndpointUrl(rawUrl);
+  const endpoint = store.endpoints[url];
+  const validityByKey: Record<string, "valid" | "invalid" | "unreachable"> = {};
+  if (!endpoint) return { validityByKey, dirty: false };
+
+  const entries = Object.entries(endpoint.accounts);
+  const targets = options?.onlyMissingMetadata
+    ? entries.filter(
+        ([key, acc]) =>
+          isUnnamedLegacyAccount(key, acc) || !normalizeHandle(acc.username)
+      )
+    : entries;
+
+  if (targets.length === 0) return { validityByKey, dirty: false };
+
+  const checks = await Promise.all(
+    targets.map(async ([key, acc]) => ({
+      key,
+      acc,
+      result: await verifyAccountToken(url, acc.token),
+    }))
+  );
+
+  let dirty = false;
+  for (const { key, acc, result } of checks) {
+    const currentEndpoint = store.endpoints[url];
+    if (!currentEndpoint || !currentEndpoint.accounts[key]) continue;
+    const isUnnamed = isUnnamedLegacyAccount(key, acc);
+    const wasActive = currentEndpoint.active === key;
+
+    if (result.status === "invalid") {
+      if (isUnnamed) {
+        removeAccount(store, url, key);
+        dirty = true;
+      } else {
+        validityByKey[key] = "invalid";
+      }
+      continue;
+    }
+
+    if (result.status === "unreachable") {
+      validityByKey[key] = "unreachable";
+      continue;
+    }
+
+    // Valid token: upgrade unnamed legacy entry or backfill newly available username/metadata
+    const desiredUsername = normalizeHandle(result.user.username);
+    const keyShouldChange =
+      isUnnamed ||
+      (Boolean(desiredUsername) &&
+        key.toLowerCase() !== desiredUsername!.toLowerCase());
+
+    if (
+      keyShouldChange ||
+      accountNeedsMetadataSync(acc, result.user, result.tokenScope)
+    ) {
+      if (isUnnamed) {
+        delete currentEndpoint.accounts[key];
+        if (wasActive) {
+          currentEndpoint.active = null;
+        }
+      }
+      const { key: newKey } = upsertAccount(
+        store,
+        url,
+        {
+          token: acc.token,
+          userId: result.user.id,
+          username: result.user.username ?? null,
+          email: result.user.email,
+          name: result.user.name,
+          tokenScope: result.tokenScope,
+          addedAt: acc.addedAt || Date.now(),
+        },
+        { setActive: wasActive }
+      );
+      validityByKey[newKey] = "valid";
+      dirty = true;
+    } else {
+      validityByKey[key] = "valid";
+    }
+  }
+
+  if (dirty) {
+    await writeConfigStore(store);
+  }
+  return { validityByKey, dirty };
+}
+
 /**
  * If `~/.config/pushdoc/config.json` is still in legacy v1 `{ url, token }` format,
- * resolves the existing token's identity via `/api/me` (best-effort) and upgrades
- * the file to v2 so existing logins are preserved when adding another account.
+ * resolves the existing token's identity via `/api/me` and upgrades the file to v2.
+ * If the legacy token is invalid/revoked, it is dropped rather than kept as a
+ * nameless `default` entry.
  */
 async function migrateLegacyConfigIfNeeded(): Promise<PushdocConfigV2> {
   const loaded = await readConfigStore();
@@ -492,35 +648,73 @@ async function migrateLegacyConfigIfNeeded(): Promise<PushdocConfigV2> {
 
   const { url, token } = loaded.legacyEntry;
   const store = loaded.store;
-  try {
-    const res = await apiRequest<MeResponse>(url, "/api/me", { token });
-    if (res.user) {
-      const ep = store.endpoints[url];
-      if (ep?.accounts[LEGACY_ACCOUNT_KEY]) {
-        delete ep.accounts[LEGACY_ACCOUNT_KEY];
-        if (ep.active === LEGACY_ACCOUNT_KEY) {
-          ep.active = null;
-        }
+  const check = await verifyAccountToken(url, token);
+
+  if (check.status === "valid") {
+    const ep = store.endpoints[url];
+    if (ep?.accounts[LEGACY_ACCOUNT_KEY]) {
+      delete ep.accounts[LEGACY_ACCOUNT_KEY];
+      if (ep.active === LEGACY_ACCOUNT_KEY) {
+        ep.active = null;
       }
-      upsertAccount(
-        store,
-        url,
-        {
-          token,
-          userId: res.user.id,
-          username: res.user.username ?? null,
-          email: res.user.email,
-          name: res.user.name,
-          tokenScope: res.tokenScope ?? null,
-        },
-        { setActive: true }
-      );
     }
-  } catch {
-    // Offline or revoked legacy token — preserve under "default" so it is not dropped
+    upsertAccount(
+      store,
+      url,
+      {
+        token,
+        userId: check.user.id,
+        username: check.user.username ?? null,
+        email: check.user.email,
+        name: check.user.name,
+        tokenScope: check.tokenScope,
+      },
+      { setActive: true }
+    );
+    await writeConfigStore(store);
+    return store;
   }
-  await writeConfigStore(store);
+
+  if (check.status === "invalid") {
+    // Legacy token is revoked/invalid — drop it cleanly instead of writing a stale `default` account
+    removeAccount(store, url, LEGACY_ACCOUNT_KEY);
+    await writeConfigStore(store);
+    return store;
+  }
+
+  // Unreachable (offline): keep v1 untouched on disk so it migrates cleanly once back online
   return store;
+}
+
+async function resolveAccountByQuery(
+  store: PushdocConfigV2,
+  url: string,
+  query: string
+): Promise<{ key: string; account: StoredAccount } | null> {
+  let endpoint = store.endpoints[url];
+  let key = findAccountKey(endpoint, query);
+  if (key && endpoint?.accounts[key]) {
+    return { key, account: endpoint.accounts[key] };
+  }
+
+  // If the lookup missed and any saved account lacks a cached GitHub username
+  // (or is a stale legacy `default` entry), refresh those once from `/api/me`
+  // so `--user <github-handle>` works immediately after backend backfill.
+  if (endpoint) {
+    const hasMissingMetadata = Object.entries(endpoint.accounts).some(
+      ([k, acc]) =>
+        isUnnamedLegacyAccount(k, acc) || !normalizeHandle(acc.username)
+    );
+    if (hasMissingMetadata) {
+      await reconcileEndpointAccounts(store, url, { onlyMissingMetadata: true });
+      endpoint = store.endpoints[url];
+      key = findAccountKey(endpoint, query);
+      if (key && endpoint?.accounts[key]) {
+        return { key, account: endpoint.accounts[key] };
+      }
+    }
+  }
+  return null;
 }
 
 async function requireSession(
@@ -546,12 +740,11 @@ async function requireSession(
 
   const store = loaded.store;
   const url = resolveTargetEndpointUrl(store, urlOverride);
-  const endpoint = store.endpoints[url];
 
   // 1. Explicit --user / -u flag always wins
   if (userOverride) {
-    const key = findAccountKey(endpoint, userOverride);
-    if (!key || !endpoint?.accounts[key]) {
+    const matched = await resolveAccountByQuery(store, url, userOverride);
+    if (!matched) {
       const available = formatAvailableAccounts(store, url);
       throw new Error(
         `Account "${userOverride}" not found for ${url}. Saved accounts: ${available}. Run \`pushdoc auth login\` to add it.`
@@ -559,9 +752,9 @@ async function requireSession(
     }
     return {
       url,
-      token: endpoint.accounts[key].token,
-      accountKey: key,
-      account: endpoint.accounts[key],
+      token: matched.account.token,
+      accountKey: matched.key,
+      account: matched.account,
       source: "flag",
     };
   }
@@ -579,8 +772,8 @@ async function requireSession(
 
   // 3. Session-scoped PUSHDOC_USER environment variable
   if (envUser) {
-    const key = findAccountKey(endpoint, envUser);
-    if (!key || !endpoint?.accounts[key]) {
+    const matched = await resolveAccountByQuery(store, url, envUser);
+    if (!matched) {
       const available = formatAvailableAccounts(store, url);
       throw new Error(
         `PUSHDOC_USER="${envUser}" not found for ${url}. Saved accounts: ${available}. Run \`pushdoc auth login\` to add it or unset PUSHDOC_USER.`
@@ -588,14 +781,15 @@ async function requireSession(
     }
     return {
       url,
-      token: endpoint.accounts[key].token,
-      accountKey: key,
-      account: endpoint.accounts[key],
+      token: matched.account.token,
+      accountKey: matched.key,
+      account: matched.account,
       source: "env_user",
     };
   }
 
   // 4. Active account in config.json
+  const endpoint = store.endpoints[url];
   const activeKey = endpoint?.active ?? null;
   if (activeKey && endpoint?.accounts[activeKey]) {
     return {
@@ -656,10 +850,22 @@ async function saveAuthenticatedAccount(params: {
   json: boolean;
 }) {
   const store = await migrateLegacyConfigIfNeeded();
-  const prevActive = store.endpoints[normalizeEndpointUrl(params.url)]?.active ?? null;
+  const normUrl = normalizeEndpointUrl(params.url);
+  if (
+    store.endpoints[normUrl]?.accounts[LEGACY_ACCOUNT_KEY] &&
+    isUnnamedLegacyAccount(
+      LEGACY_ACCOUNT_KEY,
+      store.endpoints[normUrl].accounts[LEGACY_ACCOUNT_KEY]
+    )
+  ) {
+    await reconcileEndpointAccounts(store, normUrl, {
+      onlyMissingMetadata: true,
+    });
+  }
+  const prevActive = store.endpoints[normUrl]?.active ?? null;
   const { key } = upsertAccount(
     store,
-    params.url,
+    normUrl,
     {
       token: params.token,
       userId: params.user.id,
@@ -671,7 +877,7 @@ async function saveAuthenticatedAccount(params: {
     { setActive: !params.noSwitch }
   );
   await writeConfigStore(store);
-  const endpoint = store.endpoints[normalizeEndpointUrl(params.url)];
+  const endpoint = store.endpoints[normUrl];
   const activeKey = endpoint?.active ?? null;
 
   if (params.json) {
@@ -929,12 +1135,22 @@ async function cmdAuthSwitch(
   const store = await migrateLegacyConfigIfNeeded();
   const urlOverride = parseOptionalStringFlag(flags.url, "--url");
   const url = resolveTargetEndpointUrl(store, urlOverride);
+
+  if (!store.endpoints[url] || Object.keys(store.endpoints[url].accounts).length === 0) {
+    throw new Error(
+      `No logged-in accounts for ${url}. Run \`pushdoc auth login\` first.`
+    );
+  }
+
+  // Reconcile tokens: prunes stale/revoked unnamed `default` accounts, backfills
+  // newly available GitHub usernames, and detects invalid/revoked named tokens.
+  const { validityByKey } = await reconcileEndpointAccounts(store, url);
   const endpoint = store.endpoints[url];
   const keys = endpoint ? Object.keys(endpoint.accounts) : [];
 
   if (!endpoint || keys.length === 0) {
     throw new Error(
-      `No logged-in accounts for ${url}. Run \`pushdoc auth login\` first.`
+      `No valid logged-in accounts for ${url}. Run \`pushdoc auth login\` first.`
     );
   }
 
@@ -950,22 +1166,41 @@ async function cmdAuthSwitch(
       );
     }
     targetKey = matched;
-  } else if (keys.length === 1) {
-    targetKey = keys[0];
-  } else if (keys.length === 2 && endpoint.active && endpoint.accounts[endpoint.active]) {
-    targetKey = keys[0] === endpoint.active ? keys[1] : keys[0];
-  } else if (process.stdin.isTTY && process.stdout.isTTY && !flags.json) {
-    targetKey = await promptForAccountChoice(
-      url,
-      keys,
-      endpoint.accounts,
-      endpoint.active
-    );
   } else {
-    const available = formatAvailableAccounts(store, url);
-    throw new Error(
-      `Multiple accounts found for ${url}. Specify one: \`pushdoc auth switch <user>\`. Saved accounts: ${available}.`
+    // Only valid, named accounts participate in no-arg auto-toggle / selection
+    const eligibleKeys = keys.filter(
+      (k) =>
+        !isUnnamedLegacyAccount(k, endpoint.accounts[k]) &&
+        validityByKey[k] !== "invalid"
     );
+    if (eligibleKeys.length === 0) {
+      throw new Error(
+        `No valid logged-in accounts for ${url}. Run \`pushdoc auth login\` to sign in again.`
+      );
+    } else if (eligibleKeys.length === 1) {
+      targetKey = eligibleKeys[0];
+    } else if (
+      eligibleKeys.length === 2 &&
+      endpoint.active &&
+      eligibleKeys.includes(endpoint.active)
+    ) {
+      targetKey =
+        eligibleKeys[0] === endpoint.active ? eligibleKeys[1] : eligibleKeys[0];
+    } else if (process.stdin.isTTY && process.stdout.isTTY && !flags.json) {
+      targetKey = await promptForAccountChoice(
+        url,
+        eligibleKeys,
+        endpoint.accounts,
+        endpoint.active
+      );
+    } else {
+      const available = eligibleKeys
+        .map((k) => formatAccountHandle(k, endpoint.accounts[k]))
+        .join(", ");
+      throw new Error(
+        `Multiple accounts found for ${url}. Specify one: \`pushdoc auth switch <user>\`. Saved accounts: ${available}.`
+      );
+    }
   }
 
   const previousActive = endpoint.active;
@@ -977,6 +1212,7 @@ async function cmdAuthSwitch(
   }
 
   const acc = endpoint.accounts[targetKey];
+  const isInvalid = validityByKey[targetKey] === "invalid";
   if (flags.json) {
     console.log(
       JSON.stringify(
@@ -986,6 +1222,12 @@ async function cmdAuthSwitch(
           active: targetKey,
           previousActive,
           changed,
+          valid:
+            validityByKey[targetKey] === "valid"
+              ? true
+              : validityByKey[targetKey] === "invalid"
+                ? false
+                : null,
           account: {
             key: targetKey,
             username: acc.username ?? null,
@@ -1013,6 +1255,12 @@ async function cmdAuthSwitch(
     console.log(`Switched active account to ${handle}${emailSuffix} (${url}).`);
   }
 
+  if (isInvalid) {
+    console.error(
+      `Warning: the saved token for ${handle} appears invalid or revoked. Run \`pushdoc auth login\` to refresh it.`
+    );
+  }
+
   if (process.env.PUSHDOC_TOKEN?.trim() || process.env.ARTIFACTS_TOKEN?.trim()) {
     console.error(
       "Note: PUSHDOC_TOKEN is set in this shell and takes precedence over the active account."
@@ -1028,6 +1276,7 @@ async function cmdAuthStatus(flags: Record<string, string | boolean>) {
   const store = await migrateLegacyConfigIfNeeded();
   const urlOverride = parseOptionalStringFlag(flags.url, "--url");
   const filterUrl = urlOverride ? normalizeEndpointUrl(urlOverride) : null;
+  const verify = flags["no-verify"] !== true;
 
   const envUrl =
     process.env.PUSHDOC_URL?.trim() || process.env.ARTIFACTS_URL?.trim() || null;
@@ -1035,6 +1284,24 @@ async function cmdAuthStatus(flags: Record<string, string | boolean>) {
     process.env.PUSHDOC_TOKEN?.trim() || process.env.ARTIFACTS_TOKEN?.trim()
   );
   const envUser = process.env.PUSHDOC_USER?.trim() || null;
+
+  const initialUrls = Object.keys(store.endpoints);
+  const urlsToVerify = filterUrl
+    ? initialUrls.filter((u) => u === filterUrl)
+    : initialUrls;
+
+  const validityByEndpoint: Record<
+    string,
+    Record<string, "valid" | "invalid" | "unreachable">
+  > = {};
+  if (verify && urlsToVerify.length > 0) {
+    await Promise.all(
+      urlsToVerify.map(async (url) => {
+        const { validityByKey } = await reconcileEndpointAccounts(store, url);
+        validityByEndpoint[url] = validityByKey;
+      })
+    );
+  }
 
   const allUrls = Object.keys(store.endpoints);
   allUrls.sort((a, b) => {
@@ -1059,12 +1326,19 @@ async function cmdAuthStatus(flags: Record<string, string | boolean>) {
           },
           endpoints: targetUrls.map((url) => {
             const ep = store.endpoints[url];
+            const validity = validityByEndpoint[url] ?? {};
             return {
               url,
               active: ep.active,
               accounts: Object.entries(ep.accounts).map(([key, acc]) => ({
                 key,
                 active: ep.active === key,
+                valid:
+                  validity[key] === "valid"
+                    ? true
+                    : validity[key] === "invalid"
+                      ? false
+                      : null,
                 username: acc.username ?? null,
                 email: acc.email ?? null,
                 name: acc.name ?? null,
@@ -1102,6 +1376,7 @@ async function cmdAuthStatus(flags: Record<string, string | boolean>) {
   for (let i = 0; i < targetUrls.length; i++) {
     const url = targetUrls[i];
     const ep = store.endpoints[url];
+    const validity = validityByEndpoint[url] ?? {};
     const defaultTag = url === store.defaultUrl && targetUrls.length > 1 ? " (default)" : "";
     console.log(`${url}${defaultTag}`);
     if (!ep.active) {
@@ -1122,6 +1397,9 @@ async function cmdAuthStatus(flags: Record<string, string | boolean>) {
       }
       if (acc.tokenScope) {
         parts.push(`[${formatScopeLabel(acc.tokenScope)}]`);
+      }
+      if (validity[key] === "invalid") {
+        parts.push("[invalid / revoked]");
       }
       if (isActive) {
         parts.push("[active]");
@@ -1290,12 +1568,51 @@ async function cmdWhoami(flags: Record<string, string | boolean>) {
   if (!res.user) {
     throw new Error("Token is invalid or revoked. Run `pushdoc login` again.");
   }
+
+  let accountKey = session.accountKey;
+  if (
+    accountKey &&
+    session.account &&
+    (isUnnamedLegacyAccount(accountKey, session.account) ||
+      accountNeedsMetadataSync(session.account, res.user, res.tokenScope ?? null))
+  ) {
+    try {
+      const store = await migrateLegacyConfigIfNeeded();
+      const ep = store.endpoints[url];
+      if (ep?.accounts[accountKey]) {
+        const wasActive = ep.active === accountKey;
+        if (isUnnamedLegacyAccount(accountKey, ep.accounts[accountKey])) {
+          delete ep.accounts[accountKey];
+          if (wasActive) ep.active = null;
+        }
+        const { key: nextKey } = upsertAccount(
+          store,
+          url,
+          {
+            token,
+            userId: res.user.id,
+            username: res.user.username ?? null,
+            email: res.user.email,
+            name: res.user.name,
+            tokenScope: res.tokenScope ?? null,
+            addedAt: session.account.addedAt || Date.now(),
+          },
+          { setActive: wasActive }
+        );
+        await writeConfigStore(store);
+        accountKey = nextKey;
+      }
+    } catch {
+      // Never fail `whoami` if config cannot be refreshed
+    }
+  }
+
   if (flags.json) {
     console.log(
       JSON.stringify(
         {
           url,
-          account: session.accountKey,
+          account: accountKey,
           source: session.source,
           user: res.user,
           ...(res.tokenScope ? { tokenScope: res.tokenScope } : {}),

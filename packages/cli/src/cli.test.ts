@@ -1440,5 +1440,186 @@ describe("Multi-account auth CLI (login, switch, status, logout, --user, PUSHDOC
       parsed.endpoints[0].accounts.map((a: { key: string }) => a.key).sort()
     ).toEqual(["partner_gh", "prakhar1989"]);
   });
+
+  it("drops a revoked legacy v1 token on migration instead of leaving a stale 'default' account", async () => {
+    const dir = await freshConfigDir();
+    setupMockUsers();
+
+    // Seed a legacy v1 config.json whose token has been revoked
+    const { mkdirSync, readFileSync, writeFileSync } = await import("node:fs");
+    mkdirSync(join(dir, "pushdoc"), { recursive: true });
+    writeFileSync(
+      join(dir, "pushdoc", "config.json"),
+      JSON.stringify({ url: baseUrl, token: "tok_revoked_old" }),
+      "utf8"
+    );
+
+    // Log in with a valid token
+    const loginRes = await invokeCli(["auth", "login", "--token", "tok_prakhar"]);
+    expect(loginRes.exitCode).toBe(0);
+
+    // No stale `default` account should exist in config.json or auth status
+    const saved = JSON.parse(
+      readFileSync(join(dir, "pushdoc", "config.json"), "utf8")
+    );
+    expect(Object.keys(saved.endpoints[baseUrl].accounts)).toEqual([
+      "prakhar1989",
+    ]);
+
+    const statusRes = await invokeCli(["auth", "status", "--json"]);
+    expect(statusRes.exitCode).toBe(0);
+    const statusJson = JSON.parse(statusRes.stdout);
+    expect(statusJson.endpoints[0].accounts.map((a: { key: string }) => a.key)).toEqual([
+      "prakhar1989",
+    ]);
+    expect(statusJson.endpoints[0].accounts[0].valid).toBe(true);
+  });
+
+  it("prunes pre-existing stale 'default' entries, flags revoked named accounts in status, and excludes invalid accounts from no-arg switch", async () => {
+    const dir = await freshConfigDir();
+    setupMockUsers();
+
+    // Seed a v2 config containing:
+    // - a stale unnamed `default` with a revoked token
+    // - a named account whose token was revoked
+    // - two valid named accounts (prakhar1989 active, partner_gh inactive)
+    const { mkdirSync, writeFileSync } = await import("node:fs");
+    mkdirSync(join(dir, "pushdoc"), { recursive: true });
+    writeFileSync(
+      join(dir, "pushdoc", "config.json"),
+      JSON.stringify({
+        version: 2,
+        defaultUrl: baseUrl,
+        endpoints: {
+          [baseUrl]: {
+            active: "prakhar1989",
+            accounts: {
+              default: { token: "tok_revoked_legacy", addedAt: 0 },
+              revoked_user: {
+                token: "tok_revoked_named",
+                userId: "u_revoked",
+                username: "revoked_user",
+                email: "revoked@example.com",
+                name: "Revoked",
+                tokenScope: null,
+                addedAt: 1000,
+              },
+              prakhar1989: {
+                token: "tok_prakhar",
+                userId: "u_prakhar",
+                username: "prakhar1989",
+                email: "prakhar@example.com",
+                name: "Prakhar",
+                tokenScope: null,
+                addedAt: 2000,
+              },
+              partner_gh: {
+                token: "tok_partner",
+                userId: "u_partner",
+                username: "partner_gh",
+                email: "partner@example.com",
+                name: "Partner",
+                tokenScope: null,
+                addedAt: 3000,
+              },
+            },
+          },
+        },
+      }),
+      "utf8"
+    );
+
+    // 1. auth status prunes stale `default` and flags `revoked_user` as invalid
+    const statusText = await invokeCli(["auth", "status"]);
+    expect(statusText.exitCode).toBe(0);
+    expect(statusText.stdout).not.toContain("default");
+    expect(statusText.stdout).toContain("@revoked_user");
+    expect(statusText.stdout).toContain("[invalid / revoked]");
+
+    const statusJson = JSON.parse(
+      (await invokeCli(["auth", "status", "--json"])).stdout
+    );
+    const byKey = Object.fromEntries(
+      statusJson.endpoints[0].accounts.map((a: { key: string; valid: boolean }) => [
+        a.key,
+        a.valid,
+      ])
+    );
+    expect(byKey).toEqual({
+      revoked_user: false,
+      prakhar1989: true,
+      partner_gh: true,
+    });
+
+    // 2. Bare `pushdoc auth switch` ignores `revoked_user` and toggles cleanly
+    //    between the 2 valid named accounts (prakhar1989 -> partner_gh -> prakhar1989)
+    const sw1 = await invokeCli(["auth", "switch"]);
+    expect(sw1.exitCode).toBe(0);
+    expect(sw1.stdout).toContain("Switched active account to @partner_gh");
+
+    const sw2 = await invokeCli(["auth", "switch"]);
+    expect(sw2.exitCode).toBe(0);
+    expect(sw2.stdout).toContain("Switched active account to @prakhar1989");
+  });
+
+  it("auto-upgrades email-keyed accounts when GitHub username becomes available on /api/me", async () => {
+    const dir = await freshConfigDir();
+    setupMockUsers();
+
+    // Seed v2 config where accounts were previously saved with username: null (keyed by email)
+    const { mkdirSync, readFileSync, writeFileSync } = await import("node:fs");
+    mkdirSync(join(dir, "pushdoc"), { recursive: true });
+    writeFileSync(
+      join(dir, "pushdoc", "config.json"),
+      JSON.stringify({
+        version: 2,
+        defaultUrl: baseUrl,
+        endpoints: {
+          [baseUrl]: {
+            active: "prakhar@example.com",
+            accounts: {
+              "prakhar@example.com": {
+                token: "tok_prakhar",
+                userId: "u_prakhar",
+                username: null,
+                email: "prakhar@example.com",
+                name: "Prakhar",
+                tokenScope: null,
+                addedAt: 1000,
+              },
+              "partner@example.com": {
+                token: "tok_partner",
+                userId: "u_partner",
+                username: null,
+                email: "partner@example.com",
+                name: "Partner",
+                tokenScope: null,
+                addedAt: 2000,
+              },
+            },
+          },
+        },
+      }),
+      "utf8"
+    );
+
+    // Passing `--user partner_gh` directly refreshes missing usernames and resolves immediately
+    recordedRequests = [];
+    const whoRes = await invokeCli(["whoami", "--user", "partner_gh", "--json"]);
+    expect(whoRes.exitCode).toBe(0);
+    const whoJson = JSON.parse(whoRes.stdout);
+    expect(whoJson.account).toBe("partner_gh");
+    expect(whoJson.user.username).toBe("partner_gh");
+
+    // Config on disk is now upgraded to GitHub username keys, keeping prakhar1989 active
+    const saved = JSON.parse(
+      readFileSync(join(dir, "pushdoc", "config.json"), "utf8")
+    );
+    expect(saved.endpoints[baseUrl].active).toBe("prakhar1989");
+    expect(Object.keys(saved.endpoints[baseUrl].accounts).sort()).toEqual([
+      "partner_gh",
+      "prakhar1989",
+    ]);
+  });
 });
 

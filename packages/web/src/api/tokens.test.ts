@@ -909,5 +909,99 @@ describe("workspace-scoped personal API tokens", () => {
     expect(polled.status).toBe("approved");
     expect(polled.user.username).toBe("prakhar1989");
   });
+
+  it("falls back to GitHub accountId and avatar URL when accessToken is expired or missing", async () => {
+    const { env, sqlite } = await createTestApp();
+    const { maybeRefreshGitHubUsernameForUser } = await import(
+      "./user-profile.js"
+    );
+
+    const nowIso = new Date().toISOString();
+    // User 2: has GitHub accountId + expired accessToken (returns 401 on /user)
+    sqlite
+      .prepare(
+        `INSERT INTO user (id, name, email, emailVerified, image, createdAt, updatedAt)
+         VALUES (?, ?, ?, 1, NULL, ?, ?)`
+      )
+      .run("user-2", "Partner", "partner@example.com", nowIso, nowIso);
+    sqlite
+      .prepare(
+        `INSERT INTO account (id, accountId, providerId, userId, accessToken, createdAt, updatedAt)
+         VALUES (?, ?, 'github', ?, ?, ?, ?)`
+      )
+      .run("acc-2", "987654", "user-2", "ghu_expired_token", nowIso, nowIso);
+
+    const requestedUrls: string[] = [];
+    const mockFetch: typeof fetch = async (input) => {
+      const url = String(input);
+      requestedUrls.push(url);
+      if (url === "https://api.github.com/user") {
+        return new Response(JSON.stringify({ message: "Bad credentials" }), {
+          status: 401,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url === "https://api.github.com/user/987654") {
+        return new Response(JSON.stringify({ id: 987654, login: "partner_gh" }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url === "https://api.github.com/user/555111") {
+        return new Response(JSON.stringify({ id: 555111, login: "avatar_user" }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response("Not Found", { status: 404 });
+    };
+
+    const resolved = await maybeRefreshGitHubUsernameForUser(
+      env.DB,
+      "user-2",
+      null,
+      mockFetch
+    );
+    expect(resolved).toBe("partner_gh");
+    expect(requestedUrls).toEqual([
+      "https://api.github.com/user",
+      "https://api.github.com/user/987654",
+    ]);
+
+    // Calling again with null currentUsername (e.g. stale cookie cache) reads D1 directly with 0 GitHub calls
+    requestedUrls.length = 0;
+    const fromDb = await maybeRefreshGitHubUsernameForUser(
+      env.DB,
+      "user-2",
+      null,
+      mockFetch
+    );
+    expect(fromDb).toBe("partner_gh");
+    expect(requestedUrls).toEqual([]);
+
+    // User 3: no account row, but has GitHub avatar URL on user.image
+    sqlite
+      .prepare(
+        `INSERT INTO user (id, name, email, emailVerified, image, createdAt, updatedAt)
+         VALUES (?, ?, ?, 1, ?, ?, ?)`
+      )
+      .run(
+        "user-3",
+        "Avatar User",
+        "avatar@example.com",
+        "https://avatars.githubusercontent.com/u/555111?v=4",
+        nowIso,
+        nowIso
+      );
+
+    const fromAvatar = await maybeRefreshGitHubUsernameForUser(
+      env.DB,
+      "user-3",
+      null,
+      mockFetch
+    );
+    expect(fromAvatar).toBe("avatar_user");
+    expect(requestedUrls).toEqual(["https://api.github.com/user/555111"]);
+  });
 });
 

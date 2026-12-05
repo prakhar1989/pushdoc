@@ -76,6 +76,19 @@ export function formatAccountHandle(key: string, account?: StoredAccount): strin
   return `@${key}`;
 }
 
+export function isUnnamedLegacyAccount(
+  key: string,
+  account: StoredAccount | undefined
+): boolean {
+  if (!account) return true;
+  return (
+    key === LEGACY_ACCOUNT_KEY &&
+    !normalizeHandle(account.username) &&
+    !account.email?.trim() &&
+    !account.userId?.trim()
+  );
+}
+
 function getConfigBase(): string {
   const xdg = process.env.XDG_CONFIG_HOME;
   return xdg && xdg.trim() ? xdg : join(homedir(), ".config");
